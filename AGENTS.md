@@ -1,5 +1,8 @@
 # Axis 开发者及 AI 协作约定
 
+## 最终产品目标
+2026-12-29 23:36 CST 产品所有者确认：面向真实用户的完整可公开交付产品，非仅 MVP。阅读 [完整产品交付标准](docs/PRODUCT-RELEASE-CRITERIA.md)；里程碑仅为阶段验收，完成某阶段后继续未完成板块。允许互不冲突的并行自主开发，统一真实入口验收与交接；经安全/许可审查复用上游合法源码。实际用户数据、外部模型及额度、系统权限和正式发行仍按各自明确授权处理，不虚报已完成。
+
 ## 进入项目先做什么
 1. 阅读 README.md、CURRENT.md、docs/PRODUCT.md、docs/WORKING-MANUAL.md、docs/ENGINEERING-REVIEW.md、最新 work-log、相关 ADR；涉及界面/交互必读根 DESIGN.md。
 2. 检查 Git 根目录和工作区状态；如果存在其他人的未提交改动，不覆写、不清理、不擅自重置。只针对明确任务动手。

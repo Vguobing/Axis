@@ -34,7 +34,7 @@ export function createServer(storeOrProvider,{identity:identityProvider=()=>null
       // Never sign an identity for a journal other than the actual open store.
       if(identity?.journalId!=null&&identity.journalId!==store.journalId)
         throw new Fault(503,'journal_identity_mismatch','Host journal identity could not be confirmed');
-      if(m==='GET'&&p==='/api/health')return reply(res,200,{ok:true,protocol:1,mode:'local-demo-marker',host:'127.0.0.1',capabilities:['workbench-v1','request-recovery-v1',...(identity?['host-proof-v1']:[]),...(identity?.journalId?['journal-proof-v1']:[]),...(identity?.journalId&&remoteManagerProvider?['remote-control-v1']:[])]});
+      if(m==='GET'&&p==='/api/health')return reply(res,200,{ok:true,protocol:1,mode:'local-demo-marker',host:'127.0.0.1',capabilities:['workbench-v1','request-recovery-v1','history-v1',...(identity?['host-proof-v1']:[]),...(identity?.journalId?['journal-proof-v1']:[]),...(identity?.journalId&&remoteManagerProvider?['remote-control-v1']:[])]});
       if(m==='GET'&&p==='/api/host/identity'){
         if(!identity)throw new Fault(404,'not_found','Managed host identity unavailable');
         const nonce=url.searchParams.get('challenge');
@@ -89,6 +89,15 @@ export function createServer(storeOrProvider,{identity:identityProvider=()=>null
         (typeof expectedJournal!=='string'||!/^[0-9a-f]{64}$/.test(expectedJournal)||expectedJournal!==store.journalId))
         throw new Fault(409,'journal_mismatch','The requested journal is not the current host journal; reconnect and review');
       if(m==='GET'&&p==='/api/state')return reply(res,200,store.snapshot(actor,url.searchParams.get("sessionId")));
+      // Exact local history route, not exposed by the remote transport.
+      // Validate raw spelling rather than allowing URL normalization, encoded
+      // aliases, repeated keys or implicit numeric coercion of a cursor.
+      const history=p.match(/^\/api\/sessions\/([a-zA-Z0-9-]{1,128})\/history$/);
+      if(m==='GET'&&history){
+        const match=/^\/api\/sessions\/([a-zA-Z0-9-]{1,128})\/history\?beforeSeq=([1-9][0-9]{0,15})&limit=([1-9][0-9]?)$/.exec(req.url);
+        if(!match||match[0]!==req.url||match[1]!==history[1])throw new Fault(400,'invalid_history','Expected exact history path with beforeSeq and limit');
+        return reply(res,200,store.workbench.history(history[1],Number(match[2]),Number(match[3])));
+      }
       if(m==='POST'&&p==='/api/recovery/lookup')return reply(res,200,store.recovery(actor,data));
       if(m==='POST'&&p==='/api/pair-codes')return reply(res,201,store.pairCode(actor));
       if(m==='GET'&&p==='/api/devices')return reply(res,200,{devices:store.devices(actor)});

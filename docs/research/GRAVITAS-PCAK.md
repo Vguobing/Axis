@@ -29,3 +29,14 @@
 - Orca 本地上游 `392dfc48ba07cee8aadec3bd084bc99389529d92`，1.4.214，根 MIT（Copyright (c) 2026 Lovecast Inc.）。实际移植 `src/shared/keybindings/text-input-shortcut-policy.ts` 中 `textInputOwnsComposition` 的组合输入优先策略到 Flutter，见根 THIRD_PARTY_NOTICES；仅复用相符规则，不移入平台依赖、字体/图标、Electron 组件或未实现功能。应用内附原始完整许可证。测试模拟输入法未完成的拼音/中文组合状态、正常发送和查找、Process/AltGraph；原生物理输入法尚待实机确认。
 - 设置样式参考 Orca `src/renderer/src/components/settings/form-controls/SettingsFormControls.tsx` 的 SettingsRow、`appearance/AppearanceInterfaceSection.tsx` 与 `appearance/AppearanceLanguageSetting.tsx` 信息层级：只展示真实控件，单一左标签+右控件、说明按需，Axis 用自己的 Flutter 组件实现，不复用整个 React UI。
 - 后续可逐项评估 `src/renderer/src/i18n/locales/zh.json` 的匹配术语及 `src/renderer/src/assets/main.css` 的语义令牌，保留来源/归属；不引入整套主题或整份翻译，避免未实现功能混入。`src/main/native-chat/agent-session-wire/providers/structured-agent-session-dispatch-outcome.ts` 区分 admitted/accepted/rejected/unknown，适合未来单引擎合约和合成测试；真实引擎接入前保留 Axis 主机权威、原键与不可自动重试原则。各资产单独查授权，Orca 部分独立第三方组件有不同许可证（如字体 OFL、heic-to GPL），不假定根 MIT 可覆盖所有资源。
+
+## 2026-12-29 23:36 · 完整产品目标后的 Orca 精确复用候选
+重新核对本地 Orca revision `392dfc48ba07cee8aadec3bd084bc99389529d92` 与根 MIT 许可；仅只读以下源码，不运行、不复制原代码或引用实际账号/会话。
+| 上游文件（`src/main/native-chat/agent-session-wire/providers/`） | 对 Axis 的价值 | 采用条件 |
+|---|---|---|
+| `structured-agent-session-dispatch-outcome.ts` | 区分准入、提供商接受、拒绝、未知；运行选项要有实际证据 | M5 合约按 Axis runtime/journal、原键、动作摘要及真实适配证据设计；unknown 无自动重发 |
+| `structured-agent-session-adapter.ts` | 主机是 journal/worker lease 权威，适配器不猜测结果；实际启动账户与选项需要证据 | M4 已有隔离合成只读契约，真实引擎前先实现经过授权的范围绑定，不复制整套依赖图 |
+| `structured-agent-session-adapter-account.ts` | 账户变化、读取能力以及与执行会话绑定的分、合控制边界 | M6 先确定实际引擎能力，明确单次用户授权和本地凭据存储；不以账户显示名代替身份证据 |
+| `structured-agent-session-adapter-stop.ts` | 取消、停止、退出和未能证实退出是不同状态；只针对捕获的真实会话/任务 | M5/M6 只停止 Axis 已验证持有的工作负载，命令准入/任务结束分开、取消与审批竞争独立回归 |
+
+本轮仅评审候选，未将以上原代码纳入 Axis，现有第三方许可声明不需新增移植条目。实际复用时再查相关文件独立许可证、依赖版权、平台差异与安全范围，保留精确归属。

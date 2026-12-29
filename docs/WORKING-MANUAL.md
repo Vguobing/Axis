@@ -1,7 +1,7 @@
 # 开发工作手册：无需聊天窗口的交接方式
 
 ## 一、阅读顺序
-先 README → CURRENT → PRODUCT → ARCHITECTURE → 最新 work-log → 相关 ADR → TEST-PLAN/PROTOCOL。如接手人完全不了解项目，先按 README 验证现有版本，而不是重新设计。当前版本的人类目标和验收在 PRODUCT；旧需求原件是历史资料。运行中的聊天仅用于沟通，不是唯一记录。
+先 README → CURRENT → PRODUCT → PRODUCT-RELEASE-CRITERIA → ARCHITECTURE → 最新 work-log → 相关 ADR → TEST-PLAN/PROTOCOL。如接手人完全不了解项目，先按 README 验证现有版本，而不是重新设计。当前版本的人类目标和验收在 PRODUCT；旧需求原件是历史资料。运行中的聊天仅用于沟通，不是唯一记录。
 
 ## 二、每一个小步
 1. **任务卡**：目标/非目标、前置、验收、风险、预计时间、相关文件。仅做当前里程碑，不盲扩范围。重要选型记录 ADR。

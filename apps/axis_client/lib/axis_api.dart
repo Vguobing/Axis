@@ -18,6 +18,112 @@ class AxisApiError implements Exception {
   String toString() => '$code ($status): $message';
 }
 
+// A page is a strict, bounded read of one exact session; it is never a
+// replacement for the authoritative current workbench snapshot.
+final class AxisHistoryPage {
+  AxisHistoryPage._(
+    this.sessionId,
+    this.messages,
+    this.hasMore,
+    this.nextBeforeSeq,
+  );
+
+  final String sessionId;
+  final List<Json> messages;
+  final bool hasMore;
+  final int? nextBeforeSeq;
+  static const maxSeq = 9007199254740991;
+  static final _id = RegExp(r'^[a-zA-Z0-9-]{1,128}$');
+  static bool validId(Object? value) =>
+      value is String &&
+      _id.hasMatch(value) &&
+      _id.firstMatch(value)?.group(0) == value;
+  static bool validSeq(Object? value) =>
+      value is int && value > 0 && value <= maxSeq;
+  static bool _keys(Json value, Set<String> keys) =>
+      value.length == keys.length && keys.every(value.containsKey);
+
+  // Also used for the initial snapshot before history is enabled.
+  static List<Json> validateMessages(
+    Object? value,
+    String sessionId,
+    int limit, {
+    int? beforeSeq,
+  }) {
+    if (!validId(sessionId) || value is! List || value.length > limit) {
+      throw const FormatException('Invalid history messages');
+    }
+    final result = <Json>[];
+    final ids = <String>{};
+    int prev = 0;
+    for (final entry in value) {
+      if (entry is! Json ||
+          !_keys(entry, {
+            'seq',
+            'id',
+            'sessionId',
+            'role',
+            'body',
+            'createdAt',
+            'actionId',
+          }) ||
+          entry['sessionId'] != sessionId ||
+          !validSeq(entry['seq']) ||
+          !validId(entry['id']) ||
+          !ids.add(entry['id'] as String) ||
+          !['user', 'assistant', 'system'].contains(entry['role']) ||
+          entry['body'] is! String ||
+          (entry['body'] as String).length > 2000 ||
+          entry['createdAt'] is! int ||
+          (entry['createdAt'] as int) < 0 ||
+          (entry['createdAt'] as int) > 8640000000000000 ||
+          (entry['actionId'] != null && !validId(entry['actionId']))) {
+        throw const FormatException('Invalid history message');
+      }
+      final seq = entry['seq'] as int;
+      if (seq <= prev || (beforeSeq != null && seq >= beforeSeq)) {
+        throw const FormatException('Invalid history ordering');
+      }
+      prev = seq;
+      result.add(Map.unmodifiable(entry));
+    }
+    return List.unmodifiable(result);
+  }
+
+  static AxisHistoryPage parse(
+    Json data,
+    String sessionId,
+    int beforeSeq,
+    int limit,
+  ) {
+    if (!validId(sessionId) ||
+        !validSeq(beforeSeq) ||
+        limit < 1 ||
+        limit > 50 ||
+        !_keys(data, {'sessionId', 'messages', 'hasMore', 'nextBeforeSeq'}) ||
+        data['sessionId'] != sessionId ||
+        data['hasMore'] is! bool) {
+      throw const FormatException('Invalid history page');
+    }
+    final messages = validateMessages(
+      data['messages'],
+      sessionId,
+      limit,
+      beforeSeq: beforeSeq,
+    );
+    final more = data['hasMore'] as bool;
+    final cursor = data['nextBeforeSeq'];
+    if (more
+        ? messages.length != limit ||
+              !validSeq(cursor) ||
+              cursor != messages.first['seq']
+        : cursor != null) {
+      throw const FormatException('Invalid history cursor');
+    }
+    return AxisHistoryPage._(sessionId, messages, more, cursor as int?);
+  }
+}
+
 String newDecisionId() {
   final random = Random.secure();
   return List.generate(
@@ -77,6 +183,7 @@ class AxisApi {
     String endpoint, {
     Json? data,
     bool auth = true,
+    int? maxResponseBytes,
   }) async {
     final uri = base.resolve(endpoint);
     if (uri.scheme != 'http' ||
@@ -114,10 +221,23 @@ class AxisApi {
       req.write(jsonEncode(data));
     }
     final response = await req.close().timeout(const Duration(seconds: 7));
-    final out = await utf8.decoder
-        .bind(response)
-        .join()
-        .timeout(const Duration(seconds: 7));
+    final String out;
+    if (maxResponseBytes == null) {
+      out = await utf8.decoder
+          .bind(response)
+          .join()
+          .timeout(const Duration(seconds: 7));
+    } else {
+      final bytes = await response
+          .fold<List<int>>(<int>[], (buffer, chunk) {
+            if (buffer.length + chunk.length > maxResponseBytes) {
+              throw const FormatException('Response too large');
+            }
+            return buffer..addAll(chunk);
+          })
+          .timeout(const Duration(seconds: 7));
+      out = utf8.decode(bytes);
+    }
     final decoded = jsonDecode(out);
     if (decoded is! Map<String, dynamic>) {
       throw const FormatException('Invalid response');
@@ -351,6 +471,28 @@ class AxisApi {
           'GET',
           '/api/state?sessionId=${Uri.encodeQueryComponent(sessionId)}',
         );
+  Future<AxisHistoryPage> history(
+    String sessionId,
+    int beforeSeq,
+    int limit,
+  ) async {
+    if (!AxisHistoryPage.validId(sessionId) ||
+        !AxisHistoryPage.validSeq(beforeSeq) ||
+        limit < 1 ||
+        limit > 50 ||
+        _token == null) {
+      throw const FormatException('Invalid history request');
+    }
+    // Real local transport only. No redirect, proof/journal behavior is the
+    // same as other local authenticated reads. At most 1 MiB decoded JSON.
+    final data = await request(
+      'GET',
+      '/api/sessions/$sessionId/history?beforeSeq=$beforeSeq&limit=$limit',
+      maxResponseBytes: 1024 * 1024,
+    );
+    return AxisHistoryPage.parse(data, sessionId, beforeSeq, limit);
+  }
+
   Future<Json> createProject(String name, String requestId) => request(
     'POST',
     '/api/projects',

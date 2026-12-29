@@ -235,7 +235,7 @@ class _AxisHomeState extends State<AxisHome> {
   bool rememberedCredential = false;
   String credentialNotice = '';
   int credentialStatusGeneration = 0;
-  bool recoverySupported = false;
+  bool recoverySupported = false, historySupported = false;
   bool get durableRequired =>
       widget.requireManagedHostProof || widget.outboxStore != null;
   late final OutboxSession outbox = OutboxSession(
@@ -1200,6 +1200,9 @@ class _AxisHomeState extends State<AxisHome> {
         recoverySupported = (health['capabilities'] as List? ?? []).contains(
           'request-recovery-v1',
         );
+        historySupported = (health['capabilities'] as List? ?? []).contains(
+          'history-v1',
+        );
         selectedSessionId = null;
         pending.clear();
         await sync(target);
@@ -1229,6 +1232,7 @@ class _AxisHomeState extends State<AxisHome> {
           snapshot = null;
           devices = [];
           recoverySupported = false;
+          historySupported = false;
           outbox.reset();
         }
         rethrow;
@@ -1253,6 +1257,7 @@ class _AxisHomeState extends State<AxisHome> {
       devices = [];
       fresh = false;
       recoverySupported = false;
+      historySupported = false;
       outbox.reset();
       outboxNotice = '';
       pending.clear();
@@ -1409,6 +1414,55 @@ class _AxisHomeState extends State<AxisHome> {
           'Host confirmed the decision; refresh failed. Synchronize before continuing.',
         ),
       );
+    }
+  }
+
+  Future<AxisHistoryPage> loadOlderHistory(
+    String session,
+    int beforeSeq,
+    int limit,
+  ) async {
+    final target = api;
+    final generation = syncGeneration;
+    final journal = target?.verifiedJournalId;
+    final runtime = target?.verifiedRuntimeId;
+    final actor = snapshot?['device']?['id'];
+    bool current() =>
+        mounted &&
+        api == target &&
+        target?.verifiedJournalId == journal &&
+        target?.verifiedRuntimeId == runtime &&
+        snapshot?['device']?['id'] == actor &&
+        selectedSessionId == session &&
+        generation == syncGeneration &&
+        fresh &&
+        historySupported;
+    if (target == null || !current()) {
+      throw const AxisApiError(
+        409,
+        'history_scope_changed',
+        'History context changed.',
+      );
+    }
+    try {
+      final result = await target.history(session, beforeSeq, limit);
+      if (!current()) {
+        throw const AxisApiError(
+          409,
+          'history_scope_changed',
+          'History context changed.',
+        );
+      }
+      return result;
+    } catch (_) {
+      if (!current()) {
+        throw const AxisApiError(
+          409,
+          'history_scope_changed',
+          'History context changed.',
+        );
+      }
+      rethrow;
     }
   }
 
@@ -2340,6 +2394,15 @@ class _AxisHomeState extends State<AxisHome> {
                                 'Unconfirmed approval: refresh or review recovery panel first.',
                               ),
                           ].where((s) => s.isNotEmpty).join('\n'),
+                          historyScope: (
+                            api: api,
+                            runtime: api?.verifiedRuntimeId,
+                            journal: api?.verifiedJournalId,
+                            actor: snapshot?['device']?['id'],
+                          ),
+                          onLoadOlder: historySupported
+                              ? loadOlderHistory
+                              : null,
                           onSelect: selectSession,
                           onCreateProject: createProject,
                           onCreateSession: createSession,

@@ -95,3 +95,8 @@ body 最多2000字符，允许正常换行、不允许空消息或非文本类�
 ### M4 只读引擎合成契约（隔离，不是 HTTP 接口）
 - `services/host/engine_read_contract.mjs` 提供 `createSyntheticEngineReadAdapter(grantedScope)`，scope 精确绑定 synthetic-engine、projectId 和 sessionId；`readSession`、`readEvents` 无 mutation 入口，事件逐页有界 1–100、游标区分适配器实例，旧实例游标拒绝。scope 和 cursor 不是授权凭据；未来真实接口必须由已认证 host 派生真实权限与引擎绑定。
 - 仅固定合成状态；source=synthetic、integrationStatus=not_connected、模型/实际用量 unknown/null，不能假称外部配额为 0。事件无真实会话正文/命令/凭据；不接真实主机/HTTP、客户端、打包、外部模型。
+
+### 本机历史分页 history-v1（工作台）
+- 本机 health 新增 `history-v1`；远端 health/白名单不新增该能力。经既有本机 admin/approver 鉴权与 journal 绑定规则，`GET /api/sessions/{sessionId}/history?beforeSeq=123&limit=50`，参数严格顺序/ASCII 十进制，beforeSeq=1…Number.MAX_SAFE_INTEGER，limit=1…50。不接受重复/额外/编码别名/小数/负数，未知或仅遗留 M1 session 返回404而非默认选择其它会话。旧主机缺能力时仍可看最近100条。
+- 返回固定 `{sessionId,messages,hasMore,nextBeforeSeq}`；message 同已有工作台快照字段，按 seq 升序、严格小于 cursor 且仅属于指定会话。跨会话全局 seq 可有空档；按主键 seek，fetch limit+1 确认是否还有更早的消息。hasMore=true 时 nextBeforeSeq=本页最早 seq，否则 null；空页不伪造 cursor。只读不添加消息/事件/审批、不改变会话时间，不使用真实引擎或正文外传。R0 本机演练角色边界保持现状，不能冒充真实项目前的逐项目 ACL。
+- 正式远端设备无该路由；未来接手机前需单独扩展严格 HTTPS、原生 MethodChannel/path contract、客户端状态 gate、容量、权限和重连回归。真实工程的 project ACL 同样独立验收。

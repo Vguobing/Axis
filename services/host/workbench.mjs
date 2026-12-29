@@ -147,6 +147,20 @@ export class WorkbenchStore {
     if(!this.db.prepare('SELECT 1 FROM workspace_sessions WHERE session_id=?').get(action.session_id))return;
     this.message(action.session_id,'system',choice==='approve'?'演练审批已批准：主机保存了一条无害数据库标记（1 次）。':'演练审批已拒绝：未保存标记（0 次）。',at,action.id);
   }
+  history(sid,beforeSeq,limit){
+    // Keyset pagination reads strictly older rows in the requested session.
+    // Global seq may have gaps (other sessions), so never subtract a page size
+    // from a cursor. The extra row tells us if older history remains.
+    if(typeof sid!=='string'||!/^[a-zA-Z0-9-]{1,128}$/.test(sid)||
+       !Number.isSafeInteger(beforeSeq)||beforeSeq<1||
+       !Number.isSafeInteger(limit)||limit<1||limit>50)
+      fail(400,'invalid_history','Expected exact session, positive beforeSeq and limit 1–50');
+    this.exists(sid); // Unlike snapshot(), never choose a fallback session.
+    const rows=this.db.prepare('SELECT seq,id,session_id AS sessionId,role,body,created_at AS createdAt,action_id AS actionId FROM workspace_messages WHERE session_id=? AND seq<? ORDER BY seq DESC LIMIT ?').all(sid,beforeSeq,limit+1);
+    const hasMore=rows.length>limit;
+    const messages=rows.slice(0,limit).reverse();
+    return {sessionId:sid,messages,hasMore,nextBeforeSeq:hasMore?messages[0].seq:null};
+  }
   snapshot(selectedId,actionOut){
     const projects=this.db.prepare('SELECT id,name,created_at AS createdAt FROM workspace_projects ORDER BY created_at,id').all();
     const sessions=this.db.prepare(`SELECT s.id,s.title,w.project_id AS projectId,w.updated_at AS updatedAt,

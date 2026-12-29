@@ -1,7 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart'
-    show defaultTargetPlatform, TargetPlatform;
+    show defaultTargetPlatform, TargetPlatform, mapEquals;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -23,6 +23,11 @@ typedef SendMessage = Future<MutationOutcome<bool>> Function(
   String session,
   String body,
   String key,
+);
+typedef LoadOlderHistory = Future<AxisHistoryPage> Function(
+  String session,
+  int beforeSeq,
+  int limit,
 );
 typedef DemoApproval = Future<MutationOutcome<bool>> Function(
   String session,
@@ -55,6 +60,8 @@ class AxisWorkbench extends StatefulWidget {
     required this.notice,
     this.noticeIsInformational = false,
     required this.onSelect,
+    this.onLoadOlder,
+    this.historyScope,
     required this.onCreateProject,
     required this.onCreateSession,
     required this.onSend,
@@ -78,6 +85,10 @@ class AxisWorkbench extends StatefulWidget {
   final bool noticeIsInformational;
   final int sequence;
   final ValueChanged<String> onSelect;
+  // Explicit local-only capability. A changed connection object invalidates
+  // every cached page, even if the same session ID appears on a new host.
+  final LoadOlderHistory? onLoadOlder;
+  final Object? historyScope;
   final CreateProject onCreateProject;
   final CreateSession onCreateSession;
   final SendMessage onSend;
@@ -379,8 +390,178 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
       (widget.data['projects'] as List? ?? []).cast<Json>();
   List<Json> get sessions =>
       (widget.data['sessions'] as List? ?? []).cast<Json>();
-  List<Json> get messages =>
+  List<Json> get snapshotMessages =>
       (widget.data['messages'] as List? ?? []).cast<Json>();
+  static const _historyCap = 500;
+  List<Json>? _historyCache;
+  int? _historyAnchor, _historySnapshotCount;
+  int _historyGeneration = 0;
+  bool _historyLoading = false, _historyExhausted = false;
+  bool _historyUnavailable = false;
+  String? _historyError;
+  bool get historyEnabled => widget.onLoadOlder != null;
+  List<Json> get messages => _historyCache ?? snapshotMessages;
+  int get messageCount => selectedSession?['messageCount'] as int? ?? 0;
+  bool get olderAvailable =>
+      historyEnabled &&
+      !_historyUnavailable &&
+      !_historyExhausted &&
+      messages.isNotEmpty &&
+      messageCount > messages.length &&
+      messages.length < _historyCap;
+  void _clearHistory() {
+    _historyGeneration++;
+    _historyCache = null;
+    _historyAnchor = null;
+    _historySnapshotCount = null;
+    _historyLoading = false;
+    _historyExhausted = false;
+    _historyUnavailable = false;
+    _historyError = null;
+  }
+
+  // Snapshots are still authoritative. Preserve the immutable, contiguous
+  // suffix and any explicitly loaded older records. If a polling jump has no
+  // overlap, do not stitch two windows together and hide a missing middle.
+  void _mergeHistorySnapshot() {
+    final prior = _historyCache;
+    if (prior == null || selected == null) return;
+    try {
+      final next = AxisHistoryPage.validateMessages(
+        snapshotMessages,
+        selected!,
+        100,
+      );
+      if (next.isEmpty || messageCount < prior.length) {
+        throw const FormatException('History changed');
+      }
+      final bySeq = <int, Json>{for (final m in prior) m['seq'] as int: m};
+      final byId = <String, int>{
+        for (final m in prior) m['id'] as String: m['seq'] as int,
+      };
+      var overlap = false;
+      for (final m in next) {
+        final seq = m['seq'] as int, id = m['id'] as String;
+        if (bySeq.containsKey(seq)) {
+          if (!mapEquals(bySeq[seq], m)) {
+            throw const FormatException('History changed');
+          }
+          overlap = true;
+        } else {
+          if (byId.containsKey(id) || seq <= (prior.last['seq'] as int)) {
+            throw const FormatException('History changed');
+          }
+          bySeq[seq] = m;
+          byId[id] = seq;
+        }
+      }
+      if (!overlap ||
+          bySeq.length > _historyCap ||
+          _historySnapshotCount == null ||
+          messageCount - _historySnapshotCount! !=
+              bySeq.length - prior.length) {
+        throw const FormatException('History changed');
+      }
+      _historySnapshotCount = messageCount;
+      _historyCache = bySeq.values.toList()
+        ..sort((a, b) => (a['seq'] as int).compareTo(b['seq'] as int));
+    } catch (_) {
+      _clearHistory();
+      _historyError = 'changed';
+    }
+  }
+
+  Future<void> _loadOlder() async {
+    final session = selected;
+    final callback = widget.onLoadOlder;
+    if (!olderAvailable ||
+        !widget.fresh ||
+        widget.busy ||
+        _historyLoading ||
+        callback == null ||
+        session == null ||
+        !showConversation) {
+      return;
+    }
+    final generation = _historyGeneration;
+    final scope = widget.historyScope;
+    bool current() =>
+        mounted &&
+        generation == _historyGeneration &&
+        selected == session &&
+        widget.historyScope == scope &&
+        widget.fresh &&
+        historyEnabled &&
+        showConversation;
+
+    // Cache the currently displayed snapshot first, so a new poll while the
+    // older request is running cannot drop the page boundary or create a gap.
+    int cursor, limit;
+    try {
+      final existing =
+          _historyCache ??
+          AxisHistoryPage.validateMessages(snapshotMessages, session, 100);
+      cursor = existing.first['seq'] as int;
+      limit = (_historyCap - existing.length).clamp(1, 50).toInt();
+      setState(() {
+        _historyCache = existing;
+        _historyAnchor ??= cursor;
+        _historySnapshotCount ??= messageCount;
+        _historyLoading = true;
+        _historyError = null;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _historyError = 'failed');
+      return;
+    }
+    try {
+      final page = await callback(session, cursor, limit);
+      if (!current()) return;
+      final prior = _historyCache!;
+      // Even test callbacks must return a page for this request; a late
+      // page never belongs to a different session/cursor.
+      if (page.sessionId != session ||
+          page.messages.length > limit ||
+          (prior.first['seq'] as int) != cursor ||
+          prior.length + page.messages.length > _historyCap) {
+        throw const FormatException('History binding changed');
+      }
+      final ids = {for (final m in prior) m['id']};
+      for (final m in page.messages) {
+        if (m['sessionId'] != session ||
+            (m['seq'] as int) >= cursor ||
+            !ids.add(m['id'])) {
+          throw const FormatException('History overlap');
+        }
+      }
+      setState(() {
+        _historyCache = [...page.messages, ...prior];
+        _historyExhausted = !page.hasMore;
+      });
+    } catch (e) {
+      if (current()) {
+        setState(() {
+          if (e is AxisApiError &&
+              (e.status == 404 && e.code != 'session_not_found')) {
+            _historyUnavailable = true;
+            _historyError = 'unavailable';
+          } else if (e is AxisApiError && e.code == 'history_scope_changed') {
+            _historyError = 'changed';
+          } else {
+            _historyError = 'failed';
+          }
+        });
+      }
+    } finally {
+      if (mounted &&
+          generation == _historyGeneration &&
+          widget.historyScope == scope &&
+          selected == session) {
+        setState(() => _historyLoading = false);
+      }
+    }
+  }
+
   List<Json> get actions =>
       (widget.data['actions'] as List? ?? []).cast<Json>();
   String? get selected => widget.data['selectedSessionId'] as String?;
@@ -419,14 +600,25 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
     final changedSession =
         widget.data['selectedSessionId'] != oldWidget.data['selectedSessionId'];
     final oldMessages = (oldWidget.data['messages'] as List? ?? []);
+    final changedScope =
+        widget.historyScope != oldWidget.historyScope ||
+        historyEnabled != (oldWidget.onLoadOlder != null);
+    if (changedSession || changedScope || !widget.fresh) {
+      _clearHistory();
+    } else {
+      _mergeHistorySnapshot();
+    }
+    final latest = snapshotMessages;
     final changedMessages =
-        messages.isNotEmpty &&
-        (oldMessages.isEmpty || oldMessages.last['id'] != messages.last['id']);
+        latest.isNotEmpty &&
+        (oldMessages.isEmpty || oldMessages.last['id'] != latest.last['id']);
     final nearEnd =
         !messageScroll.hasClients ||
         !messageScroll.position.hasContentDimensions ||
         messageScroll.position.extentAfter < 100;
-    if (changedSession || (changedMessages && nearEnd)) followLatest();
+    if (changedSession || changedScope || (changedMessages && nearEnd)) {
+      followLatest();
+    }
     if (changedSession) {
       pendingInspectorOnly = false;
       if (unsent == null) switchDraft();
@@ -473,7 +665,10 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
         pendingCreate != null) {
       return;
     }
-    setState(() => projectId = id);
+    setState(() {
+      if (id != chosenProject) _clearHistory();
+      projectId = id;
+    });
     final matching = sessions.where((s) => s['projectId'] == id).toList();
     if (matching.isNotEmpty) widget.onSelect(matching.first['id'] as String);
   }
@@ -486,6 +681,7 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
       return;
     }
     setState(() {
+      if (s['id'] != selected) _clearHistory();
       projectId = s['projectId'] as String;
       tab = 1;
     });
@@ -1258,6 +1454,143 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
     ),
   );
 
+  String _historyLabel() {
+    switch (_historyError) {
+      case 'unavailable':
+        return tr(
+          '旧版主机无法读取历史，请更新后重连。',
+          'History unavailable on this host. Update and reconnect.',
+        );
+      case 'changed':
+        return tr(
+          '会话已更新，可重新读取历史。',
+          'Conversation changed. Reload history if needed.',
+        );
+      case 'failed':
+        return tr('历史读取失败，可手动重试。', 'History request failed. Retry manually.');
+    }
+    if (!historyEnabled) {
+      return tr(
+        '显示最新 100 条消息，历史保存在主机。',
+        'Showing the latest 100 messages; host retains history.',
+      );
+    }
+    if (messages.length >= _historyCap && messageCount > messages.length) {
+      return tr(
+        '已达 500 条显示上限，其余记录保存在主机。',
+        '500-message display limit reached; older records remain on the host.',
+      );
+    }
+    if (_historyExhausted && messageCount > messages.length) {
+      return tr(
+        '已到主机返回的最早历史，请刷新核对。',
+        'Reached earliest returned history. Refresh to verify.',
+      );
+    }
+    return tr(
+      '已显示 ${messages.length} / $messageCount 条，向上滚动阅读。',
+      'Showing ${messages.length} / $messageCount messages. Scroll up to read.',
+    );
+  }
+
+  Widget _historyHeader() => Padding(
+    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+    child: Row(
+      children: [
+        Expanded(
+          child: Text(
+            _historyLabel(),
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: type.labelSmall?.copyWith(
+              color: _historyError == null
+                  ? colors.onSurfaceVariant
+                  : colors.error,
+            ),
+          ),
+        ),
+        if (olderAvailable)
+          TextButton(
+            key: const ValueKey('load-older-history'),
+            onPressed: !_historyLoading && widget.fresh && !widget.busy
+                ? () => unawaited(_loadOlder())
+                : null,
+            child: Text(
+              _historyLoading
+                  ? tr('读取中…', 'Loading…')
+                  : tr('加载更早消息', 'Load older'),
+            ),
+          ),
+      ],
+    ),
+  );
+
+  Widget _messageRow(Json message, bool desktop) => Padding(
+    key: ValueKey('axis-message-${message['id']}'),
+    padding: const EdgeInsets.only(bottom: 12),
+    child: centeredContent(
+      SizedBox(
+        width: double.infinity,
+        child: bubble(message, desktop: desktop),
+      ),
+    ),
+  );
+
+  Widget _messageList(bool desktop, bool compact) {
+    final rows = messages;
+    final padding = EdgeInsets.fromLTRB(
+      compact ? 10 : (desktop ? 26 : 17),
+      compact ? 8 : 17,
+      compact ? 10 : (desktop ? 26 : 17),
+      10,
+    );
+    final key = PageStorageKey('axis-chat-scroll-${selected ?? ''}');
+    if (!historyEnabled) {
+      return ListView.builder(
+        key: key,
+        controller: messageScroll,
+        padding: padding,
+        itemCount: rows.length,
+        itemBuilder: (_, i) => _messageRow(rows[i], desktop),
+      );
+    }
+    // Flutter's directed slivers grow upward before the center key. Loaded
+    // history inserts above the immutable previous window without adjusting
+    // the old viewport by an estimated message height. Both halves stay lazy.
+    const center = ValueKey('axis-chat-history-center');
+    final anchor = _historyAnchor;
+    final split = anchor == null
+        ? 0
+        : rows.indexWhere((m) => m['seq'] == anchor);
+    final boundary = split < 0 ? 0 : split;
+    return CustomScrollView(
+      key: key,
+      controller: messageScroll,
+      center: center,
+      slivers: [
+        SliverPadding(
+          padding: EdgeInsets.symmetric(horizontal: padding.left),
+          sliver: SliverList(
+            delegate: SliverChildBuilderDelegate(
+              (_, i) => _messageRow(rows[boundary - 1 - i], desktop),
+              childCount: boundary,
+            ),
+          ),
+        ),
+        SliverPadding(
+          key: center,
+          padding: padding,
+          sliver: SliverList(
+            delegate: SliverChildBuilderDelegate(
+              (_, i) => _messageRow(rows[boundary + i], desktop),
+              childCount: rows.length - boundary,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
   Widget conversation({required bool desktop}) {
     if (!showConversation) {
       return Center(
@@ -1364,22 +1697,11 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
                 ),
               ),
             if (widget.busy) const LinearProgressIndicator(minHeight: 2),
-            if (!compact && (s['messageCount'] as int? ?? 0) > messages.length)
-              Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 16,
-                  vertical: 7,
-                ),
-                child: Text(
-                  tr(
-                    '显示最新 100 条消息，历史保存在主机。',
-                    'Showing the latest 100 messages; host retains history.',
-                  ),
-                  style: type.labelSmall?.copyWith(
-                    color: colors.onSurfaceVariant,
-                  ),
-                ),
-              ),
+            if (!compact &&
+                (messageCount > messages.length ||
+                    _historyCache != null ||
+                    _historyError != null))
+              _historyHeader(),
             Expanded(
               child: messages.isEmpty
                   ? Center(
@@ -1390,26 +1712,7 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
                         ),
                       ),
                     )
-                  : ListView.builder(
-                      key: PageStorageKey('axis-chat-scroll-${selected ?? ''}'),
-                      controller: messageScroll,
-                      padding: EdgeInsets.fromLTRB(
-                        compact ? 10 : (desktop ? 26 : 17),
-                        compact ? 8 : 17,
-                        compact ? 10 : (desktop ? 26 : 17),
-                        10,
-                      ),
-                      itemCount: messages.length,
-                      itemBuilder: (ctx, i) => Padding(
-                        padding: const EdgeInsets.only(bottom: 12),
-                        child: centeredContent(
-                          SizedBox(
-                            width: double.infinity,
-                            child: bubble(messages[i], desktop: desktop),
-                          ),
-                        ),
-                      ),
-                    ),
+                  : _messageList(desktop, compact),
             ),
             ConstrainedBox(
               constraints: BoxConstraints(
