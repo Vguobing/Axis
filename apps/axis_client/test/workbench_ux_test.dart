@@ -23,6 +23,10 @@ Future<void> fixture(
   String? firstSessionTitle,
   Set<String> unconfirmedDecisionIds = const {},
   bool english = false,
+  bool integratedMacChrome = false,
+  bool fresh = true,
+  VoidCallback? recoverHost,
+  VoidCallback? preferences,
   double? allocatedWidth,
 }) async {
   tester.view.physicalSize = size;
@@ -83,7 +87,10 @@ Future<void> fixture(
               english: english,
               unconfirmedDecisionIds: unconfirmedDecisionIds,
               layoutStore: layoutStore,
-              fresh: true,
+              fresh: fresh,
+              integratedMacChrome: integratedMacChrome,
+              onRecoverHost: recoverHost,
+              onPreferences: preferences,
               busy: false,
               admin: true,
               deviceName: 'QA',
@@ -128,6 +135,71 @@ Future<void> shortcut(WidgetTester tester, LogicalKeyboardKey key) async {
 }
 
 void main() {
+  testWidgets(
+    'Mac integrated toolbar reserves traffic lights and remains one row',
+    (tester) async {
+      final menu = find.byKey(const ValueKey('axis-workspace-more-menu'));
+      final layout = find.byKey(const ValueKey('axis-workspace-layout-menu'));
+      final spacer = find.byKey(
+        const ValueKey('axis-native-traffic-light-spacer'),
+      );
+      final toolbar = find.byKey(const ValueKey('axis-workspace-toolbar'));
+      await fixture(
+        tester,
+        const Size(1250, 850),
+        integratedMacChrome: true,
+        fresh: false,
+        recoverHost: () {},
+        preferences: () {},
+      );
+      expect(tester.getSize(spacer).width, 78);
+      expect(tester.getSize(toolbar).height, lessThanOrEqualTo(44));
+      expect(
+        tester.getRect(menu).left,
+        greaterThan(tester.getRect(spacer).right),
+      );
+      expect(find.text('审批 (1)'), findsOneWidget);
+      expect(find.text('状态未知'), findsOneWidget);
+      expect(find.text('本地演练 · 未调用 AI'), findsOneWidget);
+      for (final width in [720.0, 390.0]) {
+        tester.view.physicalSize = Size(width, 500);
+        await tester.pumpAndSettle();
+        expect(spacer, findsOneWidget);
+        expect(menu.hitTestable(), findsOneWidget);
+        expect(layout.hitTestable(), findsOneWidget);
+        expect(find.byTooltip('恢复本地主机').hitTestable(), findsOneWidget);
+        expect(find.byTooltip('刷新主机').hitTestable(), findsOneWidget);
+        expect(find.byTooltip('设置 (⌘,)').hitTestable(), findsOneWidget);
+        expect(tester.getSize(toolbar).height, lessThanOrEqualTo(44));
+        expect(tester.takeException(), isNull);
+      }
+      expect(find.text('审批'), findsOneWidget);
+      expect(find.text('本地演练'), findsOneWidget);
+      await tester.tap(layout);
+      await tester.pumpAndSettle();
+      expect(find.text('恢复默认布局'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'ordinary phone has no native chrome inset or desktop layout menu',
+    (tester) async {
+      await fixture(tester, const Size(390, 844));
+      expect(
+        find.byKey(const ValueKey('axis-native-traffic-light-spacer')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('axis-workspace-layout-menu')),
+        findsNothing,
+      );
+      expect(find.text('审批'), findsOneWidget);
+      expect(find.text('本地演练 · 未调用 AI'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets(
     'desktop panes are independently hideable and approvals stay visible by count',
     (tester) async {

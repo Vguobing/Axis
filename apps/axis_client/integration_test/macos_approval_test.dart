@@ -25,6 +25,7 @@ void main() {
     expect(invite, isNotEmpty);
     await tester.pumpWidget(
       AxisApp(
+        integratedMacChrome: true,
         autoLaunchLocalHost: false,
         requireManagedHostProof: false,
         useNativeCredential: true,

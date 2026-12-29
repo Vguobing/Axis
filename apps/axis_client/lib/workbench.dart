@@ -47,11 +47,13 @@ class AxisWorkbench extends StatefulWidget {
     required this.busy,
     required this.admin,
     this.mutationsAllowed = true,
+    this.integratedMacChrome = false,
     this.unconfirmedDecisionIds = const {},
     required this.deviceName,
     required this.host,
     required this.sequence,
     required this.notice,
+    this.noticeIsInformational = false,
     required this.onSelect,
     required this.onCreateProject,
     required this.onCreateSession,
@@ -67,7 +69,11 @@ class AxisWorkbench extends StatefulWidget {
   final Json data;
   final Set<String> unconfirmedDecisionIds;
   final bool english, fresh, busy, admin, mutationsAllowed;
+  // True only when AppKit exposes the native traffic-light controls over
+  // Flutter content rather than reserving a separate title bar.
+  final bool integratedMacChrome;
   final String deviceName, host, notice;
+  final bool noticeIsInformational;
   final int sequence;
   final ValueChanged<String> onSelect;
   final CreateProject onCreateProject;
@@ -1347,7 +1353,11 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
                   widget.notice,
                   maxLines: compact ? 1 : 3,
                   overflow: TextOverflow.ellipsis,
-                  style: type.bodySmall?.copyWith(color: colors.error),
+                  style: type.bodySmall?.copyWith(
+                    color: widget.noticeIsInformational
+                        ? colors.onSurfaceVariant
+                        : colors.error,
+                  ),
                 ),
               ),
             if (widget.busy) const LinearProgressIndicator(minHeight: 2),
@@ -1711,6 +1721,17 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
   Widget top(double width) {
     final desktop = width >= 720;
     final wide = width >= 1050;
+    final integrated = widget.integratedMacChrome;
+    final compactChrome = desktop || integrated;
+    final shortChrome = integrated && width < 640;
+    final menuIconStyle = integrated
+        ? IconButton.styleFrom(
+            fixedSize: const Size.square(32),
+            minimumSize: const Size.square(32),
+            padding: EdgeInsets.zero,
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          )
+        : null;
     final busy = localBusy || locked;
     final layoutIcon = Icon(
       _focusMode
@@ -1720,11 +1741,18 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
       color: _focusMode ? colors.primary : null,
     );
     return Material(
+      key: const ValueKey('axis-workspace-toolbar'),
       color: colors.surfaceContainerLow,
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
         child: Row(
           children: [
+            if (integrated)
+              const SizedBox(
+                key: ValueKey('axis-native-traffic-light-spacer'),
+                width: 78,
+                height: 32,
+              ),
             if (desktop)
               compactIcon(
                 tooltip: leftOpen
@@ -1738,15 +1766,17 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
               ),
             if (wide) ...[
               const SizedBox(width: 3),
-              Image.asset(
-                'assets/axis_mark.png',
-                width: 20,
-                height: 20,
-                excludeFromSemantics: true,
-                errorBuilder: (_, _, _) =>
-                    Icon(Icons.hub_outlined, size: 18, color: colors.primary),
-              ),
-              const SizedBox(width: 6),
+              if (!integrated) ...[
+                Image.asset(
+                  'assets/axis_mark.png',
+                  width: 20,
+                  height: 20,
+                  excludeFromSemantics: true,
+                  errorBuilder: (_, _, _) =>
+                      Icon(Icons.hub_outlined, size: 18, color: colors.primary),
+                ),
+                const SizedBox(width: 6),
+              ],
               Text(
                 'Axis',
                 style: type.titleSmall?.copyWith(fontWeight: FontWeight.w600),
@@ -1756,7 +1786,7 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
             Expanded(
               child: Tooltip(
                 message:
-                    '${widget.deviceName} · ${widget.host} · ${tr('记录', 'Seq')} ${widget.sequence}',
+                    '${widget.fresh ? tr('已同步', 'Synchronized') : tr('状态未知', 'State unknown')} · ${widget.deviceName} · ${widget.host} · ${tr('记录', 'Seq')} ${widget.sequence}',
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
@@ -1791,7 +1821,9 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
                 'Local demo: no AI model calls or commands. External quotas not queried.',
               ),
               child: Text(
-                tr('本地演练 · 未调用 AI', 'Local demo · no AI'),
+                shortChrome
+                    ? tr('本地演练', 'Local demo')
+                    : tr('本地演练 · 未调用 AI', 'Local demo · no AI'),
                 style: type.labelSmall?.copyWith(
                   color: colors.onSurfaceVariant,
                 ),
@@ -1812,11 +1844,12 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
                 icon: const Icon(Icons.rule, size: 17),
                 label: Text('${tr('审批', 'Approvals')} ($pendingCount)'),
               ),
-            if (desktop)
+            if (desktop || integrated)
               PopupMenuButton<_WorkspaceLayoutAction>(
                 key: const ValueKey('axis-workspace-layout-menu'),
                 tooltip: tr('工作区布局', 'Workspace layout'),
-                padding: const EdgeInsets.all(6),
+                padding: integrated ? EdgeInsets.zero : const EdgeInsets.all(6),
+                style: menuIconStyle,
                 icon: wide ? null : layoutIcon,
                 onSelected: _chooseLayoutAction,
                 itemBuilder: (_) => [
@@ -1865,18 +1898,19 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
                 tooltip: tr('恢复本地主机', 'Recover local host'),
                 action: widget.onRecoverHost,
                 icon: Icons.power_settings_new,
-                desktop: desktop,
+                desktop: compactChrome,
               ),
             compactIcon(
               tooltip: tr('刷新主机', 'Refresh host'),
               action: widget.busy ? null : widget.onRefresh,
               icon: Icons.refresh,
-              desktop: desktop,
+              desktop: compactChrome,
             ),
             PopupMenuButton<String>(
               key: const ValueKey('axis-workspace-more-menu'),
               tooltip: tr('更多操作', 'More actions'),
-              padding: const EdgeInsets.all(6),
+              padding: integrated ? EdgeInsets.zero : const EdgeInsets.all(6),
+              style: menuIconStyle,
               icon: const Icon(Icons.more_horiz, size: 20),
               onSelected: (value) {
                 // Recheck the current lock: a request may have become
@@ -1916,7 +1950,7 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
                 tooltip: tr('设置 (⌘,)', 'Settings (⌘,)'),
                 action: widget.onPreferences,
                 icon: Icons.settings_outlined,
-                desktop: desktop,
+                desktop: compactChrome,
               ),
           ],
         ),

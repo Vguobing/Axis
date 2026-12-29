@@ -15,7 +15,7 @@ import 'outbox_recovery_panel.dart';
 import 'preferences.dart';
 import 'workbench.dart';
 
-void main() => runApp(const AxisApp());
+void main() => runApp(AxisApp(integratedMacChrome: Platform.isMacOS));
 typedef ApiFactory = AxisApi Function(String);
 typedef CredentialProvider = Future<String?> Function(bool pairing);
 
@@ -23,6 +23,7 @@ class AxisApp extends StatefulWidget {
   const AxisApp({
     super.key,
     this.apiFactory = AxisApi.new,
+    this.integratedMacChrome = false,
     this.useNativeCredential,
     this.credentialProvider,
     this.outboxStore,
@@ -36,6 +37,7 @@ class AxisApp extends StatefulWidget {
   });
   final String initialAddress;
   final bool requireManagedHostProof, autoLaunchLocalHost;
+  final bool integratedMacChrome;
   final bool? useNativeCredential;
   final CredentialProvider? credentialProvider;
   final OutboxStore? outboxStore;
@@ -116,6 +118,7 @@ class _AxisAppState extends State<AxisApp> {
     darkTheme: AxisTheme.create(Brightness.dark),
     themeMode: mode,
     home: AxisHome(
+      integratedMacChrome: widget.integratedMacChrome,
       english: english,
       mode: mode,
       onTheme: (value) => _changeAppearance(theme: value),
@@ -138,6 +141,7 @@ class AxisHome extends StatefulWidget {
   const AxisHome({
     super.key,
     required this.english,
+    this.integratedMacChrome = false,
     required this.onLanguage,
     required this.mode,
     required this.onTheme,
@@ -155,6 +159,7 @@ class AxisHome extends StatefulWidget {
   final String initialAddress;
   final bool requireManagedHostProof, autoLaunchLocalHost;
   final bool useNativeCredential;
+  final bool integratedMacChrome;
   final CredentialProvider? credentialProvider;
   final OutboxStore? outboxStore;
   final bool english;
@@ -2020,6 +2025,13 @@ class _AxisHomeState extends State<AxisHome> {
         appBar: workbench != null && !developer
             ? null
             : AppBar(
+                toolbarHeight: widget.integratedMacChrome ? 40 : null,
+                automaticallyImplyLeading: !widget.integratedMacChrome,
+                leadingWidth: widget.integratedMacChrome ? 78 : null,
+                leading: widget.integratedMacChrome
+                    ? const SizedBox(key: ValueKey('axis-native-appbar-spacer'))
+                    : null,
+                titleSpacing: widget.integratedMacChrome ? 4 : null,
                 title: Row(
                   children: [
                     Image.asset(
@@ -2029,9 +2041,13 @@ class _AxisHomeState extends State<AxisHome> {
                       excludeFromSemantics: true,
                     ),
                     const SizedBox(width: 8),
-                    Text(
-                      '天枢 Axis',
-                      style: Theme.of(context).textTheme.titleMedium,
+                    Flexible(
+                      child: Text(
+                        '天枢 Axis',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.titleMedium,
+                      ),
                     ),
                   ],
                 ),
@@ -2206,6 +2222,7 @@ class _AxisHomeState extends State<AxisHome> {
                       Expanded(
                         key: const ValueKey('workbench-content'),
                         child: AxisWorkbench(
+                          integratedMacChrome: widget.integratedMacChrome,
                           data: workbench!,
                           mutationsAllowed: newWorkspaceAllowed,
                           unconfirmedDecisionIds: unconfirmedDecisionIds,
@@ -2217,6 +2234,11 @@ class _AxisHomeState extends State<AxisHome> {
                               .toString(),
                           host: address.text,
                           sequence: (snapshot?['sequence'] as int?) ?? 0,
+                          noticeIsInformational:
+                              message.isEmpty &&
+                              unconfirmedDecisionIds.isEmpty &&
+                              rememberedCredential &&
+                              credentialNotice.startsWith('✓'),
                           notice: [
                             message,
                             credentialNotice,

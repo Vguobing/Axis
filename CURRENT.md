@@ -100,3 +100,7 @@
 - `remote_store_bridge.mjs` 在实际临时 AxisStore 与两端回环 HTTP/HTTPS fixture 实现管理员明确发行一次性邀请、远端设备事务签发、复用同一日志与权限校验、消息/决策/回执，角色/地址/TLS/运行身份/日志 scope 精确绑定并存摘要。远端与旧本机设备认证、旧码及 admin 权限隔离，过期/撤销/错 scope/错 journal 拒绝，已消费邀请及未知响应不自动重发。真实合成同库验证 A拒绝0 B批准1、重启查原回执和同键1、异 actor及复制库换 runtime 拒绝；证书/端口变化必须显式重配，失效 scope 不可恢复旧邀请。独立同伴审查未发现未处理 P0/P1；回滚/同scope克隆风险留 ADR0008，不启用远端生产功能。
 - 真实检查：`scripts/verify.sh` 46/46 Node及真实Dart +74/74 Flutter 共120项，analyze 0，5独立原生脚本 PASS；另在私有临时复制调试 App 的 helper 打包 strict codesign 并 import 真实打包模块图，通过、未创建 runtime。只增加 remote_pairing 依赖进入 helper copy list，无 remote bridge/transport；未安装或打开应用、未触及实际用户日志、真实手机、真实网络、AI。公开源码后续按明确授权审核推送。
 - 下一个最小技术门 M3d 客户端：隔离 Dart TLS 先无秘钥发现公开 DER 后以私有信任锚、固定 pin/IP SAN/期限及身份严格校验才送请求；iOS Keychain/outbox exact role/actor/scope 与错误断线；证书生命周期/真实私有接口安全控制，实机签名、授权和 UI 操作再请用户。详见 ADR0008。当前 Dock 候选 M2.6 Cmd+Q 及实际记住登录用户反馈仍未确认，绝不以测试替代。
+
+## 2026-12-29 20:24 CST · M2.7 Mac 一体化顶部（生成待安装）
+- 用户 20:14 明确指出原生窗口栏和工作台工具栏叠加、颜色断层，给出成熟参考图。只读观察截图，不复制、不记录其中私人项目/对话/链接。原生 `AxisWindowChrome` full-size content view、透明 titlebar、隐藏重复标题、取消分隔线、保持真正三色原生按钮/系统退出；与 Flutter sidebar 表面色一致，原生本窗口主题同步；Flutter 单层紧凑工具栏、安全78pt保留，宽/窄/非 Mac分别约束，菜单、状态、布局、审批、恢复保持可达。连接/技术页占位同步，成功授权提示不再错误红色。实际工作台/主题合成图检查，不等同真实 macOS 窗口截图；测试生成目录已忽略。
+- 工作台定向36项 PASS；隔离 AppKit 未显示测试窗使用真实 chrome policy，fullsize/透明/隐藏标题、原生三按钮78×44pt内、深浅色/系统模式均 PASS。Mac Debug 编译 strict codesign PASS，iOS Simulator Debug编译 PASS。普通用户当前 Axis 仍运行，未替换或关闭、后台 host/凭据/正式库不动；已请用户按一次 Cmd+Q 正常退出后更新新生成版（保留旧版）。真正窗体视觉、拖动、三色按钮/快捷键仍需实际体验。用户上次真实截图含记住授权成功提示，但未独立确认本次重开或 Cmd+Q。

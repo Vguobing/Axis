@@ -680,6 +680,33 @@ struct AxisAppearancePreferences {
   }
 }
 
+/// Keep the actual macOS window controls and native menu; only merge the
+/// transparent titlebar with Flutter's toolbar. No global appearance setting.
+@MainActor enum AxisWindowChrome {
+  static func configure(_ window: NSWindow, theme: String) {
+    window.styleMask.insert(.fullSizeContentView)
+    window.titleVisibility = .hidden
+    window.titlebarAppearsTransparent = true
+    if #available(macOS 11.0, *) { window.titlebarSeparatorStyle = .none }
+    updateTheme(window, theme: theme)
+  }
+
+  static func updateTheme(_ window: NSWindow, theme: String) {
+    switch theme {
+    case "light": window.appearance = NSAppearance(named: .aqua)
+    case "dark": window.appearance = NSAppearance(named: .darkAqua)
+    case "system": window.appearance = nil
+    default: return
+    }
+    let dark = window.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+    // Match AxisTheme surfaceContainerLow to avoid a flash/seam before the
+    // Flutter frame is painted. The actual integrated surface is Flutter.
+    window.backgroundColor = dark
+      ? NSColor(srgbRed: 29.0/255, green: 32.0/255, blue: 34.0/255, alpha: 1)
+      : NSColor(srgbRed: 244.0/255, green: 245.0/255, blue: 247.0/255, alpha: 1)
+  }
+}
+
 #if !AXIS_CREDENTIAL_TEST
 class MainFlutterWindow: NSWindow {
   private var credentialChannel: FlutterMethodChannel?
@@ -747,6 +774,9 @@ class MainFlutterWindow: NSWindow {
   override func awakeFromNib() {
     let flutterViewController = FlutterViewController()
     let windowFrame = self.frame
+    // Keep the native window, traffic lights, resizing and system menu;
+    // make the Flutter toolbar the single visible titlebar surface.
+    AxisWindowChrome.configure(self, theme: (appearancePreferences.load()?["theme"] as? String) ?? "dark")
     self.contentViewController = flutterViewController
     // Prefer a roomy three-column workspace; adapt to the current display.
     let visible = (self.screen ?? NSScreen.main)?.visibleFrame ?? windowFrame
@@ -796,7 +826,10 @@ class MainFlutterWindow: NSWindow {
           guard call.arguments == nil || call.arguments is NSNull else { result(nil); return }
           result(self.appearancePreferences.load())
         case "save":
-          result(self.appearancePreferences.save(call.arguments))
+          guard let value = AxisAppearancePreferences.validate(call.arguments),
+                let theme = value["theme"] as? String else { result(false); return }
+          AxisWindowChrome.updateTheme(self, theme: theme)
+          result(self.appearancePreferences.save(value))
         default:
           result(FlutterMethodNotImplemented)
         }

@@ -73,6 +73,7 @@ void main() {
       RepaintBoundary(
         key: key,
         child: AxisApp(
+          integratedMacChrome: true,
           apiFactory: (_) => fake,
           appearanceStore: PreviewAppearanceStore(),
           requireManagedHostProof: false,

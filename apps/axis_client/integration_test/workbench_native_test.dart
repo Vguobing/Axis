@@ -125,6 +125,7 @@ void main() {
       RepaintBoundary(
         key: captureKey,
         child: AxisApp(
+          integratedMacChrome: Platform.isMacOS,
           requireManagedHostProof: false,
           autoLaunchLocalHost: false,
           initialAddress: url,
