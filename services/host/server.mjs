@@ -5,19 +5,23 @@ import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { AxisStore,Fault } from './store.mjs';
 import { privateDirectory,privateFile,assertRuntimeFiles,acquireRuntimeLock,makeHostIdentity } from './lifecycle.mjs';
+import { createRemoteControlGate,executeRemoteControl } from './remote_control.mjs';
+import { createRemoteListenerManager } from './remote_listener.mjs';
+import { loadOrCreateRemoteCertificate } from './remote_certificate.mjs';
 const LIMIT=16*1024;
-async function body(req){
+async function body(req,{canonical=false}={}){
   if(!String(req.headers['content-type']??'').toLowerCase().startsWith('application/json'))throw new Fault(415,'json_required','Use application/json');
   const parts=[];let len=0;
   for await (const part of req){len+=part.length;if(len>LIMIT)throw new Fault(413,'too_large','Request too large');parts.push(part);}
-  try { const val=JSON.parse(Buffer.concat(parts).toString('utf8'));if(!val||typeof val!=='object'||Array.isArray(val))throw Error();return val;}
+  try { const text=canonical?new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(Buffer.concat(parts)):Buffer.concat(parts).toString('utf8');const val=JSON.parse(text);if(!val||typeof val!=='object'||Array.isArray(val)||(canonical&&JSON.stringify(val)!==text))throw Error();return val;}
   catch{throw new Fault(400,'bad_json','Expected JSON object');}
 }
 function reply(res,status,obj){
   res.writeHead(status,{'content-type':'application/json; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff'});
   res.end(JSON.stringify(obj));
 }
-export function createServer(storeOrProvider,{identity:identityProvider=()=>null,onStop=()=>{}}={}){
+export function createServer(storeOrProvider,{identity:identityProvider=()=>null,onStopBegin=()=>{},onStop=()=>{},remoteManager:remoteManagerProvider=()=>null,remoteClock=Date.now}={}){
+  const remoteGate=createRemoteControlGate({clock:remoteClock});
   return http.createServer({requestTimeout:10000,headersTimeout:5000,maxHeaderSize:8192}, async(req,res)=>{
     try{
       const store=typeof storeOrProvider==='function'?storeOrProvider():storeOrProvider;
@@ -43,10 +47,34 @@ export function createServer(storeOrProvider,{identity:identityProvider=()=>null
         if(!identity)throw new Fault(404,'not_found','Managed host control unavailable');
         const data=await body(req);
         if(!identity.authorizeStop(data))throw new Fault(403,'stop_denied','Invalid or stale host stop proof');
+        // Invalidate remote scope immediately on accepted host stop, before
+        // HTTP response/draining sockets. No new remote start during drain.
+        onStopBegin();
         let shutdownRequested=false;
         const shutdown=()=>{if(!shutdownRequested){shutdownRequested=true;onStop();}};
         res.once('finish',shutdown);res.once('close',shutdown);
         return reply(res,200,{accepted:true,instanceId:identity.instanceId});
+      }
+      // Remote control is a distinct, local-only action surface. Neither
+      // listener creation nor certificate generation occurs on host startup.
+      // The path is exact (no queries, normalization, encoding, or aliases).
+      if(p.startsWith('/api/host/remote/')){
+        const match=/^\/api\/host\/remote\/(status|interfaces|start|stop|invite|revoke)$/.exec(req.url);
+        const countHeader=name=>req.rawHeaders.filter((_,i)=>i%2===0&&req.rawHeaders[i].toLowerCase()===name).length;
+        if(m!=='POST'||!match||match[0]!==req.url||!identity||!identity.journalId||
+           req.socket.localAddress!=='127.0.0.1'||req.socket.remoteAddress!=='127.0.0.1'||
+           req.headers.host!==`127.0.0.1:${identity.port}`||req.headers['x-axis-journal-id']!==store.journalId||
+           ['host','authorization','x-axis-journal-id','content-type'].some(k=>countHeader(k)!==1)||
+           req.headers['content-type']!=='application/json')throw new Fault(403,'remote_control_denied','Local verified administrator confirmation required');
+        const header=req.headers.authorization;
+        if(typeof header!=='string'||header.length!==50||!header.startsWith('Bearer '))throw new Fault(403,'remote_control_denied','Local verified administrator confirmation required');
+        const data=await body(req,{canonical:true});
+        // Recheck actual current instance after body receipt. Proof is
+        // consumed before invoking any manager operation, including invite.
+        const currentIdentity=identityProvider();
+        if(currentIdentity!==identity)throw new Fault(403,'remote_control_denied','Local verified administrator confirmation required');
+        const action=match[1],token=header.slice(7),params=remoteGate.authorize({token,identity:currentIdentity,store,action,data});
+        return reply(res,200,await executeRemoteControl(remoteManagerProvider(),token,action,params));
       }
       if(m==='POST'&&p==='/api/pair')return reply(res,201,store.pair(await body(req)));
       const header=req.headers.authorization??'';
@@ -88,15 +116,42 @@ export function createServer(storeOrProvider,{identity:identityProvider=()=>null
   });
 }
 export function start({runtimeDir,port=8788,instanceId}){
-  let store=null,lock=null,identity=null;
-  const server=createServer(()=>store,{identity:()=>identity,onStop:()=>server.close()});
+  let store=null,lock=null,identity=null,runtime=null,remote=null,closing=false,remoteClose=null;
+  const remoteManager=()=>{
+    if(closing||!store||!runtime)throw new Fault(503,'host_stopping','Host control unavailable');
+    // Lazy: startup, health, local GUI and legacy pairing never enumerate
+    // interfaces, generate certificates, or bind a private network listener.
+    if(!remote)remote=createRemoteListenerManager({store,certificateProvider:({address})=>loadOrCreateRemoteCertificate({runtime,host:address})});
+    return remote;
+  };
+  const beginClosing=()=>{
+    if(closing)return;
+    closing=true;
+    if(remote){
+      // Manager.close immediately invalidates scope, including pending start,
+      // and cancels its owned listener. Keep the promise for final cleanup.
+      // Never wait to do this until the local HTTP server has drained.
+      try{remoteClose=Promise.resolve(remote.close());}
+      catch(error){remoteClose=Promise.reject(error);}
+      remoteClose=remoteClose.catch(()=>console.error('Axis remote shutdown could not be confirmed'));
+    }
+  };
+  const server=createServer(()=>store,{identity:()=>identity,onStopBegin:beginClosing,onStop:()=>server.close(),remoteManager});
+  const closeLocal=server.close.bind(server);
+  server.close=(...args)=>{beginClosing();return closeLocal(...args);};
   server.on('close',()=>{
-    try{store?.close();}finally{lock?.release();}
+    beginClosing();
+    const finish=()=>{try{store?.close();}finally{lock?.release();server.emit('axis-closed');}};
+    if(!remoteClose){finish();return;}
+    // Keep SQLite and runtime lock until both owned listeners have drained.
+    remoteClose.finally(finish);
   });
   // Bind BEFORE touching runtime files; lock BEFORE token/DB migration.
   server.listen(port,'127.0.0.1',()=>{
+    if(closing)return;
     try{
       const dir=privateDirectory(runtimeDir);
+      runtime=dir;
       assertRuntimeFiles(dir);
       lock=acquireRuntimeLock(dir);
       assertRuntimeFiles(dir);

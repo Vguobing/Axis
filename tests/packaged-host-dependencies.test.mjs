@@ -17,7 +17,7 @@ test('macOS helper copy list includes the complete local server module graph', a
   for (const name of names) await copyFile(new URL('../services/host/'+name, import.meta.url), join(dir,name));
   const host = await import(pathToFileURL(join(dir,'server.mjs')));
   assert.equal(typeof host.start,'function');
-  // Remote transport is intentionally not bundled/activated yet.
-  assert.ok(!names.includes('remote_transport.mjs'));
-  assert.ok(!names.includes('remote_store_bridge.mjs'));
+  // Controller modules are packaged now, but ordinary startup remains
+  // closed: import itself never binds a listener or creates material.
+  for(const name of ['remote_transport.mjs','remote_store_bridge.mjs','remote_listener.mjs','remote_certificate.mjs','remote_control.mjs']) assert.ok(names.includes(name));
 });

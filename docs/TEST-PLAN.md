@@ -92,3 +92,8 @@ Mac 发消息/创建审批、iPhone 模拟器实际读取、回复并批准、Ma
 ### M3d-4 隔离证据补充
 - Swift `native-remote-credentials-test.sh` 使用假的 SecItem API 校验查询与安全属性、期限、冲突、重复、腐坏/锁机错误、显式删除 ref/竞态；`ios-remote-outbox-test.sh` 在临时目录使用策略 stub，严格格式、权限/硬链接/软链接/orphan、容量、同target排他、原键幂等/canonical remove、保护失败零payload写入、engine lifetime。不能以这些合成证据宣称真实设备 Keychain 或 APFS 锁屏已实测。
 - Dart `remote_credentials_test.dart` 完整记录、fresh state与显式许可、restore身份/期限/异常、迟到结果拒绝；`remote_outbox_test.dart` Node独立摘要fixture、写前零mutation、拒假记录/存储挂起、异身份、丢回执后只读恢复、明确同原key重试、已确认清理异常、首次明确拒绝与旧未知/lookup拒绝区分。继续禁止旧 Dart不可及时取消网络技术进生产；actual simulator Debug编译另证，不启真实网络。
+
+## M3e 主机生命周期及容量验收（仅合成回环）
+- `remote_certificate.test.mjs`：真实生成P-256 leaf、Node pinnedTLS及实际Mac Swift SecTrust probe、稳定 reload、错pin零HTTP、不同地址/到期/坏文件/替换/权限/并发拒绝、仅temp证书。`remote_listener.test.mjs`：默认无I/O、admin唯一接口列表、显式回环start/stop/同库A0B1/同scope重连、防接口变化/pending start/stall/证书/占用端口；真实生产接口不bind。
+- `remote_transport_limits.test.mjs`：静默握手/滴灌头体/不读响应关闭、并发/global/source/pair桶恢复、拒绝公开/非规范来源（纯validator）、重复安全头/转义别名重复JSON/异常数字/UTF8、管线第二请求禁止mutation、选择性释放本remote连接。Native Swift与Dart实际loopback仍普通通过（旧Dart2阻断保留SKIP），多真实源及iPhone真实测试尚无。
+- `remote_control.test.mjs`：actual POSIX loopback HTTP、合成SQLite和管理proof、精确当前admin/journal/instance/actions/参数/HMAC/nonce、拒重放/过期/时钟回退/容量/浏览器/tamper；普通生产host启动和status无证书/远端监听；fixture真实local proof发行/撤销/停远端而本地健康，另有本机host停止时慢HTTP仍在drain但远端已关闭。正式start拒loopback而测试回环fixture单独显式启动。真实私网必须用户许可；Mac helper只临时生成包验签/验证import依赖。
