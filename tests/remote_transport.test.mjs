@@ -28,7 +28,7 @@ async function fixture(t) {
   const server = createRemoteTransport({ ...cert, getScope: () => scope, getInvitations: () => invitations,
     allowTestLoopback: true,
     authorize: token => token === admin ? { id: 'host-admin', role: 'admin' } : token === mobile && active ? { id: 'synthetic-mobile', role: 'approver' } : null,
-    onApproverRequest: request => { forwarded.push(request); return { accepted: true }; },
+    onApproverRequest: request => { forwarded.push(request); return { status: 200, body: { accepted: true } }; },
   });
   const endpoint = await listen(t, server);
   scope = Object.freeze({ endpoint, runtimeId, journalId, tlsFingerprint: certificateFingerprint(cert.certificate) });

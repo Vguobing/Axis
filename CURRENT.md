@@ -95,3 +95,8 @@
 - 真实手机/真实模型还没有完成；M3a 严格远程邀请合同已添加，只有隔离测试无实际网络；M3b 合成 TLS 安全通道与权限路由为下一独立验收。不改先前安全边界。公开源代码 main 按已明确授权做单独审核与推送，不自动发布版本或上传构建与真实资料。
 - 20:01 CST 经用户授权的源码推送已核验公开 main 指向 `630d6bedd4be69299b67ec99cb4b15bc96b4e0b1`，未经强推/标签/发布/上传生成包，只审核过的源码及文档，历史差异敏感键与本机路径检查0命中。公开 v0.0.0001 安装发布仍不变。
 - M3b 随后完成合成 TLS 与路由门槛：正确 pin 成功，错指纹/CA/IP SAN 三类未发出 HTTP 请求，禁止重定向/明文、拒绝 admin/错 journal/撤销、邀请一次性消费和过期。5项新增测试及全量 Node/Dart 39/39 PASS。只在临时回环端口、本地合成证书，不集成生产 listener/发行真实设备；M3c 实现受控共享 store 与同一日志的闭环，实际 iPhone/入网授权后验收。详见 ADR0008。
+
+## 2026-12-29 20:10 CST · M3c 同一日志隔离远程闭环（源码，非正式监听）
+- `remote_store_bridge.mjs` 在实际临时 AxisStore 与两端回环 HTTP/HTTPS fixture 实现管理员明确发行一次性邀请、远端设备事务签发、复用同一日志与权限校验、消息/决策/回执，角色/地址/TLS/运行身份/日志 scope 精确绑定并存摘要。远端与旧本机设备认证、旧码及 admin 权限隔离，过期/撤销/错 scope/错 journal 拒绝，已消费邀请及未知响应不自动重发。真实合成同库验证 A拒绝0 B批准1、重启查原回执和同键1、异 actor及复制库换 runtime 拒绝；证书/端口变化必须显式重配，失效 scope 不可恢复旧邀请。独立同伴审查未发现未处理 P0/P1；回滚/同scope克隆风险留 ADR0008，不启用远端生产功能。
+- 真实检查：`scripts/verify.sh` 46/46 Node及真实Dart +74/74 Flutter 共120项，analyze 0，5独立原生脚本 PASS；另在私有临时复制调试 App 的 helper 打包 strict codesign 并 import 真实打包模块图，通过、未创建 runtime。只增加 remote_pairing 依赖进入 helper copy list，无 remote bridge/transport；未安装或打开应用、未触及实际用户日志、真实手机、真实网络、AI。公开源码后续按明确授权审核推送。
+- 下一个最小技术门 M3d 客户端：隔离 Dart TLS 先无秘钥发现公开 DER 后以私有信任锚、固定 pin/IP SAN/期限及身份严格校验才送请求；iOS Keychain/outbox exact role/actor/scope 与错误断线；证书生命周期/真实私有接口安全控制，实机签名、授权和 UI 操作再请用户。详见 ADR0008。当前 Dock 候选 M2.6 Cmd+Q 及实际记住登录用户反馈仍未确认，绝不以测试替代。

@@ -12,7 +12,7 @@ node="$(command -v node)"
 helper="$app/Contents/Helpers/AxisHost.app"
 [[ ! -e "$helper" ]] || { echo "Refuse to overwrite existing helper" >&2; exit 1; }
 mkdir -p "$helper/Contents/MacOS" "$helper/Contents/Resources/host"
-for f in host-manager.mjs lifecycle.mjs server.mjs store.mjs workbench.mjs; do
+for f in host-manager.mjs lifecycle.mjs server.mjs store.mjs workbench.mjs remote_pairing.mjs; do
   cp "services/host/$f" "$helper/Contents/Resources/host/$f"
 done
 /usr/bin/xcrun swiftc -parse-as-library -O scripts/AxisHostLauncher.swift -o "$helper/Contents/MacOS/AxisHost"

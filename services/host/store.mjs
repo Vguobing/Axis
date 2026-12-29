@@ -2,6 +2,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { openSync, closeSync, fsyncSync } from 'node:fs';
 import { WorkbenchStore } from './workbench.mjs';
+import { runtimeIdentity } from './lifecycle.mjs';
+import { validateRemoteEndpoint } from './remote_pairing.mjs';
 
 export class Fault extends Error {
   constructor(status, code, message) { super(message); this.status=status; this.code=code; }
@@ -35,6 +37,7 @@ export class AxisStore {
   constructor(path,adminToken,{clock=now}={}){
     if(typeof adminToken!=='string'||adminToken.length<32)throw Error('admin token too short');
     this.adminHash=hash(adminToken);this.clock=clock;
+    Object.defineProperty(this,'runtimeId',{value:runtimeIdentity(adminToken),enumerable:true});
     this.db=new DatabaseSync(path);
     try{
     this.db.exec('PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=2000;');
@@ -104,12 +107,26 @@ export class AxisStore {
   event(kind,actor,actionId=null,detail=''){
     this.db.prepare('INSERT INTO events(kind,action_id,actor,at,detail) VALUES(?,?,?,?,?)').run(kind,actionId,actor,this.clock(),detail);
   }
-  auth(token){
+  #remoteScopeDigest(scope){
+    if(!scope||scope.runtimeId!==this.runtimeId||scope.journalId!==this.journalId||
+      !validJournal(scope.tlsFingerprint)||validateRemoteEndpoint(scope.endpoint,{allowTestLoopback:true})===null)return null;
+    return hash(JSON.stringify(['axis/remote-device-scope/v1',scope.runtimeId,scope.journalId,scope.tlsFingerprint,scope.endpoint]));
+  }
+  auth(token,{remoteScope=null}={}){
     if(!token||typeof token!=='string'||token.length>128)fail(401,'unauthorized','Valid bearer token required');
     const h=hash(token);
     if(h===this.adminHash)return {id:'host-admin',name:'Host admin',role:'admin'};
     const d=this.db.prepare('SELECT * FROM devices WHERE token_hash=?').get(h);
     if(!d||d.revoked_at!==null||d.expires_at<=this.clock())fail(401,'unauthorized','Device expired, revoked or unknown');
+    // A persisted enrollment namespace distinguishes remote devices from
+    // pre-existing local-only pairings without migrating the v2 schema.
+    // Admin bearer can be identified for explicit role denial by remote transport.
+    if(d.id.startsWith('remote-')!==(remoteScope!==null))fail(401,'unauthorized','Device enrollment does not permit this transport');
+    if(remoteScope!==null){
+      const expected=this.#remoteScopeDigest(remoteScope);
+      const stored=this.db.prepare('SELECT value FROM axis_metadata WHERE key=?').get('remote_scope:'+d.id)?.value;
+      if(!expected||!validJournal(stored)||stored!==expected)fail(401,'unauthorized','Remote device scope does not match; enroll again');
+    }
     return publicDevice(d);
   }
   admin(actor){if(actor.role!=='admin')fail(403,'forbidden','Host admin only');}
@@ -132,6 +149,20 @@ export class AxisStore {
       const id=randomUUID(),token=secret(),expiresAt=current+24*60*60*1000;
       this.db.prepare('UPDATE pair_codes SET used_at=? WHERE code_hash=?').run(current,hash(code));
       this.db.prepare('INSERT INTO devices(id,name,role,token_hash,created_at,expires_at) VALUES(?,?,?,?,?,?)').run(id,name,'approver',hash(token),current,expiresAt);
+      this.event('device_paired',id,null,name);
+      return {device:{id,name,role:'approver',createdAt:current,expiresAt,revokedAt:null},token};
+    });
+  }
+  // Internal bridge primitive only, called synchronously after a verified,
+  // single-use remote invitation. Not reachable through the local HTTP server.
+  issueRemoteDevice(name,scope){
+    str(name,'name',64);
+    const scopeDigest=this.#remoteScopeDigest(scope);
+    if(!scopeDigest)fail(403,'scope_denied','Remote enrollment scope denied');
+    return this.transaction(()=>{
+      const id='remote-'+randomUUID(),token=secret(),current=this.clock(),expiresAt=current+24*60*60*1000;
+      this.db.prepare('INSERT INTO devices(id,name,role,token_hash,created_at,expires_at) VALUES(?,?,?,?,?,?)').run(id,name,'approver',hash(token),current,expiresAt);
+      this.db.prepare('INSERT INTO axis_metadata(key,value) VALUES(?,?)').run('remote_scope:'+id,scopeDigest);
       this.event('device_paired',id,null,name);
       return {device:{id,name,role:'approver',createdAt:current,expiresAt,revokedAt:null},token};
     });

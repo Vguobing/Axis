@@ -2,9 +2,10 @@ import https from 'node:https';
 import tls from 'node:tls';
 import { createHash, timingSafeEqual, X509Certificate } from 'node:crypto';
 import { validateRemoteEndpoint } from './remote_pairing.mjs';
+import { Fault } from './store.mjs';
 
 // M3b isolated transport contract only. Not imported by the Axis production
-// host; no default listener, database, credential issuance or LAN activation.
+// host; no default listener or LAN activation. Optional isolated store bridge.
 const BODY_LIMIT = 16 * 1024;
 const RESPONSE_LIMIT = 1024 * 1024;
 const HEX = /^[0-9a-f]{64}$/;
@@ -34,26 +35,34 @@ function equivalentPin(actual, expected) {
   return validHex(actual) && validHex(expected) && timingSafeEqual(Buffer.from(actual, 'hex'), Buffer.from(expected, 'hex'));
 }
 function reply(res, status, data) {
+  if(res.destroyed||res.writableEnded)return;
+  if(res.headersSent){res.destroy();return;}
+  let payload = JSON.stringify(data);
+  if (typeof payload !== 'string' || Buffer.byteLength(payload) > RESPONSE_LIMIT) {
+    status = 500; payload = '{"error":"internal","message":"Remote request outcome could not be confirmed"}';
+  }
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
-  res.end(JSON.stringify(data));
+  res.end(payload);
 }
 async function readBody(req) {
-  if (req.headers['content-type'] !== 'application/json') throw new Error('invalid body type');
+  if (req.headers['content-type'] !== 'application/json') throw new Fault(415,'json_required','Use application/json');
   const chunks = []; let len = 0;
   for await (const chunk of req) {
     len += chunk.length;
-    if (len > BODY_LIMIT) throw new Error('body too large');
+    if (len > BODY_LIMIT) throw new Fault(413,'too_large','Request body too large');
     chunks.push(chunk);
   }
-  const value = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('invalid JSON');
-  return value;
+  try {
+    const value = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw Error();
+    return value;
+  } catch { throw new Fault(400,'bad_json','Expected JSON object'); }
 }
 
 // Scope and invitation providers must be supplied by the authoritative owner,
 // never constructed from requests. The fixture uses its assigned ephemeral port.
 // This returns an UNBOUND server. Only test code may bind it at this milestone.
-export function createRemoteTransport({ key, certificate, getScope, getInvitations, authorize, onApproverRequest, allowTestLoopback = false }) {
+export function createRemoteTransport({ key, certificate, getScope, getInvitations, authorize, onApproverRequest, onPairRequest, allowTestLoopback = false }) {
   const fingerprint = certificateFingerprint(certificate);
   const server = https.createServer({ key, cert: certificate, minVersion: 'TLSv1.2', requestTimeout: 10000, headersTimeout: 5000, maxHeaderSize: 8192 }, async (req, res) => {
     try {
@@ -71,6 +80,7 @@ export function createRemoteTransport({ key, certificate, getScope, getInvitatio
       if (route === 'pair') {
         const invitation = await readBody(req);
         if (scope !== getScope()) return reply(res, 409, { error: 'scope_changed' });
+        if (onPairRequest) return reply(res, 201, onPairRequest(invitation));
         // Pure fixture receipt, deliberately not a device or production token.
         const invitations = getInvitations();
         if (['endpoint', 'tlsFingerprint', 'runtimeId', 'journalId'].some(k => invitation[k] !== scope[k]) || !invitations?.consume(invitation)) return reply(res, 401, { error: 'invitation_denied' });
@@ -87,10 +97,14 @@ export function createRemoteTransport({ key, certificate, getScope, getInvitatio
       if (!actor) return reply(res, 401, { error: 'unauthorized' });
       if (actor.role !== 'approver' || typeof actor.id !== 'string' || actor.id === 'host-admin') return reply(res, 403, { error: 'role_denied' });
       const result = onApproverRequest({ actor, method: req.method, path: req.url, data });
-      return reply(res, 200, result);
-    } catch {
-      // Deliberately no logs, request-body echoes, or credential details.
-      return reply(res, 400, { error: 'remote_request_denied' });
+      if (!result || ![200,201].includes(result.status) || !result.body || typeof result.body !== 'object' || Array.isArray(result.body)) throw Error('Invalid remote result');
+      return reply(res, result.status, result.body);
+    } catch (err) {
+      // Known store errors preserve contract status; unexpected internal
+      // errors must remain unknown, not a falsely definite rejection.
+      // Deliberately no logs, request-body echoes or credential details.
+      if(err instanceof Fault)return reply(res,err.status,{error:err.code,message:err.message});
+      return reply(res, 500, { error: 'internal', message: 'Remote request outcome could not be confirmed' });
     }
   });
   return server;
