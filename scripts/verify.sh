@@ -17,4 +17,6 @@ if [[ "$(uname -s)" == Darwin ]]; then
   bash scripts/macos-window-chrome-test.sh
   bash scripts/native-remote-scope-test.sh
   bash scripts/native-remote-channel-test.sh
+  bash scripts/native-remote-credentials-test.sh
+  bash scripts/ios-remote-outbox-test.sh
 fi

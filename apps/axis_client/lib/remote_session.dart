@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'native_remote_wire.dart';
 import 'remote_contract.dart';
+import 'remote_credentials.dart';
 export 'remote_contract.dart';
 
 const _maxSafeInt = 9007199254740991;
@@ -93,6 +94,7 @@ final class RemoteSession {
   final int Function() _now;
   Completer<void>? _pendingWait;
   String? _handle, _actorId, _token;
+  int? _credentialCreatedAt, _credentialExpiresAt;
   int _epoch = 0;
   bool _closed = false,
       _opened = false,
@@ -150,6 +152,10 @@ final class RemoteSession {
           _errorCodes.contains(error.code)) {
         rethrow;
       }
+      if (error is RemoteCredentialException) {
+        if (isSafeRemoteCredentialErrorCode(error.code)) rethrow;
+        throw const RemoteCredentialException('storage_denied');
+      }
       _fail('network_denied');
     } finally {
       _busy = false;
@@ -172,6 +178,8 @@ final class RemoteSession {
     _actorVerified = false;
     _actorId = null;
     _token = null;
+    _credentialCreatedAt = null;
+    _credentialExpiresAt = null;
     final handle = _handle;
     _handle = null;
     final waiting = _pendingWait;
@@ -345,6 +353,8 @@ final class RemoteSession {
       _checkEpoch(epoch);
       _actorId = device['id'] as String;
       _token = token as String;
+      _credentialCreatedAt = created;
+      _credentialExpiresAt = expires;
       _actorVerified = false;
       return reply;
     });
@@ -372,6 +382,85 @@ final class RemoteSession {
     });
   }
 
+  // Explicit user action only; no automatic Keychain load and no fallback to
+  // a different credential/scope. Legacy raw restore deliberately has no
+  // lifetime metadata and therefore can never be saved by this controller.
+  Future<RemoteResponse?> restoreCredentials(
+    RemoteCredentialsStore store,
+  ) async {
+    _available();
+    if (_actorId != null || _token != null || _pairAttempted) _bad();
+    return _run((epoch) async {
+      final record = await _wait(store.load(), epoch);
+      if (record == null) return null;
+      if (record.scope != scope) {
+        throw const RemoteCredentialException('conflict');
+      }
+      if (!record.isLiveAt(_currentTime())) {
+        throw const RemoteCredentialException('expired');
+      }
+      _checkEpoch(epoch);
+      _actorId = record.actorId;
+      _token = record.token;
+      _credentialCreatedAt = record.createdAt;
+      _credentialExpiresAt = record.expiresAt;
+      _actorVerified = false;
+      return _state(epoch, '/api/state');
+    });
+  }
+
+  Future<void> saveCredentials(
+    RemoteCredentialsStore store, {
+    required bool consent,
+  }) async {
+    _available();
+    if (!consent ||
+        !_actorVerified ||
+        _actorId == null ||
+        _token == null ||
+        _credentialCreatedAt == null ||
+        _credentialExpiresAt == null) {
+      throw const RemoteCredentialException('invalid_input');
+    }
+    await _run<void>((epoch) async {
+      _checkCredentialExpiry();
+      // Do not persist merely because a prior pair or state succeeded. Recheck
+      // the exact actor under fresh public identity immediately before saving.
+      final verified = await _state(epoch, '/api/state');
+      if (verified.status != 200 || !_actorVerified) {
+        throw const RemoteCredentialException('storage_denied');
+      }
+      _checkEpoch(epoch);
+      final record = RemoteCredentialRecord.fromJson({
+        'version': 1,
+        ...scope.toJson(),
+        'actorId': _actorId,
+        'role': 'approver',
+        'createdAt': _credentialCreatedAt,
+        'expiresAt': _credentialExpiresAt,
+        'token': _token,
+      }, now: _currentTime());
+      // Explicit user-consented native save may commit just before close or
+      // deadline. Ignore late result, never auto-forget or retry the write.
+      await _wait(store.save(record), epoch);
+    });
+  }
+
+  void _checkCredentialExpiry() {
+    final created = _credentialCreatedAt, expires = _credentialExpiresAt;
+    if (created == null && expires == null) {
+      return; // historical raw restore; no persistence
+    }
+    final now = _currentTime();
+    if (created == null ||
+        expires == null ||
+        created > now ||
+        expires <= now ||
+        expires - created != 86400000) {
+      throw const RemoteCredentialException('expired');
+    }
+  }
+
   Future<RemoteResponse> state({String? sessionId}) => request(
     'GET',
     sessionId == null ? '/api/state' : '/api/state?sessionId=$sessionId',
@@ -380,7 +469,9 @@ final class RemoteSession {
     final token = _token, actor = _actorId;
     if (token == null || actor == null) _bad();
     _actorVerified = false;
+    _checkCredentialExpiry();
     await _identity(epoch);
+    _checkCredentialExpiry();
     final reply = await _single(epoch, 'GET', path, token: token);
     if (reply.status >= 400) {
       if ([401, 403, 409].contains(reply.status)) await close();
@@ -479,7 +570,9 @@ final class RemoteSession {
     }
     final token = _token!, actor = _actorId!;
     return _run((epoch) async {
+      _checkCredentialExpiry();
       await _identity(epoch);
+      _checkCredentialExpiry();
       final reply = await _single(
         epoch,
         method,

@@ -18,6 +18,8 @@
 		97C147011CF9000F007C117D /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 97C146FF1CF9000F007C117D /* LaunchScreen.storyboard */; };
 		A71000000000000000000002 /* AxisPinnedRemoteTransport.swift in Sources */ = {isa = PBXBuildFile; fileRef = A71000000000000000000001 /* AxisPinnedRemoteTransport.swift */; };
 		A71000000000000000000004 /* AxisRemoteTransportChannel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A71000000000000000000003 /* AxisRemoteTransportChannel.swift */; };
+		A71000000000000000000006 /* AxisRemoteCredentials.swift in Sources */ = {isa = PBXBuildFile; fileRef = A71000000000000000000005 /* AxisRemoteCredentials.swift */; };
+		A71000000000000000000008 /* AxisRemoteOutbox.swift in Sources */ = {isa = PBXBuildFile; fileRef = A71000000000000000000007 /* AxisRemoteOutbox.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -63,6 +65,8 @@
 		97C147021CF9000F007C117D /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		A71000000000000000000001 /* AxisPinnedRemoteTransport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AxisPinnedRemoteTransport.swift; sourceTree = "<group>"; };
 		A71000000000000000000003 /* AxisRemoteTransportChannel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AxisRemoteTransportChannel.swift; sourceTree = "<group>"; };
+		A71000000000000000000005 /* AxisRemoteCredentials.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AxisRemoteCredentials.swift; sourceTree = "<group>"; };
+		A71000000000000000000007 /* AxisRemoteOutbox.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AxisRemoteOutbox.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -128,6 +132,8 @@
 				74858FAE1ED2DC5600515810 /* AppDelegate.swift */,
 				A71000000000000000000001 /* AxisPinnedRemoteTransport.swift */,
 				A71000000000000000000003 /* AxisRemoteTransportChannel.swift */,
+				A71000000000000000000007 /* AxisRemoteOutbox.swift */,
+				A71000000000000000000005 /* AxisRemoteCredentials.swift */,
 				7884E8672EC3CC0400C636F2 /* SceneDelegate.swift */,
 				74858FAD1ED2DC5600515810 /* Runner-Bridging-Header.h */,
 			);
@@ -290,6 +296,8 @@
 				74858FAF1ED2DC5600515810 /* AppDelegate.swift in Sources */,
 				A71000000000000000000002 /* AxisPinnedRemoteTransport.swift in Sources */,
 				A71000000000000000000004 /* AxisRemoteTransportChannel.swift in Sources */,
+				A71000000000000000000008 /* AxisRemoteOutbox.swift in Sources */,
+				A71000000000000000000006 /* AxisRemoteCredentials.swift in Sources */,
 				1498D2341E8E89220040F4C2 /* GeneratedPluginRegistrant.m in Sources */,
 				7884E8682EC3CC0700C636F2 /* SceneDelegate.swift in Sources */,
 			);

@@ -88,3 +88,7 @@ Mac 发消息/创建审批、iPhone 模拟器实际读取、回复并批准、Ma
 2. 手机恢复：只写同 runtime/journal/remote actor 的原请求元数据，允许的 kind 限制为消息/决策；本机 host-admin 策略不放宽。锁机/损坏/容量/异 actor 必须拒绝新写入；恢复只查权威回执，绝不自动重发或丢弃未知；确认文件保护、原子落盘及排除备份。
 3. 主机：默认无 LAN listener；只在用户明确同意特定 RFC1918 接口后开启，证书精确 IP SAN、serverAuth、权限及时限，界面明确显示配对邀请/设备撤销，连接/握手/请求大小与速率有界，不能以手机连接便利换取公网暴露、广泛 ATS、全局信任。
 4. 真机验收：实际 Apple 签名、开发者模式、本地网络权限由负责人同意后才安装与连接；同一临时演练会话 Mac→iPhone→Mac、拒绝A=0、批准B=1、断网恢复原键无重复、撤销失效、后台独立。再准备一个经授权的实际引擎；真实模型费用、外部动作另行批准。
+
+### M3d-4 隔离证据补充
+- Swift `native-remote-credentials-test.sh` 使用假的 SecItem API 校验查询与安全属性、期限、冲突、重复、腐坏/锁机错误、显式删除 ref/竞态；`ios-remote-outbox-test.sh` 在临时目录使用策略 stub，严格格式、权限/硬链接/软链接/orphan、容量、同target排他、原键幂等/canonical remove、保护失败零payload写入、engine lifetime。不能以这些合成证据宣称真实设备 Keychain 或 APFS 锁屏已实测。
+- Dart `remote_credentials_test.dart` 完整记录、fresh state与显式许可、restore身份/期限/异常、迟到结果拒绝；`remote_outbox_test.dart` Node独立摘要fixture、写前零mutation、拒假记录/存储挂起、异身份、丢回执后只读恢复、明确同原key重试、已确认清理异常、首次明确拒绝与旧未知/lookup拒绝区分。继续禁止旧 Dart不可及时取消网络技术进生产；actual simulator Debug编译另证，不启真实网络。

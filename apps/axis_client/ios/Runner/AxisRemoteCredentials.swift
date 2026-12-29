@@ -1,0 +1,380 @@
+// Isolated remote approver credential vault. No startup read, implicit save,
+// credential logging, token refresh, or device revocation. Trusted Dart must
+// first verify identity/actor and obtain explicit consent to save or forget.
+import Foundation
+import CoreFoundation
+import Security
+import LocalAuthentication
+#if !AXIS_REMOTE_CREDENTIAL_TEST
+import Flutter
+#endif
+
+enum AxisRemoteCredentialError: String, Error, Equatable {
+    case invalidInput = "invalid_input"
+    case expired, corrupt, conflict, locked, unavailable
+    case storageDenied = "storage_denied"
+
+    static func redacted(_ error: Error) -> Self {
+        error as? Self ?? .storageDenied
+    }
+}
+
+private func credentialExact(_ value: Any?, _ keys: Set<String>) throws -> [String: Any] {
+    guard let map = value as? [String: Any], Set(map.keys) == keys else {
+        throw AxisRemoteCredentialError.invalidInput
+    }
+    return map
+}
+
+private func credentialInteger(_ value: Any?) -> Int64? {
+    guard let number = value as? NSNumber,
+          CFGetTypeID(number) != CFBooleanGetTypeID(),
+          ["c", "s", "i", "l", "q", "C", "S", "I", "L", "Q"].contains(String(cString: number.objCType)),
+          (1...9_007_199_254_740_991).contains(number.int64Value)
+    else { return nil }
+    return number.int64Value
+}
+
+private func credentialBoolean(_ value: Any?) -> Bool? {
+    guard let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID()
+    else { return nil }
+    return number.boolValue
+}
+
+private func credentialExactRegex(_ pattern: String, _ value: String) -> Bool {
+    let range = NSRange(value.startIndex..., in: value)
+    guard let regex = try? NSRegularExpression(pattern: pattern),
+          let match = regex.firstMatch(in: value, range: range)
+    else { return false }
+    return match.range == range
+}
+
+struct AxisRemoteCredentialRecord: Equatable, Sendable {
+    static let maxBytes = 2048
+    static let lifetime: Int64 = 24 * 60 * 60 * 1000
+    private static let keys: Set<String> = [
+        "version", "endpoint", "tlsFingerprint", "runtimeId", "journalId",
+        "actorId", "role", "createdAt", "expiresAt", "token",
+    ]
+    let scope: AxisPinnedRemoteScope
+    let actorId: String
+    let createdAt: Int64
+    let expiresAt: Int64
+    let token: String
+
+    init(_ value: Any?) throws {
+        let map = try credentialExact(value, Self.keys)
+        guard credentialInteger(map["version"]) == 1,
+              let endpoint = map["endpoint"] as? String,
+              let tlsFingerprint = map["tlsFingerprint"] as? String,
+              let runtimeId = map["runtimeId"] as? String,
+              let journalId = map["journalId"] as? String,
+              let actorId = map["actorId"] as? String,
+              credentialExactRegex("remote-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", actorId),
+              map["role"] as? String == "approver",
+              let createdAt = credentialInteger(map["createdAt"]),
+              let expiresAt = credentialInteger(map["expiresAt"]),
+              expiresAt - createdAt == Self.lifetime,
+              let token = map["token"] as? String, token.utf8.count == 43,
+              credentialExactRegex("[A-Za-z0-9_-]{43}", token),
+              let bytes = Data(base64Encoded: token.replacingOccurrences(of: "-", with: "+")
+                .replacingOccurrences(of: "_", with: "/") + "="), bytes.count == 32,
+              bytes.base64EncodedString().replacingOccurrences(of: "+", with: "-")
+                .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "") == token
+        else { throw AxisRemoteCredentialError.invalidInput }
+        do {
+            // No loopback or test option; certificate, runtime and journal
+            // together identify one private-LAN enrollment.
+            scope = try AxisPinnedRemoteScope(endpoint: endpoint, tlsFingerprint: tlsFingerprint,
+                                              runtimeId: runtimeId, journalId: journalId)
+        } catch { throw AxisRemoteCredentialError.invalidInput }
+        self.actorId = actorId
+        self.createdAt = createdAt
+        self.expiresAt = expiresAt
+        self.token = token
+    }
+
+    func checkLive(now: Int64, reading: Bool) throws {
+        guard (1...9_007_199_254_740_991).contains(now) else { throw AxisRemoteCredentialError.unavailable }
+        guard createdAt <= now else {
+            // A rolled-back/unsynchronized device clock is not authorization.
+            throw reading ? AxisRemoteCredentialError.corrupt : AxisRemoteCredentialError.invalidInput
+        }
+        guard now < expiresAt else { throw AxisRemoteCredentialError.expired }
+    }
+
+    var map: [String: Any] {
+        ["version": 1, "endpoint": scope.endpoint, "tlsFingerprint": scope.tlsFingerprint,
+         "runtimeId": scope.runtimeId, "journalId": scope.journalId, "actorId": actorId,
+         "role": "approver", "createdAt": createdAt, "expiresAt": expiresAt, "token": token]
+    }
+
+    func encoded() throws -> Data {
+        do {
+            let encoded = try JSONSerialization.data(withJSONObject: map, options: [.sortedKeys, .withoutEscapingSlashes])
+            guard !encoded.isEmpty, encoded.count <= Self.maxBytes else { throw AxisRemoteCredentialError.corrupt }
+            return encoded
+        } catch { throw AxisRemoteCredentialError.corrupt }
+    }
+
+    static func decode(_ data: Data) throws -> Self {
+        guard !data.isEmpty, data.count <= maxBytes else { throw AxisRemoteCredentialError.corrupt }
+        do {
+            let json = try JSONSerialization.jsonObject(with: data)
+            let record = try Self(json)
+            // The vault only writes this canonical representation. Reject
+            // duplicates coalesced by JSONSerialization, ambiguous numeric
+            // forms, extra whitespace or untrusted/reformatted records.
+            guard try record.encoded() == data else { throw AxisRemoteCredentialError.corrupt }
+            return record
+        } catch { throw AxisRemoteCredentialError.corrupt }
+    }
+}
+
+enum AxisRemoteCredentialCommand {
+    case load
+    case save(AxisRemoteCredentialRecord)
+    case forget
+
+    init(method: String, arguments: Any?) throws {
+        switch method {
+        case "load":
+            guard arguments == nil || arguments is NSNull else { throw AxisRemoteCredentialError.invalidInput }
+            self = .load
+        case "save":
+            let map = try credentialExact(arguments, ["record"])
+            self = .save(try AxisRemoteCredentialRecord(map["record"]))
+        case "forget":
+            let map = try credentialExact(arguments, ["confirm"])
+            guard credentialBoolean(map["confirm"]) == true else { throw AxisRemoteCredentialError.invalidInput }
+            self = .forget
+        default:
+            throw AxisRemoteCredentialError.invalidInput
+        }
+    }
+}
+
+/// Injectable lowest-level API. Tests compile out the actual system adapter
+/// and use a fake that inspects the queries and models duplicate/race outcomes.
+protocol AxisRemoteCredentialKeychainAPI: AnyObject {
+    func copyMatching(_ query: [String: Any]) -> (OSStatus, Any?)
+    func add(_ query: [String: Any]) -> OSStatus
+    func delete(_ query: [String: Any]) -> OSStatus
+}
+
+#if !AXIS_REMOTE_CREDENTIAL_TEST
+private final class AxisSystemRemoteCredentialKeychainAPI: AxisRemoteCredentialKeychainAPI {
+    func copyMatching(_ query: [String: Any]) -> (OSStatus, Any?) {
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        return (status, result)
+    }
+    func add(_ query: [String: Any]) -> OSStatus { SecItemAdd(query as CFDictionary, nil) }
+    func delete(_ query: [String: Any]) -> OSStatus { SecItemDelete(query as CFDictionary) }
+}
+#endif
+
+final class AxisRemoteCredentialStore: @unchecked Sendable {
+    static let service = "com.axis.local.axisClient.remote-credentials.v1"
+    static let account = "remote-approver"
+
+    private struct Item: Equatable {
+        let data: Data
+        let persistentRef: Data
+        let accessGroup: String?
+    }
+    private let api: any AxisRemoteCredentialKeychainAPI
+    private let clock: () -> Int64
+    private let lock = NSLock()
+
+    init(api: any AxisRemoteCredentialKeychainAPI, clock: @escaping () -> Int64 = {
+        let millis = Date().timeIntervalSince1970 * 1000
+        guard millis.isFinite, millis >= 1, millis <= 9_007_199_254_740_991 else { return 0 }
+        return Int64(millis)
+    }) { self.api = api; self.clock = clock }
+
+    private func noninteractiveContext() -> LAContext {
+        let context = LAContext()
+        context.interactionNotAllowed = true
+        return context
+    }
+
+    private func selector(synchronizable: Any) -> [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword,
+         kSecAttrService as String: Self.service,
+         kSecAttrAccount as String: Self.account,
+         kSecAttrSynchronizable as String: synchronizable,
+         kSecUseAuthenticationContext as String: noninteractiveContext()]
+    }
+
+    private func statusError(_ status: OSStatus) -> AxisRemoteCredentialError {
+        switch status {
+        case errSecInteractionNotAllowed, errSecAuthFailed: return .locked
+        case errSecNotAvailable, errSecMissingEntitlement: return .unavailable
+        case errSecDecode: return .corrupt
+        default: return .storageDenied
+        }
+    }
+
+    private func readItem() throws -> Item? {
+        // Exact class/service/account only. Read both sync variants to detect
+        // unexpected or duplicate items in this namespace; never return such
+        // an item and never use SynchronizableAny in a delete query.
+        var query = selector(synchronizable: kSecAttrSynchronizableAny)
+        query[kSecMatchLimit as String] = kSecMatchLimitAll
+        query[kSecReturnAttributes as String] = true
+        query[kSecReturnData as String] = true
+        query[kSecReturnPersistentRef as String] = true
+        let (status, result) = api.copyMatching(query)
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess else { throw statusError(status) }
+        // MatchLimitAll + multiple return types => array of dictionaries.
+        guard let items = result as? [[String: Any]], items.count == 1 else {
+            throw AxisRemoteCredentialError.corrupt
+        }
+        let item = items[0]
+        if let resultClass = item[kSecClass as String] {
+            guard resultClass as? String == kSecClassGenericPassword as String
+            else { throw AxisRemoteCredentialError.corrupt }
+        }
+        guard item[kSecAttrService as String] as? String == Self.service,
+              item[kSecAttrAccount as String] as? String == Self.account,
+              item[kSecAttrAccessible as String] as? String == kSecAttrAccessibleWhenUnlockedThisDeviceOnly as String,
+              credentialBoolean(item[kSecAttrSynchronizable as String]) == false,
+              let data = item[kSecValueData as String] as? Data,
+              let ref = item[kSecValuePersistentRef as String] as? Data,
+              !ref.isEmpty, ref.count <= 4096
+        else { throw AxisRemoteCredentialError.corrupt }
+        // No access-group override: use the application's existing default
+        // entitlement. Preserve any returned group in the comparison to
+        // detect unexpected replacement between the two forget reads.
+        if let group = item[kSecAttrAccessGroup as String] {
+            guard let text = group as? String, !text.isEmpty, text.utf8.count <= 512
+            else { throw AxisRemoteCredentialError.corrupt }
+        }
+        return Item(data: data, persistentRef: ref, accessGroup: item[kSecAttrAccessGroup as String] as? String)
+    }
+
+    private func compare(_ existing: Item, record: AxisRemoteCredentialRecord) throws {
+        // Expired records are not silently replaced, even when still
+        // structurally valid. Do not delete corrupt records to make room.
+        let stored = try AxisRemoteCredentialRecord.decode(existing.data)
+        guard stored == record else { throw AxisRemoteCredentialError.conflict }
+    }
+
+    func load() throws -> AxisRemoteCredentialRecord? {
+        lock.lock(); defer { lock.unlock() }
+        guard let item = try readItem() else { return nil }
+        let record = try AxisRemoteCredentialRecord.decode(item.data)
+        try record.checkLive(now: clock(), reading: true)
+        return record
+    }
+
+    func save(_ record: AxisRemoteCredentialRecord) throws {
+        lock.lock(); defer { lock.unlock() }
+        try record.checkLive(now: clock(), reading: false)
+        if let existing = try readItem() {
+            try compare(existing, record: record)
+            try record.checkLive(now: clock(), reading: false)
+            return // idempotent exact record; never update in place
+        }
+        var query = selector(synchronizable: false)
+        query[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        query[kSecValueData as String] = try record.encoded()
+        let status = api.add(query)
+        guard status == errSecSuccess || status == errSecDuplicateItem else { throw statusError(status) }
+        // Re-read and verify attributes + exact bytes. A concurrent duplicate
+        // never authorizes replacement; if no item remains, fail closed.
+        guard let actual = try readItem() else {
+            throw status == errSecDuplicateItem ? AxisRemoteCredentialError.conflict : AxisRemoteCredentialError.storageDenied
+        }
+        try compare(actual, record: record)
+        try record.checkLive(now: clock(), reading: false)
+    }
+
+    func forget() throws {
+        lock.lock(); defer { lock.unlock() }
+        guard let first = try readItem() else { return }
+        // Explicitly confirmed forget may remove an expired/corrupt DATA item
+        // if verified security attributes/ref still match. Duplicates, wrong
+        // data protection class or new item/race fail closed.
+        guard let current = try readItem() else { return }
+        guard current == first else { throw AxisRemoteCredentialError.conflict }
+        var query = selector(synchronizable: false)
+        query[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        query[kSecValuePersistentRef as String] = current.persistentRef
+        // Do not select a broad service/account-wide deletion. No sync-any,
+        // update or overwrite. A persistent ref binds to the item read.
+        let status = api.delete(query)
+        guard status == errSecSuccess || status == errSecItemNotFound else { throw statusError(status) }
+        // Keychain provides no general cross-process compare-and-delete by
+        // payload. This app serializes its own access; exact ref plus a
+        // second read and post-delete confirmation conservatively detect
+        // replacement, without deleting anything further.
+        guard try readItem() == nil else { throw AxisRemoteCredentialError.conflict }
+    }
+
+    func execute(_ command: AxisRemoteCredentialCommand) throws -> [String: Any]? {
+        switch command {
+        case .load: return try load()?.map
+        case .save(let record): try save(record); return nil
+        case .forget: try forget(); return nil
+        }
+    }
+}
+
+#if !AXIS_REMOTE_CREDENTIAL_TEST
+private final class AxisCredentialChannelLifetime: @unchecked Sendable {
+    private let lock = NSLock()
+    private var active = true
+    var isActive: Bool { lock.lock(); defer { lock.unlock() }; return active }
+    func dispose() { lock.lock(); active = false; lock.unlock() }
+}
+
+@MainActor
+final class AxisRemoteCredentialsChannel {
+    private let channel: FlutterMethodChannel
+    private let store = AxisRemoteCredentialStore(api: AxisSystemRemoteCredentialKeychainAPI())
+    private let queue = DispatchQueue(label: "axis.remote-credentials.v1")
+    private let lifetime = AxisCredentialChannelLifetime()
+
+    init(messenger: FlutterBinaryMessenger) {
+        channel = FlutterMethodChannel(name: "axis/remote-credentials", binaryMessenger: messenger)
+        channel.setMethodCallHandler { [weak self] call, reply in
+            DispatchQueue.main.async {
+                guard let self, self.lifetime.isActive else {
+                    reply(Self.error(.unavailable)); return
+                }
+                do {
+                    let command = try AxisRemoteCredentialCommand(method: call.method, arguments: call.arguments)
+                    let store = self.store, lifetime = self.lifetime
+                    self.queue.async {
+                        let result: Result<[String: Any]?, AxisRemoteCredentialError>
+                        do {
+                            guard lifetime.isActive else { throw AxisRemoteCredentialError.unavailable }
+                            result = .success(try store.execute(command))
+                        } catch { result = .failure(AxisRemoteCredentialError.redacted(error)) }
+                        DispatchQueue.main.async {
+                            // A retired engine must not receive bearer bytes.
+                            guard lifetime.isActive else { reply(Self.error(.unavailable)); return }
+                            switch result {
+                            case .success(let map): reply(map)
+                            case .failure(let error): reply(Self.error(error))
+                            }
+                        }
+                    }
+                } catch { reply(Self.error(AxisRemoteCredentialError.redacted(error))) }
+            }
+        }
+    }
+
+    private static func error(_ error: AxisRemoteCredentialError) -> FlutterError {
+        FlutterError(code: error.rawValue, message: nil, details: nil)
+    }
+
+    func dispose() {
+        lifetime.dispose()
+        channel.setMethodCallHandler(nil)
+    }
+}
+#endif
