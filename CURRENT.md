@@ -104,3 +104,8 @@
 ## 2026-12-29 20:24 CST · M2.7 Mac 一体化顶部（生成待安装）
 - 用户 20:14 明确指出原生窗口栏和工作台工具栏叠加、颜色断层，给出成熟参考图。只读观察截图，不复制、不记录其中私人项目/对话/链接。原生 `AxisWindowChrome` full-size content view、透明 titlebar、隐藏重复标题、取消分隔线、保持真正三色原生按钮/系统退出；与 Flutter sidebar 表面色一致，原生本窗口主题同步；Flutter 单层紧凑工具栏、安全78pt保留，宽/窄/非 Mac分别约束，菜单、状态、布局、审批、恢复保持可达。连接/技术页占位同步，成功授权提示不再错误红色。实际工作台/主题合成图检查，不等同真实 macOS 窗口截图；测试生成目录已忽略。
 - 工作台定向36项 PASS；隔离 AppKit 未显示测试窗使用真实 chrome policy，fullsize/透明/隐藏标题、原生三按钮78×44pt内、深浅色/系统模式均 PASS。Mac Debug 编译 strict codesign PASS，iOS Simulator Debug编译 PASS。普通用户当前 Axis 仍运行，未替换或关闭、后台 host/凭据/正式库不动；已请用户按一次 Cmd+Q 正常退出后更新新生成版（保留旧版）。真正窗体视觉、拖动、三色按钮/快捷键仍需实际体验。用户上次真实截图含记住授权成功提示，但未独立确认本次重开或 Cmd+Q。
+
+## 2026-12-29 20:24 CST · M3d-1 隔离 Dart 传输证据（有明确生产阻断）
+- 独立 `remote_transport.dart`/`remote_der.dart` 严格 private HTTPS、v1邀请、leaf DER pin、IP SAN、期限、双阶段先公开 TLS discovery 后每条固定证书认证连接；绑定远端 actor/token、认证 state 后才允许 mutation、异步前固定 payload、无重定向/代理/明文回退。实际 Node fixture 与 Mac Dart 7项普通测试通过，含同SQLite、邀请/审批/回执、错 pin/ SAN/过期/换证、缺 serverAuth EKU 不发 HTTP、错误身份不带凭据、两 actor 与 immutable intent。iOS实际 TLS信任 anchor未实测，模块未被正式 AxisApi/用户界面引用。
+- **生产阻断：Dart 底层 TCP 已连而 TLS 握手停滞时，不保证及时取消 native FD。** 两项 strict opt-in `AXIS_VERIFY_STALLED_TLS=1 node --test --test-name-pattern=stalled tests/remote-dart-transport.test.mjs` 实际失败（仅独立测试子进程20s硬超时清理）；fallback isolate kill 实验也失败已撤，恢复7项普通通过基线。默认两项明确 SKIP 不宣称全通过，严格失败复现保留。此阶段仍安全 fail closed，不接入正式 LAN/客户端。下一步原生 Apple URLSession（task cancel+invalidate、严格信任 challenge）先实际隔离证书与 peer close验证，之后 iOS 客户端/keychain/outbox、设备信任。见 ADR0008。
+- 合并回归脚本最终53/53普通 Node/真实Dart、2明确已知阻塞 SKIP、80/80 Flutter（133项普通通过）、analyze无问题、6个独立 Swift脚本 PASS。Mac M2.7和iOS模拟器编译及严格签名此前已验证（新增隔离 Dart模块并无正式 app import）。没有真实模型、真实手机、真实网络、实际日志、用户凭据访问；源码按明确授权经敏感路径扫描后推送。
