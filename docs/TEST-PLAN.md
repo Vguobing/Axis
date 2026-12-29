@@ -77,3 +77,14 @@ Mac 发消息/创建审批、iPhone 模拟器实际读取、回复并批准、Ma
 ## M2.7a 双按退出防误触
 - 原生隔离测试：精确 ⌘Q 第一次仅进入确认状态；同一按键须先释放，2秒内第二次才正常 AppKit terminate；自动重复、重复 keyDown、错误 keyUp、超时、非匹配快捷键或失焦不能确认；菜单明确单次退出路径保留，系统生命周期仍走原路径。
 - 实际 Mac：一体化标题栏无色带，首次 ⌘Q 显示底部提示、不退出；长按不退出，等2秒再按需重新确认；正常连续两次退出；重开后后台连续性及原凭据授权实际验收。不得读取正式数据来代替用户操作。
+
+## M3d-3 iPhone 原生安全通道 / 会话（开发验收门）
+- 传输边界：模拟 Flutter MethodChannel 严格四元组 scope、opaque UUID handle、固定 verb/path、nullable typed bytes/bearer、整数 deadline；拒绝空/多余字段、类型混淆、错误或过期 handle、并发第二请求、旧代完成；关闭取消操作。没有真实 LAN、真实凭据、真实 UI 触发。原生合成 CLI 仍应独立复测 TLS 错 pin/SAN/EKU 和四种 stall 真正释放。
+- 会话边界：每个敏感请求前重新核对公开 identity，身份/证书/session 错配时零带秘密请求；配对单次且过期拒绝、绑定唯一 approver actor/token，首次认证 state 精确匹配才允许 message/decision/recovery；请求原始字节在异步前冻结；旧代结果不得回写；拒绝重定向、管理路由、超限/错误回应，失败或未知不自动重放。模拟通道只证明分层逻辑。
+- 工程门：iOS Runner 实际 target membership 与 Flutter channel 注册、iOS simulator SDK/Debug 编译，运行时未实际调用则标 NOT RUN。Mac 仍使用原本地入口，不能在旧 Dart io 技术阻断或没有真实 Keychain/outbox 之前启用远端 UI。
+
+## M3d-4 到真机的最短路径（尚待实施）
+1. 手机凭据：用户主动保存已证实 actor 绑定的 Keychain 记录，仅此设备、锁屏不可读、不得同步，记录删/忘记与 Mac 管理员撤销是不同动作；失效不自动重新配对。用合成存储测试，不访问用户实际 Keychain。
+2. 手机恢复：只写同 runtime/journal/remote actor 的原请求元数据，允许的 kind 限制为消息/决策；本机 host-admin 策略不放宽。锁机/损坏/容量/异 actor 必须拒绝新写入；恢复只查权威回执，绝不自动重发或丢弃未知；确认文件保护、原子落盘及排除备份。
+3. 主机：默认无 LAN listener；只在用户明确同意特定 RFC1918 接口后开启，证书精确 IP SAN、serverAuth、权限及时限，界面明确显示配对邀请/设备撤销，连接/握手/请求大小与速率有界，不能以手机连接便利换取公网暴露、广泛 ATS、全局信任。
+4. 真机验收：实际 Apple 签名、开发者模式、本地网络权限由负责人同意后才安装与连接；同一临时演练会话 Mac→iPhone→Mac、拒绝A=0、批准B=1、断网恢复原键无重复、撤销失效、后台独立。再准备一个经授权的实际引擎；真实模型费用、外部动作另行批准。

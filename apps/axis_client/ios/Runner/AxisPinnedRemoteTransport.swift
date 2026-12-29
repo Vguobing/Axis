@@ -1,6 +1,6 @@
-// Isolated native transport experiment. Not registered with Flutter, not
-// compiled into the installed client. Higher layers must separately verify
-// public runtime/journal identity and bind approver actor/token before use.
+// Native pinned transport used by the isolated iOS method channel. The app
+// has no remote UI/connection entry point yet. Higher layers must separately
+// verify public runtime/journal identity and bind approver actor/token.
 import Foundation
 import Security
 import CryptoKit

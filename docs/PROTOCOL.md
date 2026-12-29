@@ -61,3 +61,10 @@ body 最多2000字符，允许正常换行、不允许空消息或非文本类�
 
 ### M3d-2 原生 Apple 传输技术门（仅隔离证明）
 独立 `AxisPinnedRemoteTransport.swift` 在实际 Mac native URLSession fixture 中通过11项真实 TLS、同日志角色/消息/审批、拒绝换证与代理、无重放；四个停滞 TLS 握手取消时对端在1–8ms内实际释放连接且测试进程继续存活。旧 Dart SecureSocket 取消用例保持真实 FAIL/默认 SKIP。该原生 primitive未注册 Flutter bridge/未加入正式 target：高层仍需强制 identity/actor/token gate、原始请求键及 payload 绑定、安全存储/epoch、真实 iOS运行验收，禁止把本次 Mac 原生技术证明当成 iPhone已连接或允许实际 LAN 监听。
+
+### M3d-3 iOS 原生 wire 与独立会话门（已编入模拟器包，未启用）
+- `axis/remote-transport` 原生 Flutter MethodChannel：`open` 精确 `{scope:{endpoint,tlsFingerprint,runtimeId,journalId}}` 返回 `{handle}`（随机小写 UUID）；`request` 精确 `{handle,method,path,body,bearer,timeoutMs}`，body 为 `Uint8List` 或 null、bearer canonical 32-byte base64url 或 null、整数 1–30000ms、返回 `{status,body:Uint8List}`；`close` 精确 `{handle}` 返回 null。白名单及固定原点、防代理/重定向/重发、响应上限和 TLS 校验仍由 Swift transport 双重执行。不允许实际通道使用合成 loopback。原生通道仅服务可信 app 内部，不是任意脚本/插件网络 API。
+- iOS `AxisRemoteChannelSession` 主线程隔离持有单 scope/单 handle/单飞请求，关闭先摘除当前 ownership 再取消传输及完成等待；旧 handle/epoch、迟到结果、第二条请求拒绝。engine reinitialization dispose 原实例；仅固定错误标签，不带 token/body/原生错误原文。注册/打开 scope 本身无网络请求。
+- Dart `remote_contract.dart` 纯 scope/invitation 类型共用，旧不可可靠取消的 Dart io 实验仍保留及 re-export 兼容；新 `NativeRemoteWire` 与 `RemoteSession` 不 import 旧网络实现。每条 sensitive pair/state/业务/回执前独立公开 identity 校验；identity 和 pair 成功回包按当前 host 紧凑 JSON.stringify 规范拒绝重复 key。pair exact 201、approver、canonical UUID、same name、24h 到期、no revoked、canonical token，首个认证 state 还需精确 actor/id/role 和快照类型。restore 需要原已知 actor/token；令牌和角色绑定后调用方不再逐请求传 token，管理员路由不存在。时钟不一致导致 pair createdAt 未来时 fail closed，未来不得在 UI 误称配对成功。
+- 单飞、epoch/每次等待 deadline、close 取消原生 handle、晚到 open 主动释放；异步前冻结 UI 提供的数据字节，严格 message/decision/recovery binding、期望 HTTP 状态、回执结果/决定人/执行次数。结果未知时 Session 关闭，**在发出 mutation 后的一切 transport/timeout/close/格式异常均须上层视为未知，未读到精确权威回执前不得生成新 key；不要把错误标签当成未提交证明**。合法 4xx 仅固定拒绝码，401/403/409 断开；5xx 视为未知。没有自动重试、重新配对或换身份。不以未被验证的快照替代动作回执。
+- 此轮未接实际 AxisApi/UI、Keychain/outbox、生产 host 或 LAN。真实 Mac Native Swift fixture 和独立 fake MethodChannel/session 单元分别证明传输/会话，Simulator Debug build 和符号链接证明编译，不证明已在 iOS runtime 连接或用户实体设备已可用。

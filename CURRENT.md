@@ -118,3 +118,7 @@
 - 20:44 用户再次截图确认仍显示旧双层顶栏，根核实实际 Dock 安装包 20:00、合并标题栏候选 20:19，未把候选编译误当安装。用户要求必须连续两次 Cmd+Q 防误触。原生团队实现首次短提示、Q 释放后 2 秒内第二次才终止，自动重复、不同修饰、其他键、失焦和超时均不确认；显式点击退出菜单保留，独立后台不停止。设置说明同步。
 - 隔离 Swift 双按/XIB、AppDelegate 对实际 FlutterMacOS framework 类型检查、原生一体式窗口及深浅色、Flutter 设置4项、静态分析均通过。实际物理键盘与窗口仍须用户验收。安装脚本增加运行进程双重检查，安装前需确认无客户端进程，上一生成包保留。
 - 20:47 新 Mac Debug 构建成功；确认应用未运行后，安装至原 Dock 路径并保留前一生成包。安装包 strict 验签和 bundle ID 验证通过；重签后 Mach-O 的 __TEXT/__text 代码段与生成候选一致，App.framework 主文件 SHA-256 一致。未启动/关闭正式应用、未访问实际运行数据。已告知用户开启并体验顶部和双按操作。
+
+## 2026-12-29 · M3d-3 iPhone 原生通道及会话门（隔离验证完成）
+- 在 20:47 实际安装顶部和双按退出后，继续独立 M3d-3：native `AxisRemoteTransportChannel.swift` + 实际 Runner membership/AppDelegate 注册，精确 scope/opaque UUID/单飞/typed bytes/strict deadline；close detach 再取消，旧回包拒绝，固定脱敏错误。Dart pure `remote_contract.dart` 保留原接口兼容，`native_remote_wire.dart`+`remote_session.dart` 独立严格 identity/actor/token、单次配对、认证 state 前不允许 mutation/recovery、freeze payload 与回执/原键绑定、未知不自动重发。独立评审修复 open handle 微任务竞争、int modelCalls、重复身份 JSON、per-await 取消 signal 长期积累风险。原生网络层旧 Dart 不可靠取消仍不进入新正式模块。
+- 实际分段全量验证：Node/真实 Dart/Swift TLS 64普通 PASS、旧 Dart 2 已知失败默认 SKIP；Flutter 全量108 PASS（新增28合成通道/会话），合计172普通 PASS、analyze 0、8独立 Swift脚本PASS。iOS simulator SDK 类型检查与 Xcode Debug 构建 PASS，actual debug dylib 链接两类；没有启动模拟器运行原生通道或接真实手机。未启用实际连接 UI/Keychain/outbox/正式 host LAN/真实 AI或用户数据。下一最小门：手机固定安全存储及原请求恢复、主机默认关闭的私有监听控制，之后请用户真机权限/签名与 A0/B1。详 ADR0008/PROTOCOL/TEST-PLAN 及当日日志。
