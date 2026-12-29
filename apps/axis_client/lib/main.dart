@@ -126,6 +126,8 @@ class _AxisHomeState extends State<AxisHome> {
   static const localHostChannel = MethodChannel('axis/local-host');
   static const credentialChannel = MethodChannel('axis/credential');
   bool rememberedCredential = false;
+  String credentialNotice = '';
+  int credentialStatusGeneration = 0;
   bool recoverySupported = false;
   bool get durableRequired =>
       widget.requireManagedHostProof || widget.outboxStore != null;
@@ -481,6 +483,7 @@ class _AxisHomeState extends State<AxisHome> {
 
   Future<void> updateRememberedStatus() async {
     if (!nativeRemember) return;
+    final generation = ++credentialStatusGeneration;
     bool saved = false;
     try {
       saved =
@@ -489,7 +492,79 @@ class _AxisHomeState extends State<AxisHome> {
     } catch (_) {
       /* Older native plugin: continue with manual login. */
     }
-    if (mounted) setState(() => rememberedCredential = saved);
+    if (mounted && generation == credentialStatusGeneration) {
+      setState(() => rememberedCredential = saved);
+    }
+  }
+
+  Future<Json?> credentialAuthorizationStatus() async {
+    if (!nativeRemember) return null;
+    try {
+      return await credentialChannel.invokeMapMethod<String, dynamic>(
+        'authorizationStatus',
+      );
+    } catch (_) {
+      return null;
+    } // explicit compatibility for old native plugins
+  }
+
+  String credentialReason(Object? reason) => switch (reason) {
+    'create' || 'create_failed' => tr(
+      '系统未能创建只读授权。',
+      'The system could not create read-only authorization.',
+    ),
+    'resolve' || 'resolve_failed' || 'stale' => tr(
+      '系统未能恢复原授权或授权已失效。',
+      'The previous authorization could not be resolved or is stale.',
+    ),
+    'scope' || 'scope_denied' => tr(
+      '系统未授予只读访问权限。',
+      'The system did not grant read-only access.',
+    ),
+    'path' || 'path_mismatch' || 'managed_path_unavailable' => tr(
+      '未能核对本安装的令牌文件。',
+      'Could not verify this installation’s token file.',
+    ),
+    'file' || 'file_unreadable' || 'invalid_format' => tr(
+      '令牌文件未通过安全读取检查。',
+      'Token file did not pass safe read checks.',
+    ),
+    'storage' || 'write' || 'store_failed' || 'storage_unsafe' => tr(
+      '本机无法安全保存授权记录。',
+      'Local authorization storage could not be written safely.',
+    ),
+    _ => tr('本机文件授权未完成。', 'Local file authorization did not complete.'),
+  };
+
+  void presentCredentialOutcome(Json? status, bool committed) {
+    if (!mounted) return;
+    final state = status?['state'];
+    setState(() {
+      if (!committed || state == 'save_failed') {
+        credentialNotice =
+            '${tr(
+              '已连接，但没有记住本机令牌文件。',
+              'Connected, but the local token file was not remembered.',
+            )} ${credentialReason(status?['reason'])}';
+      } else if (state == 'restore_failed') {
+        credentialNotice = tr(
+          '已连接；原授权未能恢复，下次请重新选择并记住。',
+          'Connected; previous authorization could not be restored. Choose and remember again next time.',
+        );
+      } else if (rememberedCredential && (state == 'saved' || state == null)) {
+        credentialNotice = tr(
+          '✓ 已记住本机令牌文件授权；下次只需点击连接。',
+          '✓ Local token file authorization remembered. Next time, just click Connect.',
+        );
+      } else if (state == 'not_requested' || !rememberedCredential) {
+        credentialNotice = tr(
+          '本次为单次连接，未记住文件。下次可选择「选择并记住本机令牌文件…」。',
+          'This connection is one-time. Next time choose “Choose and remember local token file…” if desired.',
+        );
+      } else {
+        credentialNotice = '';
+      }
+    });
   }
 
   Future<void> forgetRememberedCredential() async {
@@ -501,7 +576,7 @@ class _AxisHomeState extends State<AxisHome> {
       await updateRememberedStatus();
       if (mounted) {
         setState(
-          () => message = forgotten == true
+          () => credentialNotice = forgotten == true
               ? tr(
                   '已取消记住令牌文件；下次连接需重新授权。',
                   'Forgot remembered token file; authorize again next time.',
@@ -515,7 +590,7 @@ class _AxisHomeState extends State<AxisHome> {
     } catch (_) {
       if (mounted) {
         setState(
-          () => message = tr(
+          () => credentialNotice = tr(
             '无法移除本地授权。',
             'Could not remove local authorization.',
           ),
@@ -903,7 +978,7 @@ class _AxisHomeState extends State<AxisHome> {
             };
             // Only after the user explicitly presses Connect and health is
             // compatible. The native side checks its sealed runtime path.
-            if (nativeRemember && !usePairing && rememberedCredential) {
+            if (nativeRemember && !usePairing) {
               try {
                 input = await credentialChannel.invokeMethod<String>(
                   'restoreRemembered',
@@ -913,6 +988,18 @@ class _AxisHomeState extends State<AxisHome> {
                 /* fall back to an explicit prompt */
               }
               await updateRememberedStatus();
+              if (input == null && mounted) {
+                final state = await credentialAuthorizationStatus();
+                if (state?['state'] == 'restore_failed' && mounted) {
+                  setState(
+                    () => credentialNotice =
+                        '${tr(
+                          '原授权无法恢复，需重新选择。',
+                          'Previous authorization could not be restored; choose again.',
+                        )} ${credentialReason(state?['reason'])}',
+                  );
+                }
+              }
             }
             input ??= await credentialChannel.invokeMethod<String>(
               'prompt',
@@ -954,25 +1041,12 @@ class _AxisHomeState extends State<AxisHome> {
                 ) ==
                 true;
             await updateRememberedStatus();
-            if (!nativeCommit && mounted) {
-              setState(
-                () => message = tr(
-                  '已连接；未能保存本机文件授权，下次仍需选择。',
-                  'Connected; local file authorization was not saved. Select it again next time.',
-                ),
-              );
-            }
+            final status = await credentialAuthorizationStatus();
+            presentCredentialOutcome(status, nativeCommit);
           } on MissingPluginException {
             /* legacy native build */
           } catch (_) {
-            if (mounted) {
-              setState(
-                () => message = tr(
-                  '已连接；记住令牌文件未成功。',
-                  'Connected; could not remember the token file.',
-                ),
-              );
-            }
+            presentCredentialOutcome(null, false);
           }
         }
       } catch (_) {
@@ -1012,6 +1086,7 @@ class _AxisHomeState extends State<AxisHome> {
       invitation = null;
       expiry = null;
       message = '';
+      credentialNotice = '';
     });
   }
 
@@ -1440,6 +1515,14 @@ class _AxisHomeState extends State<AxisHome> {
           ),
         ),
         if (nativeRemember && rememberedCredential)
+          Text(
+            tr(
+              '已找到本机文件授权，点击连接后会再次核验。',
+              'Remembered file authorization found; Connect verifies it before use.',
+            ),
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+        if (nativeRemember && rememberedCredential)
           TextButton.icon(
             onPressed: busy ? null : forgetRememberedCredential,
             icon: const Icon(Icons.lock_outline),
@@ -1448,8 +1531,8 @@ class _AxisHomeState extends State<AxisHome> {
         Text(
           nativeRemember
               ? tr(
-                  '令牌本身仅保留于内存；您可在选定本机文件时自愿允许以后只读访问。',
-                  'The token stays in memory; you may explicitly remember read-only access to the selected local file.',
+                  '首次可选择「选择并记住本机令牌文件…」，以后只需点击连接。令牌原文不保存。',
+                  'Choose and remember the local token file on first use; click Connect next time. Token text is not stored.',
                 )
               : tr(
                   '令牌仅在运行期间保留，不写入客户端文件。',
@@ -1457,6 +1540,14 @@ class _AxisHomeState extends State<AxisHome> {
                 ),
           style: Theme.of(context).textTheme.bodySmall,
         ),
+        if (credentialNotice.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Text(
+              credentialNotice,
+              key: const ValueKey('credential-notice'),
+            ),
+          ),
       ],
     ),
   );
@@ -1879,7 +1970,10 @@ class _AxisHomeState extends State<AxisHome> {
                               .toString(),
                           host: address.text,
                           sequence: (snapshot?['sequence'] as int?) ?? 0,
-                          notice: message,
+                          notice: [
+                            message,
+                            credentialNotice,
+                          ].where((s) => s.isNotEmpty).join('\n'),
                           onSelect: selectSession,
                           onCreateProject: createProject,
                           onCreateSession: createSession,

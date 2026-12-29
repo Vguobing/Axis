@@ -8,6 +8,31 @@ import Security
 /// Owns only a read-only, app-scoped bookmark chosen by the user. Never
 /// persists token text, never touches a runtime during launch, nor logs URLs.
 enum AxisCredentialFileError: Error { case unsafe }
+// A bounded diagnostic only. Never forward the underlying NSError, URL,
+// bookmark bytes, token, or operating-system path to Flutter/UI.
+enum AxisBookmarkFailure: String, Error {
+  case create, resolve, stale, scope, path, file, storage, write
+}
+
+
+// Explicit consent in a separate native three-button dialog, not a hidden
+// NSOpenPanel accessory. The first/default action never persists access.
+enum AxisCredentialFileChoice: Equatable {
+  case once, remember, cancel
+
+  static func labels(english: Bool) -> [String] {
+    english ? ["This connection only", "Choose and remember file", "Cancel"]
+            : ["仅本次连接", "选择并记住文件", "取消"]
+  }
+
+  static func choice(_ response: NSApplication.ModalResponse) -> Self {
+    switch response {
+    case .alertFirstButtonReturn: return .once
+    case .alertSecondButtonReturn: return .remember
+    default: return .cancel
+    }
+  }
+}
 
 struct AxisCredentialBookmarkStore {
   private let directory: URL
@@ -112,12 +137,25 @@ struct AxisCredentialBookmarkStore {
     }
   }
 
-  var hasBookmark: Bool {
-    do {
-      try checkDirectory(create: false)
-      return !(try Self.readPrivateFile(bookmarkURL, maxSize: Self.maxBookmarkSize)).isEmpty
-    } catch { return false }
+  /// Status only: do not resolve/read the bookmark or either token file.
+  /// A present but damaged file remains present until the person explicitly
+  /// forgets or replaces it through the authorized selection flow.
+  func bookmarkExists() throws -> Bool {
+    var info = stat()
+    if Darwin.lstat(directory.path, &info) != 0 {
+      if errno == ENOENT { return false }
+      throw AxisBookmarkFailure.storage
+    }
+    guard (info.st_mode & S_IFMT) == S_IFDIR,
+          (info.st_mode & 0o777) == 0o700, info.st_uid == geteuid() else {
+      throw AxisBookmarkFailure.storage
+    }
+    if Darwin.lstat(bookmarkURL.path, &info) == 0 { return true }
+    if errno == ENOENT { return false }
+    throw AxisBookmarkFailure.storage
   }
+
+  var hasBookmark: Bool { (try? bookmarkExists()) == true }
 
   func save(_ bookmark: Data) throws {
     guard !bookmark.isEmpty, bookmark.count <= Self.maxBookmarkSize else { throw AxisCredentialFileError.unsafe }
@@ -148,6 +186,10 @@ struct AxisCredentialBookmarkStore {
     guard Darwin.fsync(fd) == 0,
           try Self.readPrivateFile(staged, maxSize: Self.maxBookmarkSize) == bookmark,
           Darwin.rename(staged.path, bookmarkURL.path) == 0 else { throw AxisCredentialFileError.unsafe }
+    let directoryFD = Darwin.open(directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+    guard directoryFD >= 0 else { throw AxisCredentialFileError.unsafe }
+    defer { _ = Darwin.close(directoryFD) }
+    guard Darwin.fsync(directoryFD) == 0 else { throw AxisCredentialFileError.unsafe }
   }
 
   func forget() -> Bool {
@@ -162,41 +204,48 @@ struct AxisCredentialBookmarkStore {
   }
 
   static func makeReadOnlyBookmark(_ chosen: URL) throws -> Data {
-    try chosen.bookmarkData(options: [.withSecurityScope, .securityScopeAllowOnlyReadAccess],
-                            includingResourceValuesForKeys: nil, relativeTo: nil)
+    do {
+      return try chosen.bookmarkData(options: [.withSecurityScope, .securityScopeAllowOnlyReadAccess],
+                                     includingResourceValuesForKeys: nil, relativeTo: nil)
+    } catch { throw AxisBookmarkFailure.create }
   }
 
   private static func resolveBookmark(_ data: Data, expected: URL) throws -> URL {
     var stale = false
-    let url = try URL(resolvingBookmarkData: data, options: [.withSecurityScope, .withoutUI, .withoutMounting],
-                      relativeTo: nil, bookmarkDataIsStale: &stale)
-    guard !stale, url.lastPathComponent == expected.lastPathComponent else { throw AxisCredentialFileError.unsafe }
+    let url: URL
+    do {
+      url = try URL(resolvingBookmarkData: data, options: [.withSecurityScope, .withoutUI, .withoutMounting],
+                    relativeTo: nil, bookmarkDataIsStale: &stale)
+    } catch { throw AxisBookmarkFailure.resolve }
+    guard !stale else { throw AxisBookmarkFailure.stale }
+    guard url.lastPathComponent == expected.lastPathComponent else { throw AxisBookmarkFailure.path }
     return url
   }
 
-  // Prove a bookmark can be resolved and scoped before persisting it.
-  static func validate(_ data: Data, expected: URL) throws {
+  private static func scopedToken(_ data: Data, expected: URL) throws -> String {
     let url = try resolveBookmark(data, expected: expected)
-    guard url.startAccessingSecurityScopedResource() else { throw AxisCredentialFileError.unsafe }
+    guard url.startAccessingSecurityScopedResource() else { throw AxisBookmarkFailure.scope }
     defer { url.stopAccessingSecurityScopedResource() }
-    guard canonicalFileParent(url)?.path == expected.path else { throw AxisCredentialFileError.unsafe }
-    _ = try readToken(expected)
+    guard canonicalFileParent(url)?.path == expected.path else { throw AxisBookmarkFailure.path }
+    do { return try readToken(expected) } catch { throw AxisBookmarkFailure.file }
   }
 
-  func restore(expected: URL) -> String? {
-    do {
-      try checkDirectory(create: false)
-      let data = try Self.readPrivateFile(bookmarkURL, maxSize: Self.maxBookmarkSize)
-      let url = try Self.resolveBookmark(data, expected: expected)
-      guard url.startAccessingSecurityScopedResource() else { throw AxisCredentialFileError.unsafe }
-      defer { url.stopAccessingSecurityScopedResource() }
-      guard Self.canonicalFileParent(url)?.path == expected.path else { throw AxisCredentialFileError.unsafe }
-      return try Self.readToken(expected)
-    } catch {
-      _ = forget()
-      return nil
-    }
+  // Prove a bookmark can be resolved, scoped, and points at a safe token
+  // file before persisting it after a verified connection.
+  static func validate(_ data: Data, expected: URL) throws {
+    _ = try scopedToken(data, expected: expected)
   }
+
+  func restore(expected: URL) throws -> String? {
+    guard try bookmarkExists() else { return nil }
+    let data: Data
+    do { data = try Self.readPrivateFile(bookmarkURL, maxSize: Self.maxBookmarkSize) }
+    catch { throw AxisBookmarkFailure.storage }
+    // Never silently delete a failed bookmark: the explicit forget or
+    // replacement action belongs to the person using Axis.
+    return try Self.scopedToken(data, expected: expected)
+  }
+
 }
 
 
@@ -543,6 +592,19 @@ class MainFlutterWindow: NSWindow {
   private let rememberedCredential = AxisCredentialBookmarkStore()
   private var pendingBookmark: (data: Data, expected: URL)?
   private var pendingRememberRequested = false
+  private var authorizationOutcome: (state: String, reason: String?)?
+
+  private func authorizationStatus() -> [String: String] {
+    // Keep a meaningful operation outcome until another explicit attempt.
+    // Otherwise status is only metadata; it does not read a real token.
+    if let outcome = authorizationOutcome, outcome.state != "saved", outcome.state != "none" {
+      var status = ["state": outcome.state]
+      if let reason = outcome.reason { status["reason"] = reason }
+      return status
+    }
+    do { return ["state": try rememberedCredential.bookmarkExists() ? "saved" : "none"] }
+    catch { return ["state": "restore_failed", "reason": AxisBookmarkFailure.storage.rawValue] }
+  }
 
   private func discardPendingBookmark() {
     pendingBookmark = nil
@@ -603,29 +665,64 @@ class MainFlutterWindow: NSWindow {
       DispatchQueue.main.async {
         switch call.method {
         case "rememberedStatus":
-          // Status reads only the private bookmark file, not the runtime.
+          // Compatibility status: metadata only, not a token read.
           result(self.rememberedCredential.hasBookmark)
+        case "authorizationStatus":
+          result(self.authorizationStatus())
         case "restoreRemembered":
           self.discardPendingBookmark()
           guard let expected = self.managedTokenURL(arguments: args) else { result(nil); return }
-          result(self.rememberedCredential.restore(expected: expected))
+          do {
+            let token = try self.rememberedCredential.restore(expected: expected)
+            self.authorizationOutcome = (token == nil ? "none" : "saved", nil)
+            result(token)
+          } catch {
+            let failure = (error as? AxisBookmarkFailure) ?? .storage
+            self.authorizationOutcome = ("restore_failed", failure.rawValue)
+            result(nil)
+          }
         case "discardRemembered":
           self.discardPendingBookmark()
           result(nil)
         case "forgetRemembered":
           self.discardPendingBookmark()
-          result(self.rememberedCredential.forget())
+          let forgotten = self.rememberedCredential.forget()
+          self.authorizationOutcome = forgotten ? ("none", nil) : ("restore_failed", AxisBookmarkFailure.storage.rawValue)
+          result(forgotten)
         case "commitRemembered":
-          // Called by the Flutter connection flow only after host proof and
-          // authenticated snapshot succeed. No selection => no new storage.
-          guard self.pendingRememberRequested else { result(true); return }
+          // Called only after authenticated host proof and snapshot. If the
+          // user chose once-only, preserve any prior restore diagnostic.
+          guard self.pendingRememberRequested else {
+            if self.authorizationOutcome?.state != "restore_failed",
+               self.authorizationOutcome?.state != "save_failed",
+               !self.rememberedCredential.hasBookmark {
+              self.authorizationOutcome = ("not_requested", nil)
+            }
+            result(true)
+            return
+          }
           defer { self.discardPendingBookmark() }
-          guard let staged = self.pendingBookmark else { result(false); return }
+          guard let staged = self.pendingBookmark else {
+            self.authorizationOutcome = ("save_failed", AxisBookmarkFailure.create.rawValue)
+            result(false)
+            return
+          }
           do {
             try AxisCredentialBookmarkStore.validate(staged.data, expected: staged.expected)
+          } catch {
+            let failure = (error as? AxisBookmarkFailure) ?? .resolve
+            self.authorizationOutcome = ("save_failed", failure.rawValue)
+            result(false)
+            return
+          }
+          do {
             try self.rememberedCredential.save(staged.data)
+            self.authorizationOutcome = ("saved", nil)
             result(true)
-          } catch { result(false) }
+          } catch {
+            self.authorizationOutcome = ("save_failed", AxisBookmarkFailure.write.rawValue)
+            result(false)
+          }
         case "prompt":
           self.discardPendingBookmark()
           guard self.attachedSheet == nil else { result(nil); return }
@@ -732,65 +829,102 @@ class MainFlutterWindow: NSWindow {
     alert.messageText = pairing
       ? (english ? "One-time pairing code" : "输入一次性配对码")
       : (english ? "Local admin token" : "输入本机管理员令牌")
-    alert.informativeText = english
-      ? "For the local Axis host only. Not an OpenAI key or computer password."
-      : "仅用于本机天枢主机，不是 OpenAI API Key 或电脑密码。"
+    if pairing || expected == nil {
+      alert.informativeText = english
+        ? "For the local Axis host only. Not an OpenAI key or computer password."
+        : "仅用于本机天枢主机，不是 OpenAI API Key 或电脑密码。"
+    } else {
+      alert.informativeText = english
+        ? "Enter a local token, choose a file for this connection only, or explicitly remember a read-only authorization for future connections. Axis does not store token text."
+        : "可以输入本机令牌，选择文件仅用于本次连接，或者主动选择并记住只读访问授权，供以后连接使用。天枢不保存令牌文本。"
+    }
     let entry = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 330, height: 28))
     entry.placeholderString = english ? "Credential" : "令牌 / 配对码"
     alert.accessoryView = entry
     alert.addButton(withTitle: english ? "Connect" : "连接")
     alert.addButton(withTitle: english ? "Cancel" : "取消")
-    if expected != nil { alert.addButton(withTitle: english ? "Choose local token file…" : "选择本机令牌文件…") }
+    if expected != nil {
+      alert.addButton(withTitle: english ? "Choose local token file…" : "选择本机令牌文件…")
+    }
     alert.window.initialFirstResponder = entry
     alert.beginSheetModal(for: self) { response in
       let value: String? = response == .alertFirstButtonReturn ? entry.stringValue : nil
       entry.stringValue = ""
-      if response == .alertThirdButtonReturn, let expected = expected {
-        DispatchQueue.main.async {
-          let panel = NSOpenPanel()
-          panel.directoryURL = expected.deletingLastPathComponent()
-          panel.canChooseFiles = true
-          panel.canChooseDirectories = false
-          panel.allowsMultipleSelection = false
-          panel.resolvesAliases = false
-          panel.showsHiddenFiles = true
-          panel.message = english
-            ? "Choose this installation’s admin-token file. Saving access allows Axis to read only this file when connecting again. Axis does not store the token text."
-            : "选择本安装的 admin-token 文件。若保存访问权限，天枢在以后连接时只读取此文件，不保存令牌文本。"
-          panel.prompt = english ? "Choose token" : "选择令牌"
-          let remember = NSButton(checkboxWithTitle: english ? "Remember this file for future local connections" : "记住此文件，供以后本机连接使用", target: nil, action: nil)
-          remember.state = .off
-          remember.sizeToFit()
-          panel.accessoryView = remember
-          panel.isAccessoryViewDisclosed = true
-          panel.beginSheetModal(for: self) { choice in
-            guard choice == .OK, let chosen = panel.url else { result(nil); return }
-            let didAccess = chosen.startAccessingSecurityScopedResource()
-            defer { if didAccess { chosen.stopAccessingSecurityScopedResource() } }
-            // Re-derive after PowerBox grants access to this one file in
-            // case its parent metadata was restricted before selection.
-            guard let expected = self.managedTokenURL(arguments: args),
-                  AxisCredentialBookmarkStore.canonicalFileParent(chosen)?.path == expected.path else {
-              result(FlutterError(code: "token_file", message: english ? "Please choose this Axis host’s admin-token file." : "请选择本天枢主机的 admin-token 文件。", details: nil))
-              return
-            }
-            do {
-              let token = try AxisCredentialBookmarkStore.readToken(expected)
-              if remember.state == .on {
-                // Capture only a capability; commit only after the host has
-                // proved itself and the frontend confirms the session.
-                self.pendingRememberRequested = true
-                if let bookmark = try? AxisCredentialBookmarkStore.makeReadOnlyBookmark(chosen) {
-                  self.pendingBookmark = (data: bookmark, expected: expected)
-                }
-              }
-              result(token)
-            } catch {
-              result(FlutterError(code: "token_file", message: english ? "Local token could not be read safely." : "无法安全读取本机令牌。", details: nil))
-            }
+      guard response == .alertThirdButtonReturn, let expected = expected else {
+        result(value)
+        return
+      }
+      DispatchQueue.main.async {
+        // Use a dedicated consent question with a once-only default:
+        // visibility is guaranteed by ordinary NSAlert buttons, not a
+        // collapsible accessory in the system file-picker window.
+        let consent = NSAlert()
+        consent.messageText = english ? "How should Axis use this token file?" : "如何使用这个令牌文件？"
+        consent.informativeText = english
+          ? "Remembering allows future read-only access to just this file. Axis does not store the token text. You can forget authorization later."
+          : "记住后，天枢在以后连接时可只读访问这个文件，不保存令牌文本。你可以随时取消记住。"
+        let labels = AxisCredentialFileChoice.labels(english: english)
+        consent.addButton(withTitle: labels[0]).keyEquivalent = "\r"
+        consent.addButton(withTitle: labels[1]).keyEquivalent = ""
+        consent.addButton(withTitle: labels[2]).keyEquivalent = "\u{1b}"
+        consent.beginSheetModal(for: self) { decision in
+          let choice = AxisCredentialFileChoice.choice(decision)
+          guard choice != .cancel else { result(nil); return }
+          DispatchQueue.main.async {
+            self.selectTokenFile(args: args, expected: expected, english: english,
+                                 requestedRemember: choice == .remember, result: result)
           }
         }
-      } else { result(value) }
+      }
+    }
+  }
+
+  private func selectTokenFile(args: [String: Any], expected: URL, english: Bool,
+                               requestedRemember: Bool, result: @escaping FlutterResult) {
+    let panel = NSOpenPanel()
+    panel.directoryURL = expected.deletingLastPathComponent()
+    panel.canChooseFiles = true
+    panel.canChooseDirectories = false
+    panel.allowsMultipleSelection = false
+    panel.resolvesAliases = false
+    panel.showsHiddenFiles = true
+    panel.message = requestedRemember
+      ? (english
+          ? "Choose this installation’s admin-token file to remember read-only access for future connections. Axis does not store token text."
+          : "选择本安装的 admin-token 文件，授权天枢以后连接时只读访问此文件。天枢不保存令牌文本。")
+      : (english
+          ? "Choose this installation’s admin-token file for this connection only."
+          : "选择本安装的 admin-token 文件，仅用于本次连接。")
+    panel.prompt = requestedRemember
+      ? (english ? "Choose & remember" : "选择并记住")
+      : (english ? "Choose once" : "仅本次选择")
+    panel.beginSheetModal(for: self) { choice in
+      guard choice == .OK, let chosen = panel.url else { result(nil); return }
+      let didAccess = chosen.startAccessingSecurityScopedResource()
+      defer { if didAccess { chosen.stopAccessingSecurityScopedResource() } }
+      // Re-derive the sealed path after the OS grants access to this one file.
+      guard let expected = self.managedTokenURL(arguments: args),
+            AxisCredentialBookmarkStore.canonicalFileParent(chosen)?.path == expected.path else {
+        result(FlutterError(code: "token_file", message: english ? "Please choose this Axis host’s admin-token file." : "请选择本天枢主机的 admin-token 文件。", details: nil))
+        return
+      }
+      do {
+        let token = try AxisCredentialBookmarkStore.readToken(expected)
+        if requestedRemember {
+          self.pendingRememberRequested = true
+          do {
+            let bookmark = try AxisCredentialBookmarkStore.makeReadOnlyBookmark(chosen)
+            self.pendingBookmark = (data: bookmark, expected: expected)
+          } catch {
+            // Login still proceeds once; commit reports the bounded
+            // creation failure after the host is authenticated.
+            self.pendingBookmark = nil
+          }
+        }
+        result(token)
+      } catch {
+        result(FlutterError(code: "token_file", message: english ? "Local token could not be read safely." : "无法安全读取本机令牌。", details: nil))
+      }
     }
   }
 

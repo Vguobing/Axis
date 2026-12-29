@@ -11,3 +11,7 @@
 
 ## 测试与交接
 `tests/recovery.test.mjs`、`tests/managed-dart-transport.test.mjs`、`test/mutation_recovery_test.dart`、`test/mutation_transport_ui_test.dart`、`test/remembered_login_test.dart`、`test/workbench_ux_test.dart`、`scripts/macos-credential-scope-test.sh`。macOS 原生选择文件授权需实际用户入口且隔离 QA/明确同意后验证，构建/合成测试不等于实际实机授权。
+
+## 实机反馈 2026-12-29 18:29 / 交互修订
+用户报告真实退出重开后要重新选令牌，随后确认没有看到旧 NSOpenPanel 选记住的附件控件。实际只检查专用沙箱目录元数据：outbox 目录存在，credentials 目录及书签不存在（未读任何书签/令牌/DB 内容）。这验证旧交互未完成可见的主动授权，不能据此声称保存机制失败或成功。
+修订：授权在 PowerBox 之前给出显式可见的「仅本次连接」「选择并记住文件」，默认本次。提交后显示授权保存成功/失败，有限阶段原因不含路径与秘密；读取失败仍保留书签，需用户明确忘记/重授权；消除初始异步状态查询阻挡恢复的竞态，仅用户显式点击连接且主机健康/精确身份通过才读取并认证。正式同签名重开仍须实际用户验收。

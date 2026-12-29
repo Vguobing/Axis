@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:async';
 
 import 'package:axis_client/axis_api.dart';
 import 'package:axis_client/main.dart';
@@ -122,15 +123,121 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(FilledButton, '连接'));
     await tester.pumpAndSettle();
-    expect(trace, [
-      'rememberedStatus',
-      'health',
-      'prompt',
-      'proof',
-      'discardRemembered',
-    ]);
+    expect(
+      trace,
+      containsAllInOrder([
+        'rememberedStatus',
+        'health',
+        'restoreRemembered',
+        'prompt',
+        'proof',
+        'discardRemembered',
+      ]),
+    );
+    expect(trace.contains('commitRemembered'), false);
+    expect(trace.contains('state'), false);
     expect(find.textContaining('主机身份未通过验证'), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
     await tester.pump();
   });
+  testWidgets(
+    'fast explicit connect restores even if initial remembered status has not returned',
+    (tester) async {
+      if (!Platform.isMacOS) return;
+      final trace = <String>[], delayed = Completer<bool>();
+      var checks = 0;
+      final fake = LoginFake(trace);
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        trace.add(call.method);
+        switch (call.method) {
+          case 'rememberedStatus':
+            checks++;
+            return checks == 1 ? await delayed.future : true;
+          case 'restoreRemembered':
+            return 'synthetic-token';
+          case 'commitRemembered':
+            return true;
+          case 'authorizationStatus':
+            return {'state': 'saved'};
+          default:
+            return null;
+        }
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      await tester.pumpWidget(
+        AxisApp(
+          apiFactory: (_) => fake,
+          useNativeCredential: true,
+          autoLaunchLocalHost: false,
+          requireManagedHostProof: true,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(trace, ['rememberedStatus']);
+      await tester.ensureVisible(find.widgetWithText(FilledButton, '连接'));
+      await tester.tap(find.widgetWithText(FilledButton, '连接'));
+      await tester.pumpAndSettle();
+      expect(trace.contains('restoreRemembered'), true);
+      expect(trace.contains('prompt'), false);
+      delayed.complete(false);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('已记住本机令牌文件授权'), findsWidgets);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump();
+    },
+  );
+  testWidgets(
+    'requested bookmark creation failure is visible even after host refresh',
+    (tester) async {
+      if (!Platform.isMacOS) return;
+      final trace = <String>[];
+      final fake = LoginFake(trace);
+      var status = 'none';
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        trace.add(call.method);
+        switch (call.method) {
+          case 'rememberedStatus':
+            return false;
+          case 'restoreRemembered':
+            return null;
+          case 'prompt':
+            return 'synthetic-token';
+          case 'commitRemembered':
+            status = 'save_failed';
+            return false;
+          case 'authorizationStatus':
+            return {
+              'state': status,
+              if (status == 'save_failed') 'reason': 'create',
+            };
+          default:
+            return null;
+        }
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      await tester.pumpWidget(
+        AxisApp(
+          apiFactory: (_) => fake,
+          useNativeCredential: true,
+          autoLaunchLocalHost: false,
+          requireManagedHostProof: true,
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.widgetWithText(FilledButton, '连接'));
+      await tester.tap(find.widgetWithText(FilledButton, '连接'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('已连接，但没有记住'), findsWidgets);
+      expect(find.textContaining('系统未能创建只读授权'), findsWidgets);
+      await tester.tap(find.byTooltip('刷新主机'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('系统未能创建只读授权'), findsWidgets);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump();
+    },
+  );
 }

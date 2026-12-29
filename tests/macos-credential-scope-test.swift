@@ -2,6 +2,7 @@
 // -D AXIS_CREDENTIAL_TEST; this does NOT test real PowerBox consent, ad-hoc
 // app upgrades, nor security scope resolution inside a registered sandbox.
 import Foundation
+import AppKit
 import Darwin
 
 @main
@@ -13,6 +14,13 @@ struct AxisCredentialScopeTest {
     }
   }
   static func run() throws {
+    try check(AxisCredentialFileChoice.labels(english: false) == ["仅本次连接", "选择并记住文件", "取消"])
+    try check(AxisCredentialFileChoice.labels(english: true) == ["This connection only", "Choose and remember file", "Cancel"])
+    try check(AxisCredentialFileChoice.choice(.alertFirstButtonReturn) == .once)
+    try check(AxisCredentialFileChoice.choice(.alertSecondButtonReturn) == .remember)
+    try check(AxisCredentialFileChoice.choice(.alertThirdButtonReturn) == .cancel)
+    try check(AxisCredentialFileChoice.choice(.cancel) == .cancel)
+    print("Explicit native choice mapping: default once, separate remember, cancel: PASS")
     let root = AxisCredentialBookmarkStore.canonicalDirectory(FileManager.default.temporaryDirectory)!
       .appendingPathComponent("axis-credential-test-" + UUID().uuidString, isDirectory: true)
     let fm = FileManager.default
@@ -66,9 +74,25 @@ struct AxisCredentialScopeTest {
     let bookmark = storeDir.appendingPathComponent("local-admin.bookmark")
     let fileMode = try fm.attributesOfItem(atPath: bookmark.path)[.posixPermissions] as? NSNumber
     try check(fileMode?.intValue == 0o600)
-    try check(store.restore(expected: file) == nil)
-    try check(!store.hasBookmark)
+    do {
+      _ = try store.restore(expected: file)
+      throw AxisCredentialFileError.unsafe
+    } catch let failure as AxisBookmarkFailure {
+      try check(failure == .resolve || failure == .stale)
+      try check(store.hasBookmark)
+    }
+    try check(store.forget())
+    try check(try store.restore(expected: file) == nil)
     try store.save(syntheticInvalidBookmark)
+    try fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: bookmark.path)
+    try check(store.hasBookmark)
+    do {
+      _ = try store.restore(expected: file)
+      throw AxisCredentialFileError.unsafe
+    } catch let failure as AxisBookmarkFailure {
+      try check(failure == .storage)
+      try check(store.hasBookmark)
+    }
     try check(store.forget())
     try check(!store.hasBookmark && fm.fileExists(atPath: file.path))
     try check(try AxisCredentialBookmarkStore.readToken(file) == token)
@@ -87,6 +111,6 @@ struct AxisCredentialScopeTest {
       try check(!fm.fileExists(atPath: redirected.appendingPathComponent("local-admin.bookmark").path))
       try check(!unsafeStore.forget())
     }
-    print("Capability storage private mode, invalid restore fail-closed, forget doesn't delete token, directory symlink rejected: PASS")
+    print("Capability storage private mode, invalid restore preserved for explicit forget, forget doesn't delete token, directory symlink rejected: PASS")
   }
 }
