@@ -107,6 +107,7 @@ test('production host ordinary startup and authorized status never create remote
   t.after(async()=>{if(host.server.listening){const done=once(host.server,'axis-closed');host.server.close();await done;}});
   const port=host.server.address().port;assert.equal(host.server.address().address,'127.0.0.1');
   assert.equal(existsSync(join(dir,'remote-tls-v1')),false);
+  const health=await(await fetch(`http://127.0.0.1:${port}/api/health`)).json();assert.ok(health.capabilities.includes('remote-control-v1'));
   const token=readFileSync(join(dir,'admin-token'),'utf8').trim(),nonce=challenge();
   const identity=await(await fetch(`http://127.0.0.1:${port}/api/host/identity?challenge=${nonce}`)).json();assert.equal(verifyJournalProof(token,port,nonce,identity),true);
   const response=await fetch(`http://127.0.0.1:${port}/api/host/remote/status`,{method:'POST',headers:{'content-type':'application/json','authorization':`Bearer ${token}`,'x-axis-journal-id':identity.journalId},body:JSON.stringify(makeRemoteControlProof(token,identity,'status',{}))});

@@ -13,9 +13,13 @@ import 'outbox.dart';
 import 'outbox_session.dart';
 import 'outbox_recovery_panel.dart';
 import 'preferences.dart';
+import 'remote_axis_home.dart';
+import 'remote_devices_dialog.dart';
 import 'workbench.dart';
 
-void main() => runApp(AxisApp(integratedMacChrome: Platform.isMacOS));
+void main() => runApp(
+  AxisApp(integratedMacChrome: Platform.isMacOS, remoteMobile: Platform.isIOS),
+);
 typedef ApiFactory = AxisApi Function(String);
 typedef CredentialProvider = Future<String?> Function(bool pairing);
 
@@ -24,6 +28,7 @@ class AxisApp extends StatefulWidget {
     super.key,
     this.apiFactory = AxisApi.new,
     this.integratedMacChrome = false,
+    this.remoteMobile = false,
     this.useNativeCredential,
     this.credentialProvider,
     this.outboxStore,
@@ -38,6 +43,7 @@ class AxisApp extends StatefulWidget {
   final String initialAddress;
   final bool requireManagedHostProof, autoLaunchLocalHost;
   final bool integratedMacChrome;
+  final bool remoteMobile;
   final bool? useNativeCredential;
   final CredentialProvider? credentialProvider;
   final OutboxStore? outboxStore;
@@ -117,23 +123,44 @@ class _AxisAppState extends State<AxisApp> {
     theme: AxisTheme.create(Brightness.light),
     darkTheme: AxisTheme.create(Brightness.dark),
     themeMode: mode,
-    home: AxisHome(
-      integratedMacChrome: widget.integratedMacChrome,
-      english: english,
-      mode: mode,
-      onTheme: (value) => _changeAppearance(theme: value),
-      onLanguage: (value) => _changeAppearance(language: value),
-      appearanceListenable: _appearance,
-      appearanceFailureListenable: _appearanceFailure,
-      appearanceStorageFailed: appearanceStorageFailed,
-      apiFactory: widget.apiFactory,
-      useNativeCredential: widget.useNativeCredential ?? Platform.isMacOS,
-      credentialProvider: widget.credentialProvider,
-      outboxStore: widget.outboxStore,
-      initialAddress: widget.initialAddress,
-      requireManagedHostProof: widget.requireManagedHostProof,
-      autoLaunchLocalHost: widget.autoLaunchLocalHost,
-    ),
+    home: widget.remoteMobile
+        ? Builder(
+            builder: (inner) => RemoteAxisHome(
+              english: english,
+              onPreferences: () => unawaited(
+                showDialog<void>(
+                  context: inner,
+                  builder: (_) => AxisPreferences(
+                    english: english,
+                    mode: mode,
+                    onLanguage: (value) => _changeAppearance(language: value),
+                    onTheme: (value) => _changeAppearance(theme: value),
+                    isMac: false,
+                    storageFailed: appearanceStorageFailed,
+                    appearanceListenable: _appearance,
+                    appearanceFailureListenable: _appearanceFailure,
+                  ),
+                ),
+              ),
+            ),
+          )
+        : AxisHome(
+            integratedMacChrome: widget.integratedMacChrome,
+            english: english,
+            mode: mode,
+            onTheme: (value) => _changeAppearance(theme: value),
+            onLanguage: (value) => _changeAppearance(language: value),
+            appearanceListenable: _appearance,
+            appearanceFailureListenable: _appearanceFailure,
+            appearanceStorageFailed: appearanceStorageFailed,
+            apiFactory: widget.apiFactory,
+            useNativeCredential: widget.useNativeCredential ?? Platform.isMacOS,
+            credentialProvider: widget.credentialProvider,
+            outboxStore: widget.outboxStore,
+            initialAddress: widget.initialAddress,
+            requireManagedHostProof: widget.requireManagedHostProof,
+            autoLaunchLocalHost: widget.autoLaunchLocalHost,
+          ),
   );
 }
 
@@ -198,7 +225,9 @@ class _AxisHomeState extends State<AxisHome> {
   String? invitation;
   int? expiry;
   Timer? timer;
-  bool backgroundSync = false, preferencesOpen = false;
+  bool backgroundSync = false,
+      preferencesOpen = false,
+      remoteDevicesOpen = false;
   int syncGeneration = 0;
   static const preferencesChannel = MethodChannel('axis/preferences');
   static const localHostChannel = MethodChannel('axis/local-host');
@@ -755,6 +784,62 @@ class _AxisHomeState extends State<AxisHome> {
     }
   }
 
+  // A separate modal owns verified local control calls; pause background
+  // polling so another host proof cannot race the administrator action.
+  Future<void> openRemoteDevices() async {
+    final target = api;
+    if (!mounted ||
+        target == null ||
+        !admin ||
+        !fresh ||
+        busy ||
+        remoteDevicesOpen ||
+        !target.remoteAvailable ||
+        ModalRoute.of(context)?.isCurrent != true) {
+      return;
+    }
+    remoteDevicesOpen = true;
+    syncGeneration++; // discard any older polling snapshot
+    try {
+      final until = DateTime.now().add(const Duration(seconds: 8));
+      while (mounted &&
+          api == target &&
+          backgroundSync &&
+          DateTime.now().isBefore(until)) {
+        await Future<void>.delayed(const Duration(milliseconds: 40));
+      }
+      if (!mounted ||
+          api != target ||
+          !admin ||
+          !fresh ||
+          busy ||
+          backgroundSync ||
+          ModalRoute.of(context)?.isCurrent != true) {
+        if (mounted && api == target) {
+          setState(
+            () => message = tr(
+              '请先刷新本地主机，再打开手机与设备。',
+              'Refresh the local host before opening devices.',
+            ),
+          );
+        }
+        return;
+      }
+      await showRemoteDevicesDialog(
+        context: context,
+        api: target,
+        english: widget.english,
+        isCurrent: () =>
+            mounted && remoteDevicesOpen && api == target && admin && fresh,
+      );
+    } finally {
+      remoteDevicesOpen = false;
+      if (mounted && api == target && !busy && !backgroundSync) {
+        unawaited(poll());
+      }
+    }
+  }
+
   String tr(String zh, String en) => widget.english ? en : zh;
   bool get admin => snapshot?['device']?['role'] == 'admin';
   List<Json> get actions => (snapshot?['actions'] as List? ?? []).cast<Json>();
@@ -792,7 +877,9 @@ class _AxisHomeState extends State<AxisHome> {
           expiry = null;
         });
       }
-      if (api != null && !busy && !backgroundSync) unawaited(poll());
+      if (api != null && !busy && !backgroundSync && !remoteDevicesOpen) {
+        unawaited(poll());
+      }
     });
   }
 
@@ -846,7 +933,7 @@ class _AxisHomeState extends State<AxisHome> {
   // never overwrite the foreground state. Device details refresh explicitly.
   Future<void> poll() async {
     final target = api;
-    if (target == null || busy || backgroundSync) return;
+    if (target == null || busy || backgroundSync || remoteDevicesOpen) return;
     backgroundSync = true;
     final generation = syncGeneration;
     final session = selectedSessionId;
@@ -855,6 +942,7 @@ class _AxisHomeState extends State<AxisHome> {
         api == target &&
         generation == syncGeneration &&
         !busy &&
+        !remoteDevicesOpen &&
         selectedSessionId == session;
     try {
       final next = await target.stateFor(session);
@@ -864,7 +952,11 @@ class _AxisHomeState extends State<AxisHome> {
       applySnapshot(next, clearNotice: !fresh);
       await applyDecisionReconciliation(resolved, current);
     } catch (_) {
-      if (mounted && api == target && generation == syncGeneration && !busy) {
+      if (mounted &&
+          api == target &&
+          generation == syncGeneration &&
+          !busy &&
+          !remoteDevicesOpen) {
         setState(() {
           fresh = false;
           message = tr(
@@ -2262,6 +2354,13 @@ class _AxisHomeState extends State<AxisHome> {
                               ? () => unawaited(launchLocalHost())
                               : null,
                           onDeveloper: () => setState(() => developer = true),
+                          onRemoteDevices:
+                              Platform.isMacOS &&
+                                  admin &&
+                                  fresh &&
+                                  (api?.remoteAvailable ?? false)
+                              ? () => unawaited(openRemoteDevices())
+                              : null,
                           onPreferences: openPreferences,
                           approvalTile: actionTile,
                         ),

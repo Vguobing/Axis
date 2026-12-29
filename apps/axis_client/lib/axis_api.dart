@@ -5,6 +5,8 @@ import 'dart:math';
 
 import 'package:crypto/crypto.dart';
 
+import 'remote_contract.dart';
+
 typedef Json = Map<String, dynamic>;
 
 class AxisApiError implements Exception {
@@ -29,7 +31,11 @@ class AxisApi {
   final HttpClient _client;
   String? _token;
   bool _managedProofRequired = false;
-  String? _verifiedRuntimeId, _verifiedJournalId;
+  String? _verifiedRuntimeId, _verifiedJournalId, _verifiedInstanceId;
+  String? _remoteCapabilityInstance;
+  bool? _remoteControlAdvertised;
+  HttpClient? _remoteControlClient;
+  bool _remoteBusy = false;
   String? get verifiedRuntimeId => _verifiedRuntimeId;
   String? get verifiedJournalId => _verifiedJournalId;
   AxisApi(String address, {HttpClient? client})
@@ -83,7 +89,7 @@ class AxisApi {
     // themselves are unauthenticated and therefore do not recurse.
     final tokenAtStart = _token;
     if (auth && tokenAtStart != null && _managedProofRequired) {
-      await verifyAdminHost(tokenAtStart, {
+      await _verifyAdminHost(tokenAtStart, {
         'capabilities': [
           'host-proof-v1',
           if (_verifiedJournalId != null) 'journal-proof-v1',
@@ -129,6 +135,23 @@ class AxisApi {
   // The supervisor API returns an identity proof before an administrator
   // credential is ever sent as a bearer. No health claim alone is trusted.
   Future<void> verifyAdminHost(String credential, Json health) async {
+    final verified = await _verifyAdminHost(credential, health);
+    // Only the explicit connection path receives actual health. Internal
+    // re-proofs use a synthetic capability list for compatibility; they must
+    // neither invent support nor erase it on the same verified instance.
+    if (_verifiedRuntimeId == verified.runtime &&
+        _verifiedInstanceId == verified.instance &&
+        _verifiedJournalId == verified.journal) {
+      _remoteCapabilityInstance = verified.instance;
+      _remoteControlAdvertised = (health['capabilities'] as List? ?? [])
+          .contains('remote-control-v1');
+    }
+  }
+
+  Future<_ManagedIdentity> _verifyAdminHost(
+    String credential,
+    Json health,
+  ) async {
     if (!(health['capabilities'] as List? ?? []).contains('host-proof-v1')) {
       throw const AxisApiError(
         409,
@@ -239,8 +262,21 @@ class AxisApi {
       }
       _verifiedJournalId = journalId;
     }
+    if (_verifiedInstanceId != instance) {
+      // A new instance can be an older helper or have different capabilities.
+      // Reproof authenticates it but does not silently confer feature support.
+      _remoteCapabilityInstance = null;
+      _remoteControlAdvertised = null;
+    }
     _verifiedRuntimeId = expectedRuntime;
+    _verifiedInstanceId = instance;
     _managedProofRequired = true;
+    return _ManagedIdentity(
+      expectedRuntime,
+      instance,
+      base.port,
+      _verifiedJournalId,
+    );
   }
 
   // A lookup is read-only even though POST keeps opaque intent fields out of
@@ -368,11 +404,606 @@ class AxisApi {
       'decisionId': decisionId,
     },
   );
+
+  /// Eligible for local verified administration; this is not a claim that a
+  /// listener is open or that an older host actually supports remote control.
+  bool get remoteAvailable =>
+      _managedProofRequired &&
+      _remoteSecret(_token) &&
+      _remoteHex(_verifiedRuntimeId) &&
+      _remoteHex(_verifiedInstanceId) &&
+      _remoteHex(_verifiedJournalId) &&
+      _remoteSign(_token!, 'axis/runtime-identity/v1') == _verifiedRuntimeId;
+
+  /// Confirmed support as advertised by actual health for the currently
+  /// verified instance. Eligibility alone does not imply an old host has it.
+  bool get remoteControlSupported =>
+      remoteAvailable &&
+      _remoteCapabilityInstance == _verifiedInstanceId &&
+      _remoteControlAdvertised == true;
+
+  Future<Json> remoteStatus() => _remoteAction(
+    'status',
+    {},
+    [],
+    (reply, identity) => _remoteStatusReply(reply, identity),
+  );
+
+  Future<List<Json>> remoteInterfaces() => _remoteAction('interfaces', {}, [], (
+    reply,
+    identity,
+  ) {
+    if (!_remoteKeys(reply, {'interfaces'}) || reply['interfaces'] is! List) {
+      _remoteInvalidReply();
+    }
+    final list = reply['interfaces'] as List;
+    if (list.length > 128) _remoteInvalidReply();
+    final seen = <String>{};
+    final result = <Json>[];
+    for (final item in list) {
+      if (item is! Json ||
+          !_remoteKeys(item, {'interfaceName', 'address'}) ||
+          !_remoteInterface(item['interfaceName']) ||
+          !_remoteAddress(item['address']) ||
+          !seen.add(item['address'] as String)) {
+        _remoteInvalidReply();
+      }
+      result.add(Json.unmodifiable(item));
+    }
+    return List.unmodifiable(result);
+  });
+
+  Future<Json> remoteStart({
+    required String interfaceName,
+    required String address,
+    required int port,
+    required bool confirm,
+  }) {
+    if (!confirm ||
+        !_remoteInterface(interfaceName) ||
+        !_remoteAddress(address) ||
+        !_remotePort(port)) {
+      _remoteInvalidInput();
+    }
+    return _remoteAction(
+      'start',
+      {
+        'interfaceName': interfaceName,
+        'address': address,
+        'port': port,
+        'confirm': true,
+      },
+      [interfaceName, address, port, true],
+      (reply, identity) {
+        final status = _remoteStatusReply(reply, identity);
+        if (status['state'] != 'active' ||
+            status['interfaceName'] != interfaceName ||
+            status['address'] != address ||
+            status['port'] != port) {
+          _remoteInvalidReply();
+        }
+        return status;
+      },
+    );
+  }
+
+  Future<Json> remoteStop({required bool confirm}) {
+    if (!confirm) _remoteInvalidInput();
+    return _remoteAction('stop', {'confirm': true}, [true], (reply, identity) {
+      final status = _remoteStatusReply(reply, identity);
+      if (status['state'] != 'closed') _remoteInvalidReply();
+      return status;
+    });
+  }
+
+  Future<Json> remoteInvite({required bool confirm}) {
+    if (!confirm) _remoteInvalidInput();
+    return _remoteAction('invite', {'confirm': true}, [true], (
+      reply,
+      identity,
+    ) {
+      if (!_remoteKeys(reply, {'invitation'}) || reply['invitation'] is! Json) {
+        _remoteInvalidReply();
+      }
+      final RemoteInvitation invitation;
+      try {
+        invitation = RemoteInvitation.fromJson(reply['invitation'] as Json);
+      } catch (_) {
+        _remoteInvalidReply();
+      }
+      if (invitation.scope.runtimeId != identity.runtime ||
+          invitation.scope.journalId != identity.journal ||
+          !invitation.isLiveAt(DateTime.now().millisecondsSinceEpoch)) {
+        _remoteInvalidReply();
+      }
+      return Json.unmodifiable(invitation.toJson());
+    });
+  }
+
+  Future<Json> remoteRevoke({required String deviceId, required bool confirm}) {
+    if (!confirm || !isRemoteActorId(deviceId)) _remoteInvalidInput();
+    return _remoteAction(
+      'revoke',
+      {'deviceId': deviceId, 'confirm': true},
+      [deviceId, true],
+      (reply, identity) {
+        if (!_remoteKeys(reply, {'device'})) _remoteInvalidReply();
+        final device = _remoteDevice(reply['device'], remoteOnly: true);
+        if (device['id'] != deviceId || device['revokedAt'] == null) {
+          _remoteInvalidReply();
+        }
+        return device;
+      },
+    );
+  }
+
+  Future<List<Json>> remoteDevices() => _remoteReadDevices((reply, identity) {
+    if (!_remoteKeys(reply, {'devices'}) || reply['devices'] is! List) {
+      _remoteInvalidReply();
+    }
+    final result = <Json>[], seen = <String>{};
+    for (final item in reply['devices'] as List) {
+      final device = _remoteDevice(item, remoteOnly: false);
+      final id = device['id'] as String;
+      if (!seen.add(id)) _remoteInvalidReply();
+      if (isRemoteActorId(id)) result.add(device);
+    }
+    return List.unmodifiable(result);
+  });
+
+  Future<T> _remoteAction<T>(
+    String action,
+    Json params,
+    List<Object> binding,
+    T Function(Json, _ManagedIdentity) parse,
+  ) => _remoteCall(
+    'POST',
+    '/api/host/remote/$action',
+    action: action,
+    params: params,
+    binding: binding,
+    parse: parse,
+  );
+  Future<T> _remoteReadDevices<T>(T Function(Json, _ManagedIdentity) parse) =>
+      _remoteCall('GET', '/api/devices', parse: parse);
+
+  // Fresh authenticated identity and immutable intent, one direct loopback
+  // request. Generic AxisApi.request would re-verify *after* signing the
+  // envelope and risk mixing two instances. This path never uses that flow.
+  Future<T> _remoteCall<T>(
+    String method,
+    String path, {
+    String? action,
+    Json? params,
+    List<Object>? binding,
+    required T Function(Json, _ManagedIdentity) parse,
+  }) async {
+    if (!remoteAvailable) {
+      throw const AxisApiError(
+        403,
+        'remote_unverified',
+        'Verify the local administrator connection first.',
+      );
+    }
+    if (_remoteCapabilityInstance != _verifiedInstanceId ||
+        _remoteControlAdvertised == null) {
+      throw const AxisApiError(
+        409,
+        'remote_instance_changed',
+        'Reconnect to the local Axis host before managing phone devices.',
+      );
+    }
+    if (!remoteControlSupported) {
+      throw const AxisApiError(
+        404,
+        'remote_unsupported',
+        'Update and reconnect the local Axis host to manage phone devices.',
+      );
+    }
+    if (_remoteBusy) {
+      throw const AxisApiError(
+        409,
+        'remote_busy',
+        'Another remote administration request is pending.',
+      );
+    }
+    final token = _token!,
+        initial = _ManagedIdentity(
+          _verifiedRuntimeId!,
+          _verifiedInstanceId!,
+          base.port,
+          _verifiedJournalId,
+        );
+    _remoteBusy = true;
+    bool dispatched = false;
+    HttpClient? direct;
+    try {
+      final fresh = await _verifyAdminHost(token, {
+        'capabilities': ['host-proof-v1', 'journal-proof-v1'],
+      });
+      if (!_sameIdentity(initial, fresh) ||
+          !_remoteStillCurrent(token, fresh)) {
+        throw const AxisApiError(
+          409,
+          'remote_instance_changed',
+          'Local host identity changed; refresh before acting.',
+        );
+      }
+      final String? payload;
+      if (action != null) {
+        final nonce = _remoteNonce(),
+            now = DateTime.now().millisecondsSinceEpoch;
+        final proof = _remoteSign(
+          token,
+          jsonEncode([
+            'axis/host-remote-control/v1',
+            fresh.runtime,
+            fresh.instance,
+            fresh.port,
+            fresh.journal,
+            nonce,
+            now,
+            action,
+            binding!,
+          ]),
+        );
+        payload = jsonEncode({
+          'runtimeId': fresh.runtime,
+          'instanceId': fresh.instance,
+          'port': fresh.port,
+          'journalId': fresh.journal,
+          'nonce': nonce,
+          'issuedAt': now,
+          'action': action,
+          'params': params!,
+          'proof': proof,
+        });
+      } else {
+        payload = null;
+      }
+      // Fresh client: no existing idle socket, no proxy, no redirects, no app
+      // retry. The native HTTP loopback proof is not TLS; host validates the
+      // signed current instance/journal/nonce again before any manager action.
+      direct = HttpClient();
+      direct.findProxy = (_) => 'DIRECT';
+      direct.connectionTimeout = const Duration(seconds: 5);
+      _remoteControlClient = direct;
+      final request = await direct
+          .openUrl(method, base.resolve(path))
+          .timeout(const Duration(seconds: 5));
+      if (!_remoteStillCurrent(token, fresh)) {
+        request.abort();
+        throw const AxisApiError(
+          409,
+          'remote_instance_changed',
+          'Local host identity changed; refresh before acting.',
+        );
+      }
+      request.followRedirects = false;
+      request.persistentConnection = false;
+      dispatched = true; // writing headers/body can begin the actual send
+      request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
+      request.headers.set('X-Axis-Journal-Id', fresh.journal!);
+      if (payload != null) {
+        request.headers.set(HttpHeaders.contentTypeHeader, 'application/json');
+        request.write(payload);
+      }
+      final response = await request.close().timeout(
+        const Duration(seconds: 7),
+      );
+      if (response.statusCode >= 300 && response.statusCode < 400) {
+        throw const AxisApiError(
+          409,
+          'remote_outcome_unknown',
+          'Remote action outcome is unknown; refresh status before acting.',
+        );
+      }
+      final bytes = await _remoteResponseBytes(response)
+          .timeout(const Duration(seconds: 7));
+      if (!_remoteStillCurrent(token, fresh)) {
+        throw const AxisApiError(
+          409,
+          'remote_outcome_unknown',
+          'Remote action outcome is unknown; refresh status before acting.',
+        );
+      }
+      final text = utf8.decode(bytes), decoded = jsonDecode(text);
+      if (decoded is! Json || jsonEncode(decoded) != text) {
+        _remoteInvalidReply();
+      }
+      if (response.statusCode != 200) {
+        if (response.statusCode >= 400 &&
+            response.statusCode < 500 &&
+            _remoteKeys(decoded, {'error', 'message'}) &&
+            decoded['error'] is String &&
+            decoded['message'] is String) {
+          final code = decoded['error'] as String;
+          // A missing remote management route means old/unsupported helper.
+          // Revoke alone can legitimately report an absent device (404), so
+          // retain that rejection rather than downgrading a supported host.
+          if (response.statusCode == 404 &&
+              code == 'not_found' &&
+              action != null &&
+              action != 'revoke') {
+            _remoteCapabilityInstance = fresh.instance;
+            _remoteControlAdvertised = false;
+            throw const AxisApiError(
+              404,
+              'remote_unsupported',
+              'Update and reconnect the local Axis host to manage phone devices.',
+            );
+          }
+          throw AxisApiError(
+            response.statusCode,
+            _remoteControlErrors.contains(code) ? code : 'remote_rejected',
+            'Remote administration request was rejected.',
+          );
+        }
+        throw const AxisApiError(
+          503,
+          'remote_outcome_unknown',
+          'Remote action outcome is unknown; refresh status before acting.',
+        );
+      }
+      return parse(decoded, fresh);
+    } catch (error) {
+      // No server/transport text leaks to callers. Once a signed mutation was
+      // dispatched malformed/missing reply is unknown, never safe to repeat.
+      if (error is AxisApiError && _remoteSafeErrors.contains(error.code)) {
+        if (error.code == 'remote_response_denied' && dispatched) {
+          throw const AxisApiError(
+            503,
+            'remote_outcome_unknown',
+            'Remote action outcome is unknown; refresh status before acting.',
+          );
+        }
+        throw AxisApiError(
+          error.status,
+          error.code,
+          _remoteSafeMessage(error.code),
+        );
+      }
+      if (dispatched) {
+        throw const AxisApiError(
+          503,
+          'remote_outcome_unknown',
+          'Remote action outcome is unknown; refresh status before acting.',
+        );
+      }
+      throw const AxisApiError(
+        403,
+        'remote_unverified',
+        'Verify the local administrator connection first.',
+      );
+    } finally {
+      direct?.close(force: true);
+      if (identical(_remoteControlClient, direct)) _remoteControlClient = null;
+      _remoteBusy = false;
+    }
+  }
+
+  bool _remoteStillCurrent(String token, _ManagedIdentity identity) =>
+      remoteControlSupported &&
+      _token == token &&
+      _verifiedRuntimeId == identity.runtime &&
+      _verifiedInstanceId == identity.instance &&
+      _verifiedJournalId == identity.journal &&
+      base.port == identity.port;
+
   void close() {
     _token = null;
     _managedProofRequired = false;
     _verifiedRuntimeId = null;
     _verifiedJournalId = null;
+    _verifiedInstanceId = null;
+    _remoteCapabilityInstance = null;
+    _remoteControlAdvertised = null;
+    _remoteControlClient?.close(force: true);
+    _remoteControlClient = null;
     _client.close(force: true);
   }
+}
+
+final class _ManagedIdentity {
+  const _ManagedIdentity(this.runtime, this.instance, this.port, this.journal);
+  final String runtime, instance;
+  final int port;
+  final String? journal;
+}
+
+bool _sameIdentity(_ManagedIdentity a, _ManagedIdentity b) =>
+    a.runtime == b.runtime &&
+    a.instance == b.instance &&
+    a.port == b.port &&
+    a.journal == b.journal;
+final _remoteHexPattern = RegExp(r'[0-9a-f]{64}');
+final _remoteTokenPattern = RegExp(r'[A-Za-z0-9_-]{43}');
+final _remoteInterfacePattern = RegExp(r'[A-Za-z0-9_.:-]{1,32}');
+final _remoteUuidPattern = RegExp(
+  r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}',
+);
+final _remoteReasonPattern = RegExp(r'[a-z_]{1,64}');
+bool _remoteExact(RegExp pattern, Object? value) =>
+    value is String && pattern.matchAsPrefix(value)?.end == value.length;
+bool _remoteHex(Object? value) => _remoteExact(_remoteHexPattern, value);
+bool _remoteInterface(Object? value) =>
+    _remoteExact(_remoteInterfacePattern, value);
+bool _remoteKeys(Object? value, Set<String> keys) =>
+    value is Map &&
+    value.length == keys.length &&
+    value.keys.every(keys.contains);
+bool _remotePort(Object? value) =>
+    value is int && value >= 1024 && value <= 65535;
+bool _remoteTime(Object? value) =>
+    value is int && value > 0 && value <= 9007199254740991;
+bool _remoteSecret(Object? value) {
+  if (!_remoteExact(_remoteTokenPattern, value)) return false;
+  try {
+    final token = value as String;
+    return base64Url.encode(base64Url.decode('$token=')).replaceAll('=', '') ==
+        token;
+  } catch (_) {
+    return false;
+  }
+}
+
+bool _remoteAddress(Object? value) {
+  if (value is! String) return false;
+  try {
+    RemoteScope.fromJson({
+      'endpoint': 'https://$value:1024',
+      'tlsFingerprint': 'a' * 64,
+      'runtimeId': 'b' * 64,
+      'journalId': 'c' * 64,
+    });
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+String _remoteSign(String token, String value) =>
+    Hmac(sha256, utf8.encode(token)).convert(utf8.encode(value)).toString();
+String _remoteNonce() {
+  final random = Random.secure();
+  return List.generate(
+    32,
+    (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0'),
+  ).join();
+}
+
+Never _remoteInvalidInput() => throw const AxisApiError(
+  400,
+  'remote_invalid_input',
+  'Select an exact private interface and confirm the action.',
+);
+Never _remoteInvalidReply() => throw const AxisApiError(
+  502,
+  'remote_response_denied',
+  'Remote administration response could not be verified.',
+);
+const _remoteControlErrors = {
+  'remote_control_denied',
+  'remote_listener_busy',
+  'remote_listen_failed',
+  'invalid_remote_binding',
+  'invalid_remote_device',
+  'unauthorized',
+  'forbidden',
+  'not_found',
+  'journal_mismatch',
+  'bad_json',
+};
+const _remoteSafeErrors = {
+  ..._remoteControlErrors,
+  'remote_invalid_input',
+  'remote_response_denied',
+  'remote_rejected',
+  'remote_unverified',
+  'remote_unsupported',
+  'unverified_host',
+  'remote_instance_changed',
+  'remote_outcome_unknown',
+  'remote_busy',
+};
+String _remoteSafeMessage(String code) => switch (code) {
+  'remote_instance_changed' =>
+    'Local host identity changed; reconnect before acting.',
+  'remote_unsupported' =>
+    'Update and reconnect the local Axis host to manage phone devices.',
+  'remote_outcome_unknown' =>
+    'Remote action outcome is unknown; refresh status before acting.',
+  'remote_unverified' ||
+  'unverified_host' => 'Verify the local administrator connection first.',
+  'remote_busy' => 'Another remote administration request is pending.',
+  'remote_invalid_input' =>
+    'Select an exact private interface and confirm the action.',
+  _ => 'Remote administration request was rejected.',
+};
+Json _remoteStatusReply(Json reply, _ManagedIdentity identity) {
+  final status = reply['status'];
+  if (!_remoteKeys(reply, {'status'}) || status is! Json) _remoteInvalidReply();
+  final state = status['state'];
+  if (state == 'closed') {
+    if (!_remoteKeys(status, {'state', 'reason'}) ||
+        !_remoteExact(_remoteReasonPattern, status['reason'])) {
+      _remoteInvalidReply();
+    }
+    return Json.unmodifiable(status);
+  }
+  if (!['starting', 'active', 'stopping'].contains(state)) {
+    _remoteInvalidReply();
+  }
+  final expected = {
+    'state',
+    'interfaceName',
+    'address',
+    'port',
+    if (state == 'active') 'scope',
+    if (status.containsKey('reason')) 'reason',
+  };
+  if (!_remoteKeys(status, expected) ||
+      !_remoteInterface(status['interfaceName']) ||
+      !_remoteAddress(status['address']) ||
+      !_remotePort(status['port']) ||
+      (status.containsKey('reason') &&
+          !_remoteExact(_remoteReasonPattern, status['reason']))) {
+    _remoteInvalidReply();
+  }
+  if (state == 'active') {
+    final raw = status['scope'];
+    if (raw is! Json) _remoteInvalidReply();
+    final RemoteScope scope;
+    try {
+      scope = RemoteScope.fromJson(raw);
+    } catch (_) {
+      _remoteInvalidReply();
+    }
+    if (scope.runtimeId != identity.runtime ||
+        scope.journalId != identity.journal ||
+        scope.host != status['address'] ||
+        scope.port != status['port']) {
+      _remoteInvalidReply();
+    }
+    return Json.unmodifiable({
+      ...status,
+      'scope': Json.unmodifiable(scope.toJson()),
+    });
+  }
+  return Json.unmodifiable(status);
+}
+
+Json _remoteDevice(Object? raw, {required bool remoteOnly}) {
+  if (raw is! Json ||
+      !_remoteKeys(raw, {
+        'id',
+        'name',
+        'role',
+        'createdAt',
+        'expiresAt',
+        'revokedAt',
+      }) ||
+      !(isRemoteActorId(raw['id']) ||
+          (!remoteOnly && _remoteExact(_remoteUuidPattern, raw['id']))) ||
+      raw['role'] != 'approver' ||
+      raw['name'] is! String ||
+      (raw['name'] as String).isEmpty ||
+      (raw['name'] as String).length > 64 ||
+      RegExp(r'[\x00-\x1f\x7f]').hasMatch(raw['name'] as String) ||
+      !_remoteTime(raw['createdAt']) ||
+      !_remoteTime(raw['expiresAt']) ||
+      (raw['expiresAt'] as int) - (raw['createdAt'] as int) != 86400000 ||
+      (raw['revokedAt'] != null && !_remoteTime(raw['revokedAt']))) {
+    _remoteInvalidReply();
+  }
+  return Json.unmodifiable(raw);
+}
+
+Future<List<int>> _remoteResponseBytes(HttpClientResponse response) async {
+  final bytes = <int>[];
+  await for (final chunk in response) {
+    if (bytes.length + chunk.length > 1024 * 1024) _remoteInvalidReply();
+    bytes.addAll(chunk);
+  }
+  return bytes;
 }

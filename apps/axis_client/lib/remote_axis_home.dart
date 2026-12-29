@@ -1,0 +1,1289 @@
+// iPhone remote UI. All writes pass the durable remote session gate.
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+
+import 'axis_api.dart' show Json, newDecisionId;
+import 'mutation_recovery.dart';
+import 'native_remote_wire.dart';
+import 'remote_credentials.dart';
+import 'remote_outbox.dart';
+import 'remote_session.dart';
+import 'workbench.dart';
+
+typedef RemoteSessionFactory = RemoteSession Function(RemoteScope);
+RemoteSession _nativeSession(RemoteScope scope) =>
+    RemoteSession(scope: scope, wire: const NativeRemoteWire());
+
+RemoteInvitation parseRemoteInvitation(String text, {required int now}) {
+  try {
+    if (text.isEmpty || utf8.encode(text).length > 2048) {
+      throw FormatException();
+    }
+    final raw = jsonDecode(text);
+    if (raw is! Json || jsonEncode(raw) != text) throw FormatException();
+    final invitation = RemoteInvitation.fromJson(raw);
+    if (!invitation.isLiveAt(now)) throw FormatException();
+    return invitation;
+  } catch (_) {
+    throw const FormatException('Invalid or expired invitation');
+  }
+}
+
+// Exactly one explicit credential read. Session itself re-verifies scope/time/actor.
+final class _LoadedRecord implements RemoteCredentialsStore {
+  const _LoadedRecord(this.record);
+  final RemoteCredentialRecord record;
+  @override
+  Future<RemoteCredentialRecord?> load() async => record;
+  @override
+  Future<void> save(RemoteCredentialRecord record) async =>
+      throw const RemoteCredentialException('invalid_input');
+  @override
+  Future<void> forget({required bool confirm}) async =>
+      throw const RemoteCredentialException('invalid_input');
+}
+
+class RemoteAxisHome extends StatefulWidget {
+  const RemoteAxisHome({
+    super.key,
+    required this.english,
+    this.onPreferences,
+    this.sessionFactory = _nativeSession,
+    this.credentialStore,
+    this.outboxStore,
+    this.pollInterval = const Duration(seconds: 3),
+    this.now,
+  });
+  final bool english;
+  final VoidCallback? onPreferences;
+  final RemoteSessionFactory sessionFactory;
+  final RemoteCredentialsStore? credentialStore;
+  final RemoteOutboxStore? outboxStore;
+  final Duration pollInterval;
+  final int Function()? now;
+  @override
+  State<RemoteAxisHome> createState() => _RemoteAxisHomeState();
+}
+
+class _RemoteAxisHomeState extends State<RemoteAxisHome>
+    with WidgetsBindingObserver {
+  final _invite = TextEditingController();
+  final _name = TextEditingController(text: 'iPhone');
+  late final RemoteCredentialsStore _credentials =
+      widget.credentialStore ?? NativeRemoteCredentials(now: _clock);
+  late final RemoteOutboxStore _outbox =
+      widget.outboxStore ?? const NativeRemoteOutboxStore();
+  RemoteSession? _session;
+  RemoteDurableSession? _durable;
+  // In-memory only, for explicit foreground reconnect after a lost connection.
+  // Explicit disconnect, lock, or app departure clears it.
+  RemoteCredentialRecord? _temporary;
+  Timer? _timer;
+  Json? _snapshot;
+  List<RemoteOutboxEntry> _pending = const [];
+  final _notRecorded = <String>{};
+  bool _inFlight = false,
+      _closing = false,
+      _fresh = false,
+      _storageReady = false;
+  bool _remember = false, _showRecovery = false, _foreground = true;
+  final _uncertainMessageKeys = <String>{};
+  bool _modal = false;
+  BuildContext? _modalContext;
+  int _epoch = 0, _workbenchGeneration = 0;
+  String _notice = '';
+  bool _informational = false;
+  String tr(String zh, String en) => widget.english ? en : zh;
+  int _clock() => widget.now?.call() ?? DateTime.now().millisecondsSinceEpoch;
+  bool get _busy => _inFlight || _closing || !_foreground;
+  bool get _connected => _snapshot != null && _session?.isClosed == false;
+  bool get _canWrite =>
+      !_busy && _connected && _fresh && _storageReady && _pending.isEmpty;
+  bool get _canRecover =>
+      !_busy && _connected && _fresh && _storageReady && _pending.isNotEmpty;
+  String? get _selected =>
+      _snapshot?['workbench']['selectedSessionId'] as String?;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    if (widget.pollInterval > Duration.zero) {
+      _timer = Timer.periodic(widget.pollInterval, (_) {
+        if (mounted && !_busy && !_modal && _connected) unawaited(_refresh());
+      });
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (!mounted) return;
+    if (state == AppLifecycleState.resumed) {
+      setState(() => _foreground = true);
+      return; // no automatic connection or credential load
+    }
+    setState(() => _foreground = false);
+    // Inactive includes iOS local-network permission alerts. Suspend new
+    // requests/polling but do not invalidate an in-flight explicit pair.
+    if (state == AppLifecycleState.inactive) return;
+    _invite.clear();
+    _temporary = null;
+    final dialog = _modalContext;
+    if (dialog != null &&
+        dialog.mounted &&
+        ModalRoute.of(dialog)?.isCurrent == true) {
+      Navigator.of(dialog).pop();
+    }
+    if (!_closing) {
+      unawaited(
+        _disconnect(
+          notice: tr(
+            '为保护授权，离开应用后已断开。请手动连接。',
+            'Disconnected when leaving the app. Reconnect explicitly.',
+          ),
+        ),
+      );
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _timer?.cancel();
+    _epoch++;
+    _temporary = null;
+    unawaited(_session?.close() ?? Future<void>.value());
+    _invite.dispose();
+    _name.dispose();
+    super.dispose();
+  }
+
+  bool _current(int epoch, [RemoteSession? session]) =>
+      mounted &&
+      epoch == _epoch &&
+      (session == null || identical(session, _session));
+  void _say(String text, {bool informational = false}) {
+    if (!mounted) return;
+    setState(() {
+      _notice = text;
+      _informational = informational;
+    });
+  }
+
+  Future<T?> _serial<T>(Future<T> Function(int) operation) async {
+    if (_busy || !mounted) return null;
+    final epoch = _epoch;
+    setState(() => _inFlight = true);
+    try {
+      return await operation(epoch);
+    } catch (_) {
+      if (_current(epoch)) await _failed(epoch);
+      return null;
+    } finally {
+      if (mounted) setState(() => _inFlight = false);
+    }
+  }
+
+  Future<void> _failed(int epoch, {String? message}) async {
+    if (!_current(epoch)) return;
+    final detach = _session?.isClosed == true || _snapshot == null;
+    final old = detach ? _session : null;
+    setState(() {
+      _fresh = false;
+      _storageReady = false;
+      _notRecorded.clear();
+      _notice =
+          message ??
+          tr(
+            '无法确认主机状态。请刷新或重新连接；原请求不会自动重试。',
+            'Host state unconfirmed. Refresh or reconnect; no automatic retry.',
+          );
+      _informational = false;
+      if (detach) {
+        _session = null;
+        _durable = null;
+        _snapshot = null;
+        _pending = const [];
+        _showRecovery = false;
+      }
+    });
+    await old?.close();
+  }
+
+  Future<void> _disconnect({String? notice}) async {
+    if (_closing) return;
+    final old = _session;
+    final epoch = ++_epoch;
+    _temporary = null;
+    _uncertainMessageKeys.clear();
+    if (!mounted) {
+      await old?.close();
+      return;
+    }
+    setState(() {
+      _closing = true;
+      _session = null;
+      _durable = null;
+      _snapshot = null;
+      _pending = const [];
+      _notRecorded.clear();
+      _fresh = false;
+      _storageReady = false;
+      _showRecovery = false;
+      _remember = false;
+      _notice =
+          notice ??
+          tr('已断开。未确认记录保留。', 'Disconnected. Unconfirmed records retained.');
+      _informational = true;
+    });
+    _invite.clear();
+    try {
+      await old?.close();
+    } finally {
+      if (_current(epoch)) setState(() => _closing = false);
+    }
+  }
+
+  void _install(RemoteSession session) {
+    _session = session;
+    _durable = RemoteDurableSession(
+      session: session,
+      store: _outbox,
+      now: _clock,
+    );
+  }
+
+  Future<void> _pair() async {
+    if (_busy) return;
+    final RemoteInvitation invite;
+    try {
+      invite = parseRemoteInvitation(_invite.text, now: _clock());
+    } catch (_) {
+      _invite.clear();
+      _say(
+        tr(
+          '邀请无效或过期。请在 Mac 重新生成完整邀请。',
+          'Invalid or expired invitation. Create a new one on Mac.',
+        ),
+      );
+      return;
+    }
+    _invite.clear();
+    final name = _name.text.trim(), remember = _remember;
+    if (name.isEmpty || name.length > 64) {
+      _say(
+        tr(
+          '请输入设备名称，再复制邀请。',
+          'Enter a device name and copy the invitation again.',
+        ),
+      );
+      return;
+    }
+    _temporary = null;
+    await _serial<void>((epoch) async {
+      final session = widget.sessionFactory(invite.scope);
+      _install(session);
+      await session.open();
+      if (!_current(epoch, session)) {
+        await session.close();
+        return;
+      }
+      final pair = await session.pair(invite, name: name);
+      if (!_current(epoch, session)) return;
+      if (pair.status != 201) {
+        await _failed(
+          epoch,
+          message: tr(
+            '配对未成功，请在 Mac 重新生成邀请。',
+            'Pairing not accepted. Create a new invitation on Mac.',
+          ),
+        );
+        return;
+      }
+      final device = pair.body['device'] as Json;
+      final record = RemoteCredentialRecord.fromJson({
+        'version': 1,
+        ...invite.scope.toJson(),
+        'actorId': device['id'],
+        'role': 'approver',
+        'createdAt': device['createdAt'],
+        'expiresAt': device['expiresAt'],
+        'token': pair.body['token'],
+      }, now: _clock());
+      await _acceptState(epoch, session, await session.state());
+      if (!_current(epoch, session)) return;
+      _temporary = record;
+      if (remember) {
+        try {
+          await session.saveCredentials(_credentials, consent: true);
+          if (_current(epoch, session) && _storageReady) {
+            _say(
+              tr(
+                '已连接；授权已保存到本机钥匙串。',
+                'Connected; authorization saved to this device’s Keychain.',
+              ),
+              informational: true,
+            );
+          }
+        } catch (_) {
+          if (_current(epoch, session)) {
+            await _failed(
+              epoch,
+              message: tr(
+                '配对成功，但无法确认授权保存情况。',
+                'Paired, but saving authorization could not be confirmed.',
+              ),
+            );
+          }
+        }
+      }
+    });
+  }
+
+  Future<void> _restore({required bool temporary}) async {
+    await _serial<void>((epoch) async {
+      final record = temporary
+          ? _temporary
+          : await _credentials.load().timeout(const Duration(seconds: 7));
+      if (!_current(epoch)) return;
+      if (record == null || !record.isLiveAt(_clock())) {
+        _say(tr('没有有效授权，请在 Mac 配对。', 'No valid authorization. Pair from Mac.'));
+        return;
+      }
+      final session = widget.sessionFactory(record.scope);
+      _install(session);
+      await session.open();
+      if (!_current(epoch, session)) {
+        await session.close();
+        return;
+      }
+      final state = await session.restoreCredentials(_LoadedRecord(record));
+      if (!_current(epoch, session)) return;
+      if (state == null) throw const RemoteTransportException('actor_denied');
+      await _acceptState(epoch, session, state);
+      if (_current(epoch, session)) {
+        _temporary = record;
+      }
+    });
+  }
+
+  Future<bool> _confirm(String title, String text, String button) async {
+    if (_modal) return false;
+    _modal = true;
+    try {
+      return await showDialog<bool>(
+            context: context,
+            builder: (ctx) {
+              _modalContext = ctx;
+              return AlertDialog(
+                title: Text(title),
+                content: SingleChildScrollView(child: Text(text)),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(ctx, false),
+                    child: Text(tr('取消', 'Cancel')),
+                  ),
+                  FilledButton(
+                    onPressed: () => Navigator.pop(ctx, true),
+                    child: Text(button),
+                  ),
+                ],
+              );
+            },
+          ) ==
+          true;
+    } finally {
+      _modal = false;
+      _modalContext = null;
+    }
+  }
+
+  Future<void> _forget() async {
+    final epoch = _epoch;
+    final confirm = await _confirm(
+      tr('忘记本机授权？', 'Forget local authorization?'),
+      tr(
+        '仅移除本机钥匙串凭据，不撤销 Mac 的设备。未确认请求可能需要原授权才能恢复，记录不会删除。',
+        'Removes the local Keychain credential, not Mac enrollment. Pending requests may need the original authorization; records are retained.',
+      ),
+      tr('忘记授权', 'Forget authorization'),
+    );
+    if (!confirm || !_current(epoch) || _busy) return;
+    await _serial<void>((epoch) async {
+      try {
+        await _credentials
+            .forget(confirm: true)
+            .timeout(const Duration(seconds: 7));
+      } catch (_) {
+        if (_current(epoch)) {
+          _say(
+            tr(
+              '无法确认本机授权是否移除。不会自动重试，请手动检查。',
+              'Could not confirm removal of local authorization. No automatic retry; check explicitly.',
+            ),
+          );
+        }
+        return;
+      }
+      if (_current(epoch)) {
+        await _disconnect(
+          notice: tr(
+            '已忘记本机授权；Mac 上的设备未撤销。',
+            'Local authorization forgotten; Mac device not revoked.',
+          ),
+        );
+      }
+    });
+  }
+
+  // Reject malformed nested fields the shared workbench dereferences.
+  Json _safeSnapshot(RemoteResponse response) {
+    if (response.status != 200) {
+      throw const RemoteTransportException('actor_denied');
+    }
+    final raw = response.body, wb = response.body['workbench'] as Json;
+    bool id(Object? v) =>
+        v is String && RegExp(r'^[a-zA-Z0-9-]{1,128}$').hasMatch(v);
+    List<Json> list(String k) => (wb[k] as List).cast<Json>();
+    final projectIds = <String>{}, sessionIds = <String>{};
+    for (final p in list('projects')) {
+      if (!id(p['id']) ||
+          p['name'] is! String ||
+          !projectIds.add(p['id'] as String)) {
+        throw const FormatException('Invalid workspace');
+      }
+    }
+    for (final s in list('sessions')) {
+      if (!id(s['id']) ||
+          !projectIds.contains(s['projectId']) ||
+          s['title'] is! String ||
+          s['messageCount'] is! int ||
+          (s['messageCount'] as int) < 0 ||
+          s['pendingCount'] is! int ||
+          (s['pendingCount'] as int) < 0 ||
+          !sessionIds.add(s['id'] as String)) {
+        throw const FormatException('Invalid workspace');
+      }
+    }
+    final selected = wb['selectedSessionId'];
+    if (selected != null && !sessionIds.contains(selected)) {
+      throw const FormatException('Invalid workspace');
+    }
+    final mids = <String>{}, aids = <String>{};
+    for (final m in list('messages')) {
+      if (selected == null ||
+          !id(m['id']) ||
+          m['body'] is! String ||
+          !['user', 'assistant', 'system'].contains(m['role']) ||
+          m['sessionId'] != selected ||
+          !mids.add(m['id'] as String)) {
+        throw const FormatException('Invalid workspace');
+      }
+    }
+    for (final a in list('actions')) {
+      if (selected == null ||
+          !id(a['id']) ||
+          a['sessionId'] != selected ||
+          !aids.add(a['id'] as String) ||
+          !['pending', 'succeeded', 'rejected'].contains(a['status']) ||
+          a['title'] is! String ||
+          a['description'] is! String) {
+        throw const FormatException('Invalid workspace');
+      }
+    }
+    return raw;
+  }
+
+  Future<void> _acceptState(
+    int epoch,
+    RemoteSession session,
+    RemoteResponse reply,
+  ) async {
+    if (!_current(epoch, session)) return;
+    if (!session.isActorVerified) {
+      throw const RemoteTransportException('actor_denied');
+    }
+    final snapshot = _safeSnapshot(reply);
+    if (_snapshot != null &&
+        (snapshot["sequence"] as int) < (_snapshot!["sequence"] as int)) {
+      throw const RemoteTransportException("response_denied");
+    }
+    setState(() {
+      _snapshot = snapshot;
+      _fresh = true;
+      _storageReady = false;
+      _notice = '';
+      _informational = true;
+    });
+    try {
+      final pending = await _durable!.pending();
+      if (!_current(epoch, session)) return;
+      setState(() {
+        _pending = pending;
+        _storageReady = true;
+        _notRecorded.retainAll(pending.map((e) => e.requestId));
+      });
+    } catch (_) {
+      if (_current(epoch, session)) {
+        setState(() {
+          _storageReady = false;
+          _notRecorded.clear();
+          _informational = false;
+          _notice = tr(
+            '恢复记录未核实，暂时只读。请刷新，不会覆盖已有记录。',
+            'Recovery records unverified; read-only. Refresh; existing records are retained.',
+          );
+        });
+      }
+    }
+  }
+
+  Future<void> _sync(int epoch, {String? selection}) async {
+    final session = _session;
+    if (session == null || session.isClosed) {
+      throw const RemoteTransportException('closed');
+    }
+    final reply = await session.state(sessionId: selection ?? _selected);
+    if (_current(epoch, session)) await _acceptState(epoch, session, reply);
+  }
+
+  Future<void> _refresh({String? selection}) async {
+    await _serial<void>((epoch) => _sync(epoch, selection: selection));
+  }
+
+  Future<void> _afterMutation(
+    int epoch,
+    String note, {
+    bool informational = false,
+  }) async {
+    if (!_current(epoch)) return;
+    try {
+      await _sync(epoch);
+      if (_current(epoch) && _storageReady) {
+        _say(note, informational: informational);
+      }
+    } catch (_) {
+      if (_current(epoch)) {
+        await _failed(
+          epoch,
+          message: '$note ${tr('请重新连接或刷新。', 'Reconnect or refresh.')}',
+        );
+      }
+    }
+  }
+
+  Future<MutationOutcome<bool>> _send(
+    String target,
+    String body,
+    String key,
+  ) async {
+    // Any retained original is handled only from explicit recovery UI.
+    if (!_canWrite ||
+        target != _selected ||
+        _uncertainMessageKeys.contains(key)) {
+      return const MutationOutcome.unknown();
+    }
+    final result = await _serial<MutationOutcome<bool>>((epoch) async {
+      try {
+        final outcome = await _durable!.sendMessage(
+          target: target,
+          requestId: key,
+          text: body,
+        );
+        if (!_current(epoch)) return const MutationOutcome.unknown();
+        final committed = outcome.status == RemoteDurableStatus.committed;
+        await _afterMutation(
+          epoch,
+          committed
+              ? (outcome.pendingMetadata
+                    ? tr(
+                        '消息已确认，但恢复记录尚未清理。请查询后继续。',
+                        'Message confirmed; recovery record remains. Look it up before continuing.',
+                      )
+                    : tr('消息已由主机确认。', 'Message confirmed by Mac.'))
+              : tr('主机拒绝本次请求。', 'Mac rejected this request.'),
+          informational: committed,
+        );
+        return committed
+            ? const MutationOutcome.confirmed(true)
+            : const MutationOutcome.rejected();
+      } catch (error) {
+        // Durable gate wraps every possible host submission failure as
+        // outcome_unknown. Other outbox failures occur before submission.
+        final knownBeforeDispatch =
+            error is RemoteOutboxException && error.code != 'outcome_unknown';
+        if (_current(epoch)) {
+          if (!knownBeforeDispatch) _uncertainMessageKeys.add(key);
+          await _afterMutation(
+            epoch,
+            knownBeforeDispatch
+                ? tr(
+                    '本次消息没有提交；请核实恢复记录后重试。',
+                    'Message not submitted; check recovery records before retrying.',
+                  )
+                : tr(
+                    '发送结果未知。请查询原请求，不要重新发送。',
+                    'Message outcome unknown. Look up the original; do not send again.',
+                  ),
+          );
+        }
+        return knownBeforeDispatch
+            ? const MutationOutcome.rejected()
+            : const MutationOutcome.unknown();
+      }
+    });
+    return result ?? const MutationOutcome.unknown();
+  }
+
+  bool _validAction(Json a) {
+    final rev = a['revision'], digest = a['digest'];
+    return a['id'] is String &&
+        RegExp(r'^[a-zA-Z0-9-]{1,128}$').hasMatch(a['id'] as String) &&
+        a['kind'] == 'demo_marker' &&
+        a['status'] == 'pending' &&
+        a['sessionId'] == _selected &&
+        rev is int &&
+        rev > 0 &&
+        digest is String &&
+        digest.length == 64 &&
+        RegExp(r'^[0-9a-f]{64}$').hasMatch(digest);
+  }
+
+  Future<void> _decide(Json a, String choice) async {
+    if (!_canWrite || !_validAction(a)) return;
+    final epoch = _epoch,
+        target = a['id'] as String,
+        rev = a['revision'] as int,
+        digest = a['digest'] as String;
+    final confirm = await _confirm(
+      choice == 'approve'
+          ? tr('确认批准', 'Confirm approval')
+          : tr('确认拒绝', 'Confirm rejection'),
+      '${a['title'] as String}\n\n${a['description'] as String}\n\n${tr('目标：', 'Target: ')}$target\n${tr('版本：', 'Revision: ')}$rev\n${tr('校验值：', 'Digest: ')}$digest\n\n${tr('仅处理此演练请求，不调用 AI 或运行命令。', 'Only this demo request; no AI calls or commands.')}',
+      tr('确认', 'Confirm'),
+    );
+    if (!confirm || !_current(epoch) || !_canWrite) return;
+    final current = (_snapshot!['workbench']['actions'] as List)
+        .cast<Json>()
+        .where((a) => a['id'] == target);
+    if (current.length != 1 ||
+        !_validAction(current.single) ||
+        current.single['revision'] != rev ||
+        current.single['digest'] != digest) {
+      _say(tr('审批已变化，请重新查看。', 'Approval changed. Review again.'));
+      return;
+    }
+    await _serial<void>((epoch) async {
+      try {
+        final outcome = await _durable!.decide(
+          target: target,
+          requestId: newDecisionId(),
+          revision: rev,
+          digest: digest,
+          choice: choice,
+        );
+        if (!_current(epoch)) return;
+        final committed = outcome.status == RemoteDurableStatus.committed;
+        await _afterMutation(
+          epoch,
+          committed
+              ? (outcome.pendingMetadata
+                    ? tr(
+                        '审批已确认，但恢复记录尚未清理。请查询后继续。',
+                        'Decision confirmed; recovery record remains. Look it up before continuing.',
+                      )
+                    : tr('主机已确认审批结果。', 'Mac confirmed the decision.'))
+              : tr('主机拒绝本次审批。', 'Mac rejected this decision.'),
+          informational: committed,
+        );
+      } catch (_) {
+        if (_current(epoch)) {
+          await _afterMutation(
+            epoch,
+            tr(
+              '审批结果未知，请查询原请求，不要作出相反决定。',
+              'Decision unknown. Look up the original; do not issue the opposite decision.',
+            ),
+          );
+        }
+      }
+    });
+  }
+
+  Future<void> _recover(
+    RemoteOutboxEntry entry, {
+    bool retry = false,
+    String? text,
+  }) async {
+    if (!_canRecover || !_pending.contains(entry)) return;
+    await _serial<void>((epoch) async {
+      final outcome = retry
+          ? await _durable!.retryOriginal(
+              entry,
+              confirmedOriginal: true,
+              messageText: text,
+            )
+          : await _durable!.recover(entry);
+      if (!_current(epoch)) return;
+      if (outcome.status == RemoteDurableStatus.notRecorded) {
+        setState(() => _notRecorded.add(entry.requestId));
+        _say(
+          tr(
+            '尚未记录；只有确认原内容后才能重试原请求。',
+            'Not recorded; confirm original intent before retry.',
+          ),
+        );
+      } else if (outcome.status == RemoteDurableStatus.committed) {
+        setState(() {
+          _notRecorded.remove(entry.requestId);
+          _uncertainMessageKeys.remove(entry.requestId);
+          _workbenchGeneration++;
+        });
+        await _afterMutation(
+          epoch,
+          outcome.pendingMetadata
+              ? tr(
+                  '主机已确认原请求，但恢复记录尚未清理。',
+                  'Mac confirmed the original; recovery record remains.',
+                )
+              : tr('主机已确认原请求。', 'Mac confirmed the original request.'),
+          informational: true,
+        );
+      } else {
+        _say(
+          tr(
+            '原请求存在冲突，保留记录，不会重试。',
+            'Original request conflicts; retained without retry.',
+          ),
+        );
+      }
+    });
+  }
+
+  Json? _retryAction(RemoteOutboxEntry entry) {
+    if (entry.kind != RemoteOutboxKind.decision || _snapshot == null) {
+      return null;
+    }
+    final matches = (_snapshot!['workbench']['actions'] as List)
+        .cast<Json>()
+        .where(
+          (a) =>
+              a['id'] == entry.target &&
+              _validAction(a) &&
+              a['revision'] == entry.revision &&
+              a['digest'] == entry.digest,
+        );
+    return matches.length == 1 ? matches.single : null;
+  }
+
+  Future<void> _retry(RemoteOutboxEntry entry) async {
+    if (!_canRecover || !_notRecorded.contains(entry.requestId) || _modal) {
+      return;
+    }
+    final epoch = _epoch, message = entry.kind == RemoteOutboxKind.message;
+    final action = message ? null : _retryAction(entry);
+    if (!message && action == null) {
+      _say(
+        tr(
+          '请返回原会话，查看仍待审批的原请求；无法确认目标时只能查询。',
+          'Return to the original conversation and review the pending action. Without its exact binding, lookup only.',
+        ),
+      );
+      return;
+    }
+    _modal = true;
+    ({bool confirm, String? text})? result;
+    try {
+      result = await showDialog<({bool confirm, String? text})>(
+        context: context,
+        builder: (ctx) {
+          _modalContext = ctx;
+          return _OriginalRetryDialog(
+            entry: entry,
+            english: widget.english,
+            action: action,
+          );
+        },
+      );
+    } finally {
+      _modal = false;
+      _modalContext = null;
+    }
+    if (result?.confirm == true &&
+        _current(epoch) &&
+        _canRecover &&
+        _pending.contains(entry) &&
+        _notRecorded.contains(entry.requestId) &&
+        (message || _retryAction(entry) != null)) {
+      await _recover(entry, retry: true, text: result!.text);
+    }
+  }
+
+  Widget _approval(Json a) {
+    final unresolved = _pending.any(
+      (e) => e.kind == RemoteOutboxKind.decision && e.target == a['id'],
+    );
+    final status = unresolved
+        ? tr('等待确认', 'Awaiting confirmation')
+        : switch (a['status']) {
+            'pending' => tr('待审批', 'Needs approval'),
+            'succeeded' => tr('已执行标记', 'Marker recorded'),
+            'rejected' => tr('已拒绝', 'Rejected'),
+            _ => tr('状态未知', 'Unknown'),
+          };
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(status, style: Theme.of(context).textTheme.labelMedium),
+            const SizedBox(height: 6),
+            Text(
+              a['title'] as String,
+              style: Theme.of(context).textTheme.titleSmall,
+            ),
+            const SizedBox(height: 6),
+            Text(a['description'] as String),
+            if (a['status'] == 'pending' && !unresolved)
+              Padding(
+                padding: const EdgeInsets.only(top: 10),
+                child: Wrap(
+                  spacing: 8,
+                  children: [
+                    OutlinedButton(
+                      onPressed: _canWrite && _validAction(a)
+                          ? () => _decide(a, 'reject')
+                          : null,
+                      child: Text(tr('拒绝', 'Reject')),
+                    ),
+                    FilledButton(
+                      onPressed: _canWrite && _validAction(a)
+                          ? () => _decide(a, 'approve')
+                          : null,
+                      child: Text(tr('批准', 'Approve')),
+                    ),
+                  ],
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _connection() {
+    final theme = Theme.of(context),
+        temporary = _temporary?.isLiveAt(_clock()) == true;
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 460),
+        child: ListView(
+          padding: const EdgeInsets.all(24),
+          children: [
+            const SizedBox(height: 12),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: Image.asset(
+                'assets/axis_mark.png',
+                width: 48,
+                height: 48,
+                errorBuilder: (_, _, _) =>
+                    const Icon(Icons.hub_outlined, size: 42),
+              ),
+            ),
+            const SizedBox(height: 16),
+            Text(
+              tr('连接你的 Mac', 'Connect to your Mac'),
+              style: theme.textTheme.headlineSmall,
+            ),
+            const SizedBox(height: 8),
+            Text(
+              tr(
+                '在 Mac 的 Axis 中开启局域网连接并生成一次性邀请。手机与 Mac 需在同一私有网络。',
+                'Enable local-network access in Axis on Mac and create a one-time invitation. Keep both devices on the same private network.',
+              ),
+            ),
+            const SizedBox(height: 22),
+            TextField(
+              key: const ValueKey('remote-invitation'),
+              controller: _invite,
+              onChanged: (_) => setState(() {}),
+              enabled: !_busy,
+              obscureText: true,
+              autocorrect: false,
+              enableSuggestions: false,
+              enableIMEPersonalizedLearning: false,
+              maxLines: 1,
+              inputFormatters: [
+                FilteringTextInputFormatter.singleLineFormatter,
+                LengthLimitingTextInputFormatter(2048),
+              ],
+              decoration: InputDecoration(
+                labelText: tr('一次性邀请', 'One-time invitation'),
+                hintText: tr(
+                  '粘贴 Mac 生成的完整邀请',
+                  'Paste full invitation from Mac',
+                ),
+                prefixIcon: const Icon(Icons.key_outlined),
+              ),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              key: const ValueKey('remote-device-name'),
+              controller: _name,
+              onChanged: (_) => setState(() {}),
+              enabled: !_busy,
+              maxLength: 64,
+              maxLines: 1,
+              decoration: InputDecoration(
+                labelText: tr('设备名称', 'Device name'),
+                counterText: '',
+              ),
+            ),
+            CheckboxListTile(
+              key: const ValueKey('remote-remember'),
+              contentPadding: EdgeInsets.zero,
+              controlAffinity: ListTileControlAffinity.leading,
+              value: _remember,
+              onChanged: _busy
+                  ? null
+                  : (v) => setState(() => _remember = v == true),
+              title: Text(tr('记住本机授权', 'Remember this device')),
+              subtitle: Text(
+                tr(
+                  '有效期内可手动重连，保存在系统钥匙串。',
+                  'Explicit reconnect during validity; saved to Keychain.',
+                ),
+              ),
+            ),
+            const SizedBox(height: 8),
+            FilledButton(
+              key: const ValueKey('remote-pair'),
+              onPressed:
+                  _busy || _invite.text.isEmpty || _name.text.trim().isEmpty
+                  ? null
+                  : _pair,
+              child: Text(tr('配对并连接', 'Pair and connect')),
+            ),
+            if (temporary)
+              OutlinedButton(
+                key: const ValueKey('remote-restore-temporary'),
+                onPressed: _busy ? null : () => _restore(temporary: true),
+                child: Text(tr('重新连接（本次授权）', 'Reconnect this authorization')),
+              ),
+            OutlinedButton(
+              key: const ValueKey('remote-restore-saved'),
+              onPressed: _busy ? null : () => _restore(temporary: false),
+              child: Text(tr('使用已保存授权', 'Use saved authorization')),
+            ),
+            TextButton(
+              key: const ValueKey('remote-forget'),
+              onPressed: _busy ? null : _forget,
+              child: Text(tr('忘记本机授权', 'Forget local authorization')),
+            ),
+            if (_notice.isNotEmpty)
+              Text(
+                _notice,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: _informational
+                      ? theme.colorScheme.onSurface
+                      : theme.colorScheme.error,
+                ),
+              ),
+            if (_busy)
+              const Padding(
+                padding: EdgeInsets.only(top: 12),
+                child: LinearProgressIndicator(),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _recovery() => ListView(
+    padding: const EdgeInsets.all(16),
+    children: [
+      Text(
+        tr('原请求记录', 'Original requests'),
+        style: Theme.of(context).textTheme.titleLarge,
+      ),
+      const SizedBox(height: 8),
+      Text(
+        tr(
+          '查询只读取主机记录，不执行请求。原请求未记录并且明确确认后，才能重试。',
+          'Lookup is read-only. Retry requires not-recorded evidence and explicit confirmation.',
+        ),
+      ),
+      const SizedBox(height: 12),
+      for (final e in _pending)
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  e.kind == RemoteOutboxKind.message
+                      ? tr('发送消息', 'Message send')
+                      : tr('审批决定', 'Approval decision'),
+                ),
+                Text(
+                  tr('目标：', 'Target: ') +
+                      (e.target.length > 12
+                          ? e.target.substring(0, 12)
+                          : e.target),
+                ),
+                if (e.kind == RemoteOutboxKind.decision)
+                  Text(
+                    e.choice == 'approve'
+                        ? tr('原选择：批准', 'Original choice: approve')
+                        : tr('原选择：拒绝', 'Original choice: reject'),
+                  ),
+                Text(
+                  _notRecorded.contains(e.requestId)
+                      ? tr(
+                          '尚未记录；需确认原内容',
+                          'Not recorded; confirm original intent',
+                        )
+                      : tr('等待查询确认', 'Awaiting lookup'),
+                ),
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    OutlinedButton(
+                      key: ValueKey('remote-lookup-${e.requestId}'),
+                      onPressed: _canRecover ? () => _recover(e) : null,
+                      child: Text(tr('查询原请求', 'Look up original')),
+                    ),
+                    if (_notRecorded.contains(e.requestId))
+                      FilledButton(
+                        key: ValueKey('remote-retry-${e.requestId}'),
+                        onPressed: _canRecover ? () => _retry(e) : null,
+                        child: Text(tr('重试原请求', 'Retry original')),
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      if (_pending.isEmpty) Text(tr('暂无待确认记录。', 'No unconfirmed records.')),
+      TextButton(
+        onPressed: () => setState(() => _showRecovery = false),
+        child: Text(tr('返回会话', 'Back to chat')),
+      ),
+    ],
+  );
+  Widget _workbench() {
+    final snapshot = _snapshot!, wb = snapshot['workbench'] as Json;
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  tr('手机审批设备', 'Phone approver'),
+                  style: Theme.of(context).textTheme.labelMedium,
+                ),
+              ),
+              TextButton(
+                key: const ValueKey('remote-disconnect'),
+                onPressed: () => _disconnect(),
+                child: Text(tr('断开连接', 'Disconnect')),
+              ),
+            ],
+          ),
+        ),
+        if (!_storageReady || _pending.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    !_storageReady
+                        ? tr(
+                            '恢复记录未核实，暂时只读',
+                            'Recovery records unverified; read-only',
+                          )
+                        : tr(
+                            '${_pending.length} 条原请求待确认',
+                            '${_pending.length} unconfirmed requests',
+                          ),
+                  ),
+                ),
+                TextButton(
+                  key: const ValueKey('remote-recovery'),
+                  onPressed: _storageReady
+                      ? () => setState(() => _showRecovery = true)
+                      : (_busy ? null : _refresh),
+                  child: Text(
+                    _storageReady ? tr('查看', 'Review') : tr('刷新', 'Refresh'),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        if (_notice.isNotEmpty && _showRecovery)
+          Padding(padding: const EdgeInsets.all(8), child: Text(_notice)),
+        Expanded(
+          child: _showRecovery
+              ? _recovery()
+              : AxisWorkbench(
+                  key: ValueKey('remote-workbench-$_workbenchGeneration'),
+                  data: wb,
+                  english: widget.english,
+                  fresh: _fresh,
+                  busy: _busy,
+                  admin: false,
+                  mutationsAllowed: _storageReady && _pending.isEmpty,
+                  showDeveloperTools: false,
+                  deviceName: (snapshot['device'] as Json)['name'] as String,
+                  host: _session!.scope.endpoint,
+                  sequence: snapshot['sequence'] as int,
+                  notice: _notice,
+                  noticeIsInformational: _informational,
+                  unconfirmedDecisionIds: _pending
+                      .where((e) => e.kind == RemoteOutboxKind.decision)
+                      .map((e) => e.target)
+                      .toSet(),
+                  onSelect: (id) => _refresh(selection: id),
+                  onRefresh: _refresh,
+                  onPreferences: widget.onPreferences,
+                  onDeveloper: () {},
+                  onCreateProject: (_, _) async =>
+                      const MutationOutcome.rejected(),
+                  onCreateSession: (_, _, _) async =>
+                      const MutationOutcome.rejected(),
+                  onRequestApproval: (_, _) async =>
+                      const MutationOutcome.rejected(),
+                  onSend: _send,
+                  approvalTile: _approval,
+                ),
+        ),
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    body: SafeArea(
+      child: _connected
+          ? _workbench()
+          : Column(
+              children: [
+                if (widget.onPreferences != null)
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: IconButton(
+                      tooltip: tr('设置', 'Settings'),
+                      icon: const Icon(Icons.settings_outlined),
+                      onPressed: widget.onPreferences,
+                    ),
+                  ),
+                Expanded(child: _connection()),
+              ],
+            ),
+    ),
+  );
+}
+
+class _OriginalRetryDialog extends StatefulWidget {
+  const _OriginalRetryDialog({
+    required this.entry,
+    required this.english,
+    this.action,
+  });
+  final RemoteOutboxEntry entry;
+  final bool english;
+  final Json? action;
+  @override
+  State<_OriginalRetryDialog> createState() => _OriginalRetryDialogState();
+}
+
+class _OriginalRetryDialogState extends State<_OriginalRetryDialog> {
+  final _controller = TextEditingController();
+  String tr(String zh, String en) => widget.english ? en : zh;
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final entry = widget.entry,
+        message = widget.entry.kind == RemoteOutboxKind.message;
+    bool matches = !message && widget.action != null;
+    if (message) {
+      try {
+        matches =
+            remoteMessageDigest(normalizeRemoteMessage(_controller.text)) ==
+            entry.digest;
+      } catch (_) {}
+    }
+    final choice = entry.choice == 'approve'
+        ? tr('批准', 'Approve')
+        : tr('拒绝', 'Reject');
+    return AlertDialog(
+      title: Text(tr('重试原请求', 'Retry original request')),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (message) ...[
+              Text(
+                tr(
+                  '本机没有保存消息原文。请输入完全相同的原消息。',
+                  'Original text was not stored. Re-enter the exact original message.',
+                ),
+              ),
+              TextField(
+                key: const ValueKey('remote-retry-message'),
+                controller: _controller,
+                maxLines: 3,
+                maxLength: 2000,
+                onChanged: (_) => setState(() {}),
+                decoration: InputDecoration(
+                  hintText: tr('原消息', 'Original message'),
+                ),
+              ),
+            ] else ...[
+              Text(widget.action?['title']?.toString() ?? ''),
+              Text(widget.action?['description']?.toString() ?? ''),
+              const SizedBox(height: 8),
+              Text(tr('原选择：', 'Original choice: ') + choice),
+              Text(tr('请求目标：', 'Target: ') + entry.target),
+              Text(tr('版本：', 'Revision: ') + entry.revision.toString()),
+              Text(tr('校验值：', 'Digest: ') + entry.digest),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: Text(tr('取消', 'Cancel')),
+        ),
+        FilledButton(
+          key: const ValueKey('remote-confirm-retry'),
+          onPressed: matches
+              ? () => Navigator.pop(context, (
+                  confirm: true,
+                  text: message ? _controller.text : null,
+                ))
+              : null,
+          child: Text(tr('重试原请求', 'Retry original')),
+        ),
+      ],
+    );
+  }
+}

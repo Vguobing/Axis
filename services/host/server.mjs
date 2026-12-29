@@ -20,7 +20,7 @@ function reply(res,status,obj){
   res.writeHead(status,{'content-type':'application/json; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff'});
   res.end(JSON.stringify(obj));
 }
-export function createServer(storeOrProvider,{identity:identityProvider=()=>null,onStopBegin=()=>{},onStop=()=>{},remoteManager:remoteManagerProvider=()=>null,remoteClock=Date.now}={}){
+export function createServer(storeOrProvider,{identity:identityProvider=()=>null,onStopBegin=()=>{},onStop=()=>{},remoteManager:remoteManagerProvider=null,remoteClock=Date.now}={}){
   const remoteGate=createRemoteControlGate({clock:remoteClock});
   return http.createServer({requestTimeout:10000,headersTimeout:5000,maxHeaderSize:8192}, async(req,res)=>{
     try{
@@ -34,7 +34,7 @@ export function createServer(storeOrProvider,{identity:identityProvider=()=>null
       // Never sign an identity for a journal other than the actual open store.
       if(identity?.journalId!=null&&identity.journalId!==store.journalId)
         throw new Fault(503,'journal_identity_mismatch','Host journal identity could not be confirmed');
-      if(m==='GET'&&p==='/api/health')return reply(res,200,{ok:true,protocol:1,mode:'local-demo-marker',host:'127.0.0.1',capabilities:['workbench-v1','request-recovery-v1',...(identity?['host-proof-v1']:[]),...(identity?.journalId?['journal-proof-v1']:[])]});
+      if(m==='GET'&&p==='/api/health')return reply(res,200,{ok:true,protocol:1,mode:'local-demo-marker',host:'127.0.0.1',capabilities:['workbench-v1','request-recovery-v1',...(identity?['host-proof-v1']:[]),...(identity?.journalId?['journal-proof-v1']:[]),...(identity?.journalId&&remoteManagerProvider?['remote-control-v1']:[])]});
       if(m==='GET'&&p==='/api/host/identity'){
         if(!identity)throw new Fault(404,'not_found','Managed host identity unavailable');
         const nonce=url.searchParams.get('challenge');
@@ -74,7 +74,7 @@ export function createServer(storeOrProvider,{identity:identityProvider=()=>null
         const currentIdentity=identityProvider();
         if(currentIdentity!==identity)throw new Fault(403,'remote_control_denied','Local verified administrator confirmation required');
         const action=match[1],token=header.slice(7),params=remoteGate.authorize({token,identity:currentIdentity,store,action,data});
-        return reply(res,200,await executeRemoteControl(remoteManagerProvider(),token,action,params));
+        return reply(res,200,await executeRemoteControl(remoteManagerProvider?.(),token,action,params));
       }
       if(m==='POST'&&p==='/api/pair')return reply(res,201,store.pair(await body(req)));
       const header=req.headers.authorization??'';

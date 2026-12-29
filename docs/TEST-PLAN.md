@@ -97,3 +97,7 @@ Mac 发消息/创建审批、iPhone 模拟器实际读取、回复并批准、Ma
 - `remote_certificate.test.mjs`：真实生成P-256 leaf、Node pinnedTLS及实际Mac Swift SecTrust probe、稳定 reload、错pin零HTTP、不同地址/到期/坏文件/替换/权限/并发拒绝、仅temp证书。`remote_listener.test.mjs`：默认无I/O、admin唯一接口列表、显式回环start/stop/同库A0B1/同scope重连、防接口变化/pending start/stall/证书/占用端口；真实生产接口不bind。
 - `remote_transport_limits.test.mjs`：静默握手/滴灌头体/不读响应关闭、并发/global/source/pair桶恢复、拒绝公开/非规范来源（纯validator）、重复安全头/转义别名重复JSON/异常数字/UTF8、管线第二请求禁止mutation、选择性释放本remote连接。Native Swift与Dart实际loopback仍普通通过（旧Dart2阻断保留SKIP），多真实源及iPhone真实测试尚无。
 - `remote_control.test.mjs`：actual POSIX loopback HTTP、合成SQLite和管理proof、精确当前admin/journal/instance/actions/参数/HMAC/nonce、拒重放/过期/时钟回退/容量/浏览器/tamper；普通生产host启动和status无证书/远端监听；fixture真实local proof发行/撤销/停远端而本地健康，另有本机host停止时慢HTTP仍在drain但远端已关闭。正式start拒loopback而测试回环fixture单独显式启动。真实私网必须用户许可；Mac helper只临时生成包验签/验证import依赖。
+
+## M3f 双端实际入口及真机联调前置
+- `remote_admin_api_test.dart` 实际回环HTTP新proof/instance/capability/nonce/Content-Type、未授权/旧主机和异常回执、无重试；`remote_devices_dialog_test.dart` 合成显式确认/邀请隐藏与fresh copy/过期冲突/停止/撤销/执行中防误关闭；`remote_axis_home_test.dart` 390窄屏，明确配对、保存及restore/session+durable wrappers、结果未知原键lookup及明确retry、cleanup失败、系统inactive vs hidden。`remote_mobile_entry_test` 无自动原生调用、workbench菜单仅正确入口；视觉test可选PNG只合成数据。实际本机/手机构建与UI测试不代替真实设备运行。
+- 实际用户测试：先核对安装版、同一私有Wi-Fi、明确设备信任与开发签名/本地网络用途；Mac手选私网、主动开/发行一次邀请，手机可信复制粘贴并可选择记住，进入同一个无害会话，消息双向、A拒0 B批1、掉线与重连查同原键不重复、撤销后旧凭据拒绝，结束关闭临时私网入口。若签名/权限/绑定阻塞，不关闭防火墙或扩大ATS，不捏造通过；后续真实引擎另行授权。

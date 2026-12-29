@@ -1,0 +1,942 @@
+// Mac administrator's explicit private-LAN device controls. Opening this
+// dialog only reads host state. Never starts a listener or issues an invite
+// automatically, nor displays the invitation secret anywhere in the UI.
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+
+import 'axis_api.dart';
+import 'remote_contract.dart';
+
+Future<void> showRemoteDevicesDialog({
+  required BuildContext context,
+  required AxisApi api,
+  required bool english,
+  bool Function()? isCurrent,
+}) => showDialog<void>(
+  context: context,
+  barrierDismissible: true,
+  builder: (_) =>
+      AxisRemoteDevicesDialog(api: api, english: english, isCurrent: isCurrent),
+);
+
+class AxisRemoteDevicesDialog extends StatefulWidget {
+  const AxisRemoteDevicesDialog({
+    super.key,
+    required this.api,
+    required this.english,
+    this.isCurrent,
+    this.nowMillis,
+  });
+
+  final AxisApi api;
+  final bool english;
+  // The caller may also bind this dialog to its current authenticated UI
+  // session; an invalidated dialog cannot submit or display late responses.
+  final bool Function()? isCurrent;
+  final int Function()? nowMillis;
+
+  @override
+  State<AxisRemoteDevicesDialog> createState() =>
+      _AxisRemoteDevicesDialogState();
+}
+
+final class _InterfaceChoice {
+  const _InterfaceChoice(this.name, this.address);
+  final String name, address;
+  String get id => '$name|$address';
+  String get label => '$name · $address';
+}
+
+final class _DeviceRow {
+  const _DeviceRow(this.id, this.name, this.expiresAt, this.revoked);
+  final String id, name;
+  final int expiresAt;
+  final bool revoked;
+  String get suffix => id.substring(id.length - 6);
+}
+
+final class _ListenerStatus {
+  const _ListenerStatus(
+    this.state, {
+    this.reason,
+    this.address,
+    this.port,
+    this.scope,
+  });
+  final String state;
+  final String? reason, address;
+  final int? port;
+  final RemoteScope? scope;
+
+  static _ListenerStatus parse(Json data) {
+    final state = data['state'];
+    if (state == 'closed') {
+      if (data['reason'] is! String) {
+        throw const FormatException('remote status');
+      }
+      return _ListenerStatus('closed', reason: data['reason'] as String);
+    }
+    if (!const ['starting', 'active', 'stopping'].contains(state) ||
+        data['interfaceName'] is! String ||
+        data['address'] is! String ||
+        data['port'] is! int) {
+      throw const FormatException('remote status');
+    }
+    final address = data['address'] as String;
+    final port = data['port'] as int;
+    // Reuse strict RFC1918 endpoint contract even for transitional states.
+    final binding = RemoteScope.fromJson({
+      'endpoint': 'https://$address:$port',
+      'tlsFingerprint': 'a' * 64,
+      'runtimeId': 'a' * 64,
+      'journalId': 'a' * 64,
+    });
+    RemoteScope? scope;
+    if (state == 'active') {
+      final raw = data['scope'];
+      if (raw is! Json) throw const FormatException('remote scope');
+      scope = RemoteScope.fromJson(raw);
+      if (scope.host != binding.host || scope.port != binding.port) {
+        throw const FormatException('remote binding');
+      }
+    }
+    return _ListenerStatus(
+      state as String,
+      address: address,
+      port: port,
+      scope: scope,
+      reason: data['reason'] is String ? data['reason'] as String : null,
+    );
+  }
+}
+
+class _AxisRemoteDevicesDialogState extends State<AxisRemoteDevicesDialog> {
+  final _port = TextEditingController(text: '8799');
+  final _portFocus = FocusNode(debugLabel: 'Remote listener port');
+  _ListenerStatus? _status;
+  int? _checkedAt;
+  List<_InterfaceChoice> _interfaces = const [];
+  List<_DeviceRow> _devices = const [];
+  String? _chosen;
+  RemoteInvitation? _invitation;
+  Timer? _tick;
+  bool _busy = false, _fresh = false, _confirming = false;
+  String _notice = '';
+
+  String tr(String zh, String en) => widget.english ? en : zh;
+  int get _now =>
+      widget.nowMillis?.call() ?? DateTime.now().millisecondsSinceEpoch;
+  bool get _current =>
+      mounted &&
+      widget.api.remoteAvailable &&
+      (widget.isCurrent?.call() ?? true);
+  bool get _canMutate => _current && _fresh && !_busy && !_confirming;
+  _InterfaceChoice? get _selection {
+    for (final i in _interfaces) {
+      if (i.id == _chosen) return i;
+    }
+    return null;
+  }
+
+  int? get _selectedPort {
+    final n = int.tryParse(_port.text);
+    return n != null && n >= 1024 && n <= 65535 ? n : null;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(_refresh());
+    });
+    _tick = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted) return;
+      if (!_current) {
+        if (_fresh || _invitation != null || _status != null) {
+          setState(_connectionChanged);
+        }
+      } else if (_invitation != null) {
+        // Do not retain a credential beyond expiry or a moved clock.
+        setState(() {
+          if (!_invitation!.isLiveAt(_now)) _invitation = null;
+        });
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _tick?.cancel();
+    _invitation = null;
+    _port.dispose();
+    _portFocus.dispose();
+    super.dispose();
+  }
+
+  void _connectionChanged() {
+    _fresh = false;
+    _status = null;
+    _checkedAt = null;
+    _invitation = null;
+    _interfaces = const [];
+    _devices = const [];
+    _chosen = null;
+    _notice = tr(
+      '主机连接已变化，请重新连接主机后打开设备管理。',
+      'Host connection changed. Reconnect the host and reopen device management.',
+    );
+  }
+
+  void _guard() {
+    if (!_current) throw const FormatException('remote connection changed');
+  }
+
+  List<_InterfaceChoice> _parseInterfaces(List<Json> values) {
+    final seen = <String>{};
+    return [
+      for (final value in values)
+        (() {
+          final name = value['interfaceName'], address = value['address'];
+          if (name is! String ||
+              name.isEmpty ||
+              name.length > 32 ||
+              RegExp(r'[A-Za-z0-9_.:-]+').matchAsPrefix(name)?.end !=
+                  name.length ||
+              address is! String ||
+              !seen.add('$name|$address')) {
+            throw const FormatException('remote interface');
+          }
+          RemoteScope.fromJson({
+            'endpoint': 'https://$address:1024',
+            'tlsFingerprint': 'a' * 64,
+            'runtimeId': 'a' * 64,
+            'journalId': 'a' * 64,
+          });
+          return _InterfaceChoice(name, address);
+        })(),
+    ];
+  }
+
+  _DeviceRow _parseDevice(Json value) {
+    final id = value['id'], name = value['name'], expires = value['expiresAt'];
+    final created = value['createdAt'], revoked = value['revokedAt'];
+    if (!isRemoteActorId(id) ||
+        value['role'] != 'approver' ||
+        name is! String ||
+        name.trim().isEmpty ||
+        name.length > 64 ||
+        RegExp(r'[\x00-\x1f\x7f]').hasMatch(name) ||
+        created is! int ||
+        created <= 0 ||
+        expires is! int ||
+        expires - created != 86400000 ||
+        expires > 8640000000000000 ||
+        (revoked != null && (revoked is! int || revoked < created))) {
+      throw const FormatException('remote device');
+    }
+    return _DeviceRow(id as String, name, expires, revoked != null);
+  }
+
+  List<_DeviceRow> _parseDevices(List<Json> values) {
+    final seen = <String>{};
+    return [
+      for (final value in values)
+        (() {
+          final device = _parseDevice(value);
+          if (!seen.add(device.id)) {
+            throw const FormatException('remote device');
+          }
+          return device;
+        })(),
+    ];
+  }
+
+  void _applyStatus(_ListenerStatus status) {
+    _status = status;
+    _checkedAt = _now;
+    _fresh = true;
+    if (status.state != 'active' || _invitation?.scope != status.scope) {
+      _invitation = null;
+    }
+  }
+
+  Future<void> _run(
+    Future<void> Function() action, {
+    bool mutation = false,
+  }) async {
+    if (_busy || _confirming) return;
+    if (!_current) {
+      if (mounted) setState(_connectionChanged);
+      return;
+    }
+    if (mutation && !_fresh) return;
+    setState(() {
+      _busy = true;
+      _notice = '';
+    });
+    try {
+      await action();
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        if (!_current) {
+          _connectionChanged();
+        } else {
+          _fresh = false;
+          _invitation = null;
+          final code = error is AxisApiError ? error.code : null;
+          if (code == 'remote_unsupported') {
+            _notice = tr(
+              '当前主机版本不支持手机连接管理，请更新并重新连接本机主机。',
+              'This host version does not support phone device management. Update and reconnect the local host.',
+            );
+          } else if (const [
+            'remote_instance_changed',
+            'remote_unverified',
+          ].contains(code)) {
+            _notice = tr(
+              '主机身份已变化或无法核实，请先重新连接本机主机。',
+              'Host identity changed or cannot be verified. Reconnect the local host first.',
+            );
+          } else {
+            _notice = mutation
+                ? tr(
+                    '结果未确认，请刷新后再决定。未自动重试。',
+                    'Outcome unconfirmed. Refresh before deciding; nothing retried.',
+                  )
+                : tr(
+                    '暂时无法核实状态，请刷新。',
+                    'Status could not be verified. Refresh to try again.',
+                  );
+          }
+        }
+      });
+    } finally {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          if (!_current) _connectionChanged();
+        });
+      }
+    }
+  }
+
+  Future<void> _refresh() => _run(() async {
+    final status = _ListenerStatus.parse(await widget.api.remoteStatus());
+    _guard();
+    final devices = _parseDevices(await widget.api.remoteDevices());
+    _guard();
+    final interfaces = status.state == 'closed'
+        ? _parseInterfaces(await widget.api.remoteInterfaces())
+        : <_InterfaceChoice>[];
+    _guard();
+    setState(() {
+      _applyStatus(status);
+      _devices = devices;
+      _interfaces = interfaces;
+      if (_selection == null) _chosen = null;
+      if (_invitation != null && !_invitation!.isLiveAt(_now)) {
+        _invitation = null;
+      }
+    });
+  });
+
+  Future<bool> _confirm(String title, String explanation, String label) async {
+    if (!_canMutate) return false;
+    setState(() => _confirming = true);
+    try {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          scrollable: true,
+          title: Text(title),
+          content: Text(explanation),
+          actions: [
+            TextButton(
+              autofocus: true,
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: Text(tr('取消', 'Cancel')),
+            ),
+            FilledButton(
+              key: const ValueKey('remote-confirm'),
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: Text(label),
+            ),
+          ],
+        ),
+      );
+      return confirmed == true && _current && _fresh;
+    } finally {
+      if (mounted) setState(() => _confirming = false);
+    }
+  }
+
+  Future<void> _start() async {
+    final selected = _selection, port = _selectedPort;
+    if (!_canMutate ||
+        _status?.state != 'closed' ||
+        selected == null ||
+        port == null) {
+      return;
+    }
+    final ok = await _confirm(
+      tr('开启手机连接？', 'Enable phone connection?'),
+      tr(
+        '只在你信任的同一私有网络开启。\n${selected.name} · ${selected.address}:$port\n关闭此窗口不会关闭手机连接，可随时手动停止。',
+        'Enable only on a private network you trust.\n${selected.name} · ${selected.address}:$port\nClosing this dialog does not stop the listener.',
+      ),
+      tr('开启连接', 'Enable connection'),
+    );
+    if (!ok ||
+        !_canMutate ||
+        _selection?.id != selected.id ||
+        _selectedPort != port) {
+      return;
+    }
+    await _run(() async {
+      final status = _ListenerStatus.parse(
+        await widget.api.remoteStart(
+          interfaceName: selected.name,
+          address: selected.address,
+          port: port,
+          confirm: true,
+        ),
+      );
+      _guard();
+      setState(() {
+        _applyStatus(status);
+        _interfaces = const [];
+        _chosen = null;
+      });
+    }, mutation: true);
+  }
+
+  Future<void> _stop() async {
+    if (!_canMutate || !const ['active', 'starting'].contains(_status?.state)) {
+      return;
+    }
+    final ok = await _confirm(
+      tr('停止手机连接？', 'Stop phone connection?'),
+      tr(
+        '手机将断开连接，未使用的邀请失效。本机主机继续运行。已授权设备记录仍保留，可单独撤销。',
+        'Phones disconnect and unused invites expire. The local host keeps running. Device enrollments remain until revoked.',
+      ),
+      tr('停止连接', 'Stop connection'),
+    );
+    if (!ok || !_canMutate) return;
+    setState(() => _invitation = null);
+    await _run(() async {
+      final status = _ListenerStatus.parse(
+        await widget.api.remoteStop(confirm: true),
+      );
+      _guard();
+      final interfaces = status.state == 'closed'
+          ? _parseInterfaces(await widget.api.remoteInterfaces())
+          : <_InterfaceChoice>[];
+      _guard();
+      setState(() {
+        _applyStatus(status);
+        _interfaces = interfaces;
+        _chosen = null;
+      });
+    }, mutation: true);
+  }
+
+  Future<void> _invite() async {
+    final scope = _status?.scope;
+    if (!_canMutate || scope == null) return;
+    // Issuing a new code invalidates any previous code, even if the reply
+    // is lost. Never keep copying the previous code after a new attempt.
+    setState(() => _invitation = null);
+    await _run(() async {
+      final invitation = RemoteInvitation.fromJson(
+        await widget.api.remoteInvite(confirm: true),
+      );
+      _guard();
+      if (invitation.scope != scope ||
+          !invitation.isLiveAt(_now) ||
+          _status?.scope != scope) {
+        throw const FormatException('remote invitation');
+      }
+      setState(() => _invitation = invitation);
+    }, mutation: true);
+  }
+
+  Future<void> _copy() async {
+    final invitation = _invitation;
+    if (!_canMutate || invitation == null || !invitation.isLiveAt(_now)) return;
+    // One final read-only host check before explicit user-initiated copying.
+    // No automatic clipboard writes/clears and no raw credential rendering.
+    await _run(() async {
+      final status = _ListenerStatus.parse(await widget.api.remoteStatus());
+      _guard();
+      if (status.state != 'active' ||
+          status.scope != invitation.scope ||
+          _invitation != invitation ||
+          !invitation.isLiveAt(_now)) {
+        setState(() {
+          _applyStatus(status);
+          _invitation = null;
+          _fresh = false;
+          _notice = tr(
+            '连接状态或邀请已变化，请刷新后再决定。',
+            'Connection or invitation changed. Refresh before deciding.',
+          );
+        });
+        return;
+      }
+      await Clipboard.setData(
+        ClipboardData(text: jsonEncode(invitation.toJson())),
+      );
+      _guard();
+      setState(() {
+        _notice = tr(
+          '已复制。只粘贴到你信任的手机 Axis，不要分享。',
+          'Copied. Paste only into Axis on your trusted phone; do not share.',
+        );
+      });
+    });
+  }
+
+  Future<void> _revoke(_DeviceRow device) async {
+    if (!_canMutate || device.revoked) return;
+    final ok = await _confirm(
+      tr('撤销此设备？', 'Revoke this device?'),
+      tr(
+        '${device.name} · …${device.suffix}\n撤销后该设备立即失去访问权限，再使用需重新配对。',
+        '${device.name} · …${device.suffix}\nRevocation removes this device’s access immediately. Pair again to reconnect.',
+      ),
+      tr('撤销设备', 'Revoke device'),
+    );
+    if (!ok || !_canMutate) return;
+    setState(() => _invitation = null);
+    await _run(() async {
+      final result = _parseDevice(
+        await widget.api.remoteRevoke(deviceId: device.id, confirm: true),
+      );
+      _guard();
+      if (result.id != device.id || !result.revoked) {
+        throw const FormatException('remote revoke');
+      }
+      setState(() {
+        _devices = [
+          for (final row in _devices)
+            if (row.id == result.id) result else row,
+        ];
+      });
+    }, mutation: true);
+  }
+
+  String _statusText() {
+    if (_busy) return tr('等待主机确认', 'Waiting for host');
+    if (!_fresh) {
+      return tr('状态未核实', 'Status unverified');
+    }
+    return switch (_status?.state) {
+      'closed' => tr('已关闭', 'Off'),
+      'active' => tr('已开启', 'On'),
+      'starting' => tr('正在开启', 'Starting'),
+      'stopping' => tr('正在停止', 'Stopping'),
+      _ => tr('状态未核实', 'Status unverified'),
+    };
+  }
+
+  String? _checkedLabel() {
+    final millis = _checkedAt;
+    if (millis == null || !_fresh) return null;
+    final local = DateTime.fromMillisecondsSinceEpoch(millis);
+    String pad(int n) => n.toString().padLeft(2, '0');
+    final time = '${pad(local.hour)}:${pad(local.minute)}:${pad(local.second)}';
+    return tr(
+      '上次核实 $time · 状态可能变化，可刷新',
+      'Last checked $time · Refresh for current state',
+    );
+  }
+
+  String? _closedReason() => switch (_status?.reason) {
+    'interface_or_identity_changed' => tr(
+      '网络或主机身份已变化，监听已停止。',
+      'Network or host identity changed; listener stopped.',
+    ),
+    'listener_error' || 'listener_closed' || 'start_failed' => tr(
+      '上次连接未正常开启或已停止。',
+      'The previous listener stopped or could not start.',
+    ),
+    _ => null,
+  };
+
+  Widget _small(String text) => Text(
+    text,
+    style: Theme.of(context).textTheme.bodySmall
+        ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
+  );
+
+  Widget _section(String name) =>
+      Text(name, style: Theme.of(context).textTheme.titleSmall);
+
+  Widget _listener() {
+    final colors = Theme.of(context).colorScheme;
+    final status = _status;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Icon(
+              _fresh && status?.state == 'active' ? Icons.link : Icons.link_off,
+              size: 20,
+              color: _fresh && status?.state == 'active'
+                  ? colors.primary
+                  : colors.onSurfaceVariant,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                _statusText(),
+                style: Theme.of(context).textTheme.titleSmall,
+              ),
+            ),
+            if (_busy)
+              const SizedBox(
+                width: 16,
+                height: 16,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+            const SizedBox(width: 8),
+            TextButton.icon(
+              key: const ValueKey('remote-refresh'),
+              onPressed: _busy || _confirming || !_current ? null : _refresh,
+              icon: const Icon(Icons.refresh, size: 16),
+              label: Text(tr('刷新', 'Refresh')),
+            ),
+          ],
+        ),
+        if (_busy)
+          _small(
+            tr(
+              '请求处理中，请稍候。不会重复发送。',
+              'Request in progress. Please wait; it will not be repeated.',
+            ),
+          )
+        else if (_checkedLabel() case final checked?)
+          _small(checked),
+        if (_fresh && status?.state == 'closed') ...[
+          if (_closedReason() case final reason?) _small(reason),
+          if (_interfaces.isEmpty)
+            _small(
+              tr(
+                '暂未发现可用的私有 IPv4 网络。连接可信 Wi-Fi 后刷新。',
+                'No private IPv4 interface found. Connect to a trusted network and refresh.',
+              ),
+            )
+          else ...[
+            const SizedBox(height: 6),
+            _small(
+              tr(
+                '选择手机所在的可信私有网络及端口。',
+                'Choose the trusted private network your phone uses, and a port.',
+              ),
+            ),
+            const SizedBox(height: 8),
+            InputDecorator(
+              decoration: InputDecoration(
+                labelText: tr('网络接口', 'Network interface'),
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 5,
+                ),
+              ),
+              child: DropdownButtonHideUnderline(
+                child: DropdownButton<String>(
+                  key: const ValueKey('remote-interface'),
+                  value: _selection?.id,
+                  isExpanded: true,
+                  hint: Text(tr('选择网络', 'Choose network')),
+                  onChanged: !_canMutate
+                      ? null
+                      : (value) => setState(() => _chosen = value),
+                  items: [
+                    for (final choice in _interfaces)
+                      DropdownMenuItem(
+                        value: choice.id,
+                        child: Text(
+                          choice.label,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    key: const ValueKey('remote-port'),
+                    controller: _port,
+                    focusNode: _portFocus,
+                    enabled: _canMutate,
+                    keyboardType: TextInputType.number,
+                    inputFormatters: [
+                      FilteringTextInputFormatter.digitsOnly,
+                      LengthLimitingTextInputFormatter(5),
+                    ],
+                    decoration: InputDecoration(
+                      labelText: tr('端口（可改）', 'Port (editable)'),
+                      hintText: '8799',
+                      errorText: _port.text.isNotEmpty && _selectedPort == null
+                          ? '1024–65535'
+                          : null,
+                      isDense: true,
+                    ),
+                    onChanged: (_) => setState(() {}),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                FilledButton(
+                  key: const ValueKey('remote-start'),
+                  onPressed:
+                      _canMutate && _selection != null && _selectedPort != null
+                      ? _start
+                      : null,
+                  child: Text(tr('开启连接', 'Enable connection')),
+                ),
+              ],
+            ),
+          ],
+        ],
+        if (_fresh &&
+            const [
+              'active',
+              'starting',
+              'stopping',
+            ].contains(status?.state)) ...[
+          const SizedBox(height: 5),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  '${status!.address}:${status.port}',
+                  style: Theme.of(context).textTheme.bodyMedium,
+                ),
+              ),
+              OutlinedButton(
+                key: const ValueKey('remote-stop'),
+                onPressed: _canMutate && status.state != 'stopping'
+                    ? _stop
+                    : null,
+                child: Text(tr('停止连接', 'Stop connection')),
+              ),
+            ],
+          ),
+          _small(
+            tr(
+              '仅限此私有网络。关闭窗口不停止连接。',
+              'Private network only. Closing this dialog does not stop it.',
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _invites() {
+    final invitation = _invitation;
+    final seconds = invitation == null
+        ? 0
+        : ((invitation.expiresAt - _now + 999) ~/ 1000).clamp(0, 300);
+    final countdown =
+        '${seconds ~/ 60}:${(seconds % 60).toString().padLeft(2, '0')}';
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _section(tr('配对邀请', 'Pairing invitation')),
+        const SizedBox(height: 5),
+        _small(
+          tr(
+            '一次性邀请，5 分钟内使用。生成新邀请会使旧邀请失效。',
+            'Single-use invite, valid for 5 minutes. Generating a new invite invalidates the old one.',
+          ),
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            FilledButton.tonal(
+              key: const ValueKey('remote-invite'),
+              onPressed: _canMutate && _status?.scope != null ? _invite : null,
+              child: Text(
+                invitation == null
+                    ? tr('生成配对邀请', 'Generate invite')
+                    : tr('生成新邀请', 'New invite'),
+              ),
+            ),
+            if (invitation != null) ...[
+              const Icon(Icons.lock_outline, size: 16),
+              Text(
+                tr('已隐藏 · $countdown', 'Hidden · $countdown'),
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+              OutlinedButton.icon(
+                key: const ValueKey('remote-copy'),
+                onPressed: _canMutate && invitation.isLiveAt(_now)
+                    ? _copy
+                    : null,
+                icon: const Icon(Icons.copy, size: 15),
+                label: Text(tr('复制邀请', 'Copy invite')),
+              ),
+            ],
+          ],
+        ),
+        if (invitation != null) ...[
+          const SizedBox(height: 6),
+          _small(
+            tr(
+              '邀请不显示在屏幕上。仅粘贴到你信任的手机 Axis；不要分享。',
+              'The invite is not displayed. Paste only into Axis on your trusted phone; do not share.',
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _deviceList() {
+    final colors = Theme.of(context).colorScheme;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _section(tr('已配对设备', 'Paired devices')),
+        const SizedBox(height: 5),
+        if (!_fresh)
+          _small(tr('刷新后才可管理设备。', 'Refresh before managing devices.'))
+        else if (_devices.isEmpty)
+          _small(tr('还没有远程设备。', 'No remote devices yet.'))
+        else ...[
+          for (var i = 0; i < _devices.length; i++) ...[
+            if (i > 0) const Divider(height: 1),
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 6),
+              child: Row(
+                children: [
+                  const Icon(Icons.phone_iphone, size: 20),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          _devices[i].name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        _small(
+                          '…${_devices[i].suffix} · ${_devices[i].revoked
+                              ? tr('已撤销', 'Revoked')
+                              : _devices[i].expiresAt <= _now
+                              ? tr('已过期', 'Expired')
+                              : tr('授权未过期', 'Enrollment unexpired')}',
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (!_devices[i].revoked)
+                    TextButton(
+                      key: ValueKey('remote-revoke-${_devices[i].id}'),
+                      onPressed: _canMutate ? () => _revoke(_devices[i]) : null,
+                      style: TextButton.styleFrom(
+                        foregroundColor: colors.error,
+                      ),
+                      child: Text(tr('撤销', 'Revoke')),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final size = MediaQuery.sizeOf(context);
+    final available =
+        (size.height - MediaQuery.viewInsetsOf(context).bottom - 36)
+            .clamp(120.0, 560.0)
+            .toDouble();
+    // Ordinary modal dismissal is guarded during a bounded in-flight
+    // action. The native app lifecycle (including Command-Q) is untouched.
+    return PopScope(
+      canPop: !_busy && !_confirming,
+      child: Dialog(
+        key: const ValueKey('remote-devices-dialog'),
+        insetPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 18),
+        clipBehavior: Clip.antiAlias,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxWidth: 544, maxHeight: available),
+          child: SizedBox(
+            width: 544,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          tr('手机连接', 'Phone connection'),
+                          style: Theme.of(context).textTheme.titleLarge,
+                        ),
+                      ),
+                      FilledButton.tonal(
+                        key: const ValueKey('remote-done'),
+                        onPressed: _busy || _confirming
+                            ? null
+                            : () => Navigator.of(context).pop(),
+                        child: Text(tr('完成', 'Done')),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  Flexible(
+                    child: SingleChildScrollView(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          _listener(),
+                          if (_notice.isNotEmpty) ...[
+                            const SizedBox(height: 8),
+                            Semantics(liveRegion: true, child: _small(_notice)),
+                          ],
+                          if (_fresh && _status?.state == 'active') ...[
+                            const SizedBox(height: 12),
+                            const Divider(height: 1),
+                            const SizedBox(height: 12),
+                            _invites(),
+                          ],
+                          const SizedBox(height: 12),
+                          const Divider(height: 1),
+                          const SizedBox(height: 12),
+                          _deviceList(),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}

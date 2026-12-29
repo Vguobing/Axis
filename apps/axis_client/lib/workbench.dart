@@ -61,6 +61,8 @@ class AxisWorkbench extends StatefulWidget {
     required this.onRequestApproval,
     required this.onRefresh,
     required this.onDeveloper,
+    this.showDeveloperTools = true,
+    this.onRemoteDevices,
     this.onPreferences,
     this.onRecoverHost,
     this.layoutStore,
@@ -81,7 +83,8 @@ class AxisWorkbench extends StatefulWidget {
   final SendMessage onSend;
   final DemoApproval onRequestApproval;
   final VoidCallback onRefresh, onDeveloper;
-  final VoidCallback? onPreferences, onRecoverHost;
+  final bool showDeveloperTools;
+  final VoidCallback? onPreferences, onRecoverHost, onRemoteDevices;
   final WorkspaceLayoutStore? layoutStore;
   final Widget Function(Json) approvalTile;
   @override
@@ -1906,45 +1909,65 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
               icon: Icons.refresh,
               desktop: compactChrome,
             ),
-            PopupMenuButton<String>(
-              key: const ValueKey('axis-workspace-more-menu'),
-              tooltip: tr('更多操作', 'More actions'),
-              padding: integrated ? EdgeInsets.zero : const EdgeInsets.all(6),
-              style: menuIconStyle,
-              icon: const Icon(Icons.more_horiz, size: 20),
-              onSelected: (value) {
-                // Recheck the current lock: a request may have become
-                // uncertain while the overflow menu was open.
-                if (value == 'developer' && !localBusy && !locked) {
-                  widget.onDeveloper();
-                }
-              },
-              itemBuilder: (_) => [
-                PopupMenuItem(
-                  key: const ValueKey('axis-workspace-developer-item'),
-                  value: 'developer',
-                  enabled: !busy,
-                  child: Row(
-                    children: [
-                      const Icon(Icons.lan_outlined, size: 17),
-                      const SizedBox(width: 10),
-                      Flexible(
-                        child: Text(
-                          tr('连接与开发者工具', 'Connection & developer tools'),
-                        ),
+            if (widget.showDeveloperTools || widget.onRemoteDevices != null)
+              PopupMenuButton<String>(
+                key: const ValueKey('axis-workspace-more-menu'),
+                tooltip: tr('更多操作', 'More actions'),
+                padding: integrated ? EdgeInsets.zero : const EdgeInsets.all(6),
+                style: menuIconStyle,
+                icon: const Icon(Icons.more_horiz, size: 20),
+                onSelected: (value) {
+                  // Recheck the current lock: a request may have become
+                  // uncertain while the overflow menu was open.
+                  if (!localBusy && !locked) {
+                    if (value == 'developer' && widget.showDeveloperTools) {
+                      widget.onDeveloper();
+                    }
+                    if (value == 'remote-devices') {
+                      widget.onRemoteDevices?.call();
+                    }
+                  }
+                },
+                itemBuilder: (_) => [
+                  if (widget.onRemoteDevices != null)
+                    PopupMenuItem<String>(
+                      key: const ValueKey('axis-workspace-remote-devices-item'),
+                      value: 'remote-devices',
+                      enabled: !busy,
+                      child: Row(
+                        children: [
+                          const Icon(Icons.devices_outlined, size: 17),
+                          const SizedBox(width: 10),
+                          Flexible(child: Text(tr('手机与设备', 'Phone & devices'))),
+                        ],
                       ),
-                    ],
-                  ),
-                ),
-                if (busy)
-                  PopupMenuItem(
-                    enabled: false,
-                    child: Text(
-                      tr('请先处理原请求', 'Resolve the retained request first'),
                     ),
-                  ),
-              ],
-            ),
+                  if (widget.showDeveloperTools)
+                    PopupMenuItem(
+                      key: const ValueKey('axis-workspace-developer-item'),
+                      value: 'developer',
+                      enabled: !busy,
+                      child: Row(
+                        children: [
+                          const Icon(Icons.lan_outlined, size: 17),
+                          const SizedBox(width: 10),
+                          Flexible(
+                            child: Text(
+                              tr('连接与开发者工具', 'Connection & developer tools'),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  if (busy)
+                    PopupMenuItem(
+                      enabled: false,
+                      child: Text(
+                        tr('请先处理原请求', 'Resolve the retained request first'),
+                      ),
+                    ),
+                ],
+              ),
             if (widget.onPreferences != null)
               compactIcon(
                 tooltip: tr('设置 (⌘,)', 'Settings (⌘,)'),

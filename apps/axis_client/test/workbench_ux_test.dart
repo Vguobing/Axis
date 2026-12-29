@@ -14,6 +14,9 @@ Future<void> fixture(
   DemoApproval? approve,
   ValueChanged<String>? select,
   VoidCallback? developer,
+  VoidCallback? remoteDevices,
+  bool showDeveloperTools = true,
+  bool admin = true,
   ValueNotifier<String>? selectedSession,
   WorkspaceLayoutStore? layoutStore,
   List<Map<String, dynamic>>? messages,
@@ -92,7 +95,9 @@ Future<void> fixture(
               onRecoverHost: recoverHost,
               onPreferences: preferences,
               busy: false,
-              admin: true,
+              admin: admin,
+              showDeveloperTools: showDeveloperTools,
+              onRemoteDevices: remoteDevices,
               deviceName: 'QA',
               host: 'http://127.0.0.1:9001',
               sequence: 1,
@@ -699,6 +704,42 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('真实已完成演练'), findsOneWidget);
       expect(tester.takeException(), isNull);
+    },
+  );
+  testWidgets(
+    'Mac phone management is a real overflow item, remote mobile hides developer tools',
+    (tester) async {
+      var visits = 0;
+      await fixture(
+        tester,
+        const Size(1250, 820),
+        remoteDevices: () => visits++,
+      );
+      await tester.tap(find.byKey(const ValueKey('axis-workspace-more-menu')));
+      await tester.pumpAndSettle();
+      final item = find.byKey(
+        const ValueKey('axis-workspace-remote-devices-item'),
+      );
+      expect(item, findsOneWidget);
+      expect(find.text('手机与设备'), findsOneWidget);
+      await tester.tap(item);
+      await tester.pumpAndSettle();
+      expect(visits, 1);
+      await fixture(
+        tester,
+        const Size(390, 844),
+        showDeveloperTools: false,
+        admin: false,
+        english: true,
+      );
+      expect(
+        find.byKey(const ValueKey('axis-workspace-more-menu')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('axis-workspace-remote-devices-item')),
+        findsNothing,
+      );
     },
   );
 }
