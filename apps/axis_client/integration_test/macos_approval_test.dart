@@ -38,9 +38,13 @@ void main() {
 
     await tester.tap(find.widgetWithText(FilledButton, '连接'));
     await waitFor(tester, find.text('已同步'));
-    final tools = find.text('连接与开发者工具');
-    if (tools.evaluate().isNotEmpty) {
-      await tester.tap(tools);
+    final menu = find.byKey(const ValueKey('axis-workspace-more-menu'));
+    if (menu.evaluate().isNotEmpty) {
+      await tester.tap(menu);
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey('axis-workspace-developer-item')),
+      );
       await tester.pumpAndSettle();
     }
     expect(find.text('待审批'), findsNWidgets(2));

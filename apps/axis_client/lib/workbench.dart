@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'axis_api.dart';
 import 'mutation_recovery.dart';
+import 'text_input_shortcut_policy.dart';
 import 'workspace_layout.dart';
 
 typedef CreateProject = Future<MutationOutcome<String>> Function(
@@ -1480,11 +1481,8 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
   Widget composerActions({required bool compact, required bool desktop}) {
     final hint = Text(
       desktop
-          ? tr(
-              'Cmd+Enter 发送 · 演练，不调用模型或命令；勿输入密钥',
-              'Cmd+Enter Send · Demo, no AI or commands; no keys',
-            )
-          : tr('演练，不调用模型或命令；勿输入密钥', 'Demo, no AI or commands; no keys'),
+          ? tr('Cmd+Enter 发送 · 勿输入密钥', 'Cmd+Enter Send · No secrets')
+          : tr('勿输入密钥', 'Do not enter secrets'),
       maxLines: 2,
       overflow: TextOverflow.ellipsis,
       style: type.labelSmall?.copyWith(color: colors.onSurfaceVariant),
@@ -1637,7 +1635,7 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
           Padding(
             padding: const EdgeInsets.fromLTRB(12, 0, 12, 7),
             child: Text(
-              tr('仅当前会话 · 演练操作', 'This conversation · demo only'),
+              tr('仅当前会话', 'This conversation only'),
               style: type.labelSmall?.copyWith(color: colors.onSurfaceVariant),
             ),
           ),
@@ -1789,13 +1787,11 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
             const SizedBox(width: 7),
             Tooltip(
               message: tr(
-                '模型调用 0 · 外部额度未查询；不会运行命令。',
-                'Model calls 0 · quotas not queried; no commands.',
+                '本地演练：未调用 AI 模型，不运行命令。外部额度未查询。',
+                'Local demo: no AI model calls or commands. External quotas not queried.',
               ),
               child: Text(
-                width >= 1200
-                    ? tr('本地演练 · 模型调用 0', 'Local demo · 0 calls')
-                    : tr('本地演练', 'Local demo'),
+                tr('本地演练 · 未调用 AI', 'Local demo · no AI'),
                 style: type.labelSmall?.copyWith(
                   color: colors.onSurfaceVariant,
                 ),
@@ -1877,23 +1873,44 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
               icon: Icons.refresh,
               desktop: desktop,
             ),
-            if (wide)
-              Tooltip(
-                message: tr('连接与开发者工具', 'Connection & developer tools'),
-                child: TextButton.icon(
-                  style: compactTextStyle(desktop: true),
-                  onPressed: busy ? null : widget.onDeveloper,
-                  icon: const Icon(Icons.lan_outlined, size: 17),
-                  label: Text(tr('连接与开发者工具', 'Dev tools')),
+            PopupMenuButton<String>(
+              key: const ValueKey('axis-workspace-more-menu'),
+              tooltip: tr('更多操作', 'More actions'),
+              padding: const EdgeInsets.all(6),
+              icon: const Icon(Icons.more_horiz, size: 20),
+              onSelected: (value) {
+                // Recheck the current lock: a request may have become
+                // uncertain while the overflow menu was open.
+                if (value == 'developer' && !localBusy && !locked) {
+                  widget.onDeveloper();
+                }
+              },
+              itemBuilder: (_) => [
+                PopupMenuItem(
+                  key: const ValueKey('axis-workspace-developer-item'),
+                  value: 'developer',
+                  enabled: !busy,
+                  child: Row(
+                    children: [
+                      const Icon(Icons.lan_outlined, size: 17),
+                      const SizedBox(width: 10),
+                      Flexible(
+                        child: Text(
+                          tr('连接与开发者工具', 'Connection & developer tools'),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
-              )
-            else
-              compactIcon(
-                tooltip: tr('连接与开发者工具', 'Connection & developer tools'),
-                action: busy ? null : widget.onDeveloper,
-                icon: Icons.lan_outlined,
-                desktop: desktop,
-              ),
+                if (busy)
+                  PopupMenuItem(
+                    enabled: false,
+                    child: Text(
+                      tr('请先处理原请求', 'Resolve the retained request first'),
+                    ),
+                  ),
+              ],
+            ),
             if (widget.onPreferences != null)
               compactIcon(
                 tooltip: tr('设置 (⌘,)', 'Settings (⌘,)'),
@@ -2047,49 +2064,87 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
     );
   }
 
+  KeyEventResult _workspaceKeyEvent(FocusNode node, KeyEvent event) {
+    if (ModalRoute.of(context)?.isCurrent != true || event.synthesized) {
+      return KeyEventResult.ignored;
+    }
+    final keyboard = HardwareKeyboard.instance;
+    final fieldValue = composerFocus.hasFocus
+        ? composer.value
+        : searchFocus.hasFocus
+        ? searchController.value
+        : const TextEditingValue();
+    if (textInputOwnsComposition(
+      fieldValue,
+      event,
+      keyboard.logicalKeysPressed,
+    )) {
+      return KeyEventResult.ignored;
+    }
+    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    if (const SingleActivator(
+      LogicalKeyboardKey.keyF,
+      meta: true,
+      includeRepeats: false,
+    ).accepts(event, keyboard)) {
+      focusSearch();
+      return KeyEventResult.handled;
+    }
+    final body = composer.text.trim();
+    if (composerFocus.hasFocus &&
+        canMutate &&
+        showConversation &&
+        sessionBindingMatches &&
+        pendingApproval == null &&
+        pendingCreate == null &&
+        (unsent != null || (body.isNotEmpty && body.length <= 2000)) &&
+        const SingleActivator(
+          LogicalKeyboardKey.enter,
+          meta: true,
+          includeRepeats: false,
+        ).accepts(event, keyboard)) {
+      unawaited(send());
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
   @override
-  Widget build(BuildContext context) => CallbackShortcuts(
-    bindings: {
-      const SingleActivator(LogicalKeyboardKey.keyF, meta: true): focusSearch,
-      const SingleActivator(LogicalKeyboardKey.enter, meta: true): () {
-        if (composerFocus.hasFocus) unawaited(send());
-      },
-    },
-    child: Focus(
-      autofocus: true,
-      child: PageStorage(
-        bucket: _layoutPages,
-        child: LayoutBuilder(
-          builder: (ctx, c) {
-            // The toolbar and pane layout use the same actual allocated width,
-            // not screen size (which may be larger than this workbench).
-            final geometry = _layout.resolve(c.maxWidth, focus: _focusMode);
-            return Column(
-              children: [
-                top(c.maxWidth),
-                if (!sessionBindingMatches) bindingMismatchNotice(),
-                const Divider(height: 1),
-                Expanded(
-                  child: geometry.desktop
-                      ? _desktopWorkspace(geometry)
-                      : Column(
-                          children: [
-                            Expanded(
-                              child: switch (tab) {
-                                0 => nav(desktop: false),
-                                2 => approvals(desktop: false),
-                                _ => conversation(desktop: false),
-                              },
-                            ),
-                            if (MediaQuery.viewInsetsOf(context).bottom == 0)
-                              mobileBar(),
-                          ],
-                        ),
-                ),
-              ],
-            );
-          },
-        ),
+  Widget build(BuildContext context) => Focus(
+    autofocus: true,
+    onKeyEvent: _workspaceKeyEvent,
+    child: PageStorage(
+      bucket: _layoutPages,
+      child: LayoutBuilder(
+        builder: (ctx, c) {
+          // The toolbar and pane layout use the same actual allocated width,
+          // not screen size (which may be larger than this workbench).
+          final geometry = _layout.resolve(c.maxWidth, focus: _focusMode);
+          return Column(
+            children: [
+              top(c.maxWidth),
+              if (!sessionBindingMatches) bindingMismatchNotice(),
+              const Divider(height: 1),
+              Expanded(
+                child: geometry.desktop
+                    ? _desktopWorkspace(geometry)
+                    : Column(
+                        children: [
+                          Expanded(
+                            child: switch (tab) {
+                              0 => nav(desktop: false),
+                              2 => approvals(desktop: false),
+                              _ => conversation(desktop: false),
+                            },
+                          ),
+                          if (MediaQuery.viewInsetsOf(context).bottom == 0)
+                            mobileBar(),
+                        ],
+                      ),
+              ),
+            ],
+          );
+        },
       ),
     ),
   );

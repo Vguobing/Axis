@@ -129,19 +129,34 @@ void main() {
         find.byKey(const ValueKey('axis-settings-section-keyboard')),
       );
       await tester.pumpAndSettle();
-      expect(find.text('键盘快捷键'), findsOneWidget);
-      expect(find.text('⌘Q'), findsOneWidget);
+      expect(find.text('复制 / 粘贴 / 剪切'), findsOneWidget);
+      expect(find.text('Cmd+Q'), findsOneWidget);
       await tester.tap(
         find.byKey(const ValueKey('axis-settings-section-guide')),
       );
       await tester.pumpAndSettle();
       expect(find.text('关于天枢'), findsOneWidget);
+      expect(find.text('调整布局'), findsNothing);
+      await tester.tap(
+        find.byKey(const ValueKey('axis-settings-guide-disclosure')),
+      );
+      await tester.pumpAndSettle();
       expect(find.text('调整布局'), findsOneWidget);
       await tester.tap(
         find.byKey(const ValueKey('axis-settings-section-appearance')),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('axis-settings-language')));
+      final language = find.byKey(const ValueKey('axis-settings-language'));
+      expect(tester.widget<DropdownButton<bool>>(language).value, false);
+      // The real DropdownButton accepts keyboard activation and has a
+      // visible Chinese/English choice, not an unexplained English toggle.
+      tester.widget<DropdownButton<bool>>(language).focusNode!.requestFocus();
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(find.text('English'), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
       await tester.pumpAndSettle();
       expect(languages, [true]);
       expect(find.text('Settings'), findsOneWidget);
@@ -152,42 +167,48 @@ void main() {
     },
   );
 
-  testWidgets('narrow settings stack sections and retains accessible Done', (
-    tester,
-  ) async {
-    await open(
-      tester,
-      const Size(390, 620),
-      mac: false,
-      onTheme: (_) {},
-      onLanguage: (_) {},
-    );
-    final scroll = find.byKey(const ValueKey('axis-settings-mobile-scroll'));
-    expect(scroll, findsOneWidget);
-    expect(
-      find.byKey(const ValueKey('axis-settings-section-keyboard')),
-      findsNothing,
-    );
-    await tester.dragUntilVisible(
-      find.text('键盘快捷键'),
-      scroll,
-      const Offset(0, -180),
-    );
-    await tester.pumpAndSettle();
-    expect(find.text('键盘快捷键'), findsOneWidget);
-    await tester.dragUntilVisible(
-      find.text('关于天枢'),
-      scroll,
-      const Offset(0, -180),
-    );
-    await tester.pumpAndSettle();
-    expect(find.text('关于天枢'), findsOneWidget);
-    expect(
-      find.widgetWithText(FilledButton, '完成').hitTestable(),
-      findsOneWidget,
-    );
-    await tester.tap(find.widgetWithText(FilledButton, '完成'));
-    await tester.pumpAndSettle();
-    expect(tester.takeException(), isNull);
-  });
+  testWidgets(
+    'narrow settings expose only the active section and keep Done reachable with keyboard',
+    (tester) async {
+      await open(
+        tester,
+        const Size(390, 620),
+        mac: false,
+        onTheme: (_) {},
+        onLanguage: (_) {},
+      );
+      expect(
+        find.byKey(const ValueKey('axis-settings-page-appearance')),
+        findsOneWidget,
+      );
+      expect(find.text('关于天枢'), findsNothing);
+      await tester.tap(
+        find.byKey(const ValueKey('axis-settings-section-keyboard')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('当前设备使用屏幕操作。Mac 快捷键在 Mac 上查看。'), findsOneWidget);
+      expect(find.text('Cmd+Q'), findsNothing);
+      await tester.tap(
+        find.byKey(const ValueKey('axis-settings-section-guide')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('关于天枢'), findsOneWidget);
+      expect(find.text('调整布局'), findsNothing);
+      await tester.tap(
+        find.byKey(const ValueKey('axis-settings-guide-disclosure')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('调整布局'), findsOneWidget);
+      tester.view.viewInsets = const FakeViewPadding(bottom: 350);
+      addTearDown(tester.view.resetViewInsets);
+      await tester.pumpAndSettle();
+      expect(
+        find.widgetWithText(FilledButton, '完成').hitTestable(),
+        findsOneWidget,
+      );
+      await tester.tap(find.widgetWithText(FilledButton, '完成'));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    },
+  );
 }

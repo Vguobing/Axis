@@ -13,6 +13,7 @@ Future<void> fixture(
   CreateSession? createSession,
   DemoApproval? approve,
   ValueChanged<String>? select,
+  VoidCallback? developer,
   ValueNotifier<String>? selectedSession,
   WorkspaceLayoutStore? layoutStore,
   List<Map<String, dynamic>>? messages,
@@ -103,7 +104,7 @@ Future<void> fixture(
                   approve ??
                   (_, _) async => const MutationOutcome.confirmed(true),
               onRefresh: () {},
-              onDeveloper: () {},
+              onDeveloper: developer ?? () {},
               approvalTile: approvalTile ?? (_) => const Text('演练审批证据'),
             );
             return allocatedWidth == null
@@ -201,6 +202,61 @@ void main() {
     },
   );
   testWidgets(
+    'Chinese IME composition owns Cmd+Enter and Cmd+F until committed',
+    (tester) async {
+      final sent = <String>[];
+      await fixture(
+        tester,
+        const Size(1250, 850),
+        send: (sid, text, key) async {
+          sent.add(text);
+          return const MutationOutcome.confirmed(true);
+        },
+      );
+      final field = find.byKey(const ValueKey('composer'));
+      final composer = tester.widget<TextField>(field);
+      await tester.tap(field);
+      await tester.pumpAndSettle();
+      const composed = TextEditingValue(
+        text: '中文',
+        selection: TextSelection.collapsed(offset: 2),
+        composing: TextRange(start: 0, end: 2),
+      );
+      tester.testTextInput.updateEditingValue(composed);
+      await tester.pump();
+      expect(composer.controller!.value.composing, composed.composing);
+      await shortcut(tester, LogicalKeyboardKey.enter);
+      expect(sent, isEmpty);
+      expect(composer.focusNode!.hasFocus, isTrue);
+      expect(composer.controller!.value.composing, composed.composing);
+      await shortcut(tester, LogicalKeyboardKey.keyF);
+      expect(composer.focusNode!.hasFocus, isTrue);
+      expect(composer.controller!.value.text, '中文');
+      tester.testTextInput.updateEditingValue(
+        composed.copyWith(composing: TextRange.empty),
+      );
+      await tester.pump();
+      await shortcut(tester, LogicalKeyboardKey.keyF);
+      final searchField = find.byKey(const ValueKey('workspace-search'));
+      final search = tester.widget<TextField>(searchField);
+      expect(search.focusNode!.hasFocus, isTrue);
+      await shortcut(tester, LogicalKeyboardKey.enter);
+      expect(sent, isEmpty);
+      tester.testTextInput.updateEditingValue(composed);
+      await tester.pump();
+      await shortcut(tester, LogicalKeyboardKey.keyF);
+      expect(search.focusNode!.hasFocus, isTrue);
+      expect(search.controller!.value.composing, composed.composing);
+      // Commit the search's IME input then clear it without sending anything.
+      tester.testTextInput.updateEditingValue(const TextEditingValue());
+      await tester.pumpAndSettle();
+      await tester.tap(field);
+      await tester.pumpAndSettle();
+      await shortcut(tester, LogicalKeyboardKey.enter);
+      expect(sent, ['中文']);
+    },
+  );
+  testWidgets(
     'phone shows access to approval and composer remains reachable above keyboard',
     (tester) async {
       await fixture(tester, const Size(390, 844));
@@ -218,6 +274,26 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+  testWidgets(
+    'mobile overflow exposes developer tools without a permanent tech label',
+    (tester) async {
+      var opened = 0;
+      await fixture(tester, const Size(390, 844), developer: () => opened++);
+      expect(find.text('本地演练 · 未调用 AI'), findsOneWidget);
+      expect(find.text('连接与开发者工具'), findsNothing);
+      await tester.tap(find.byKey(const ValueKey('axis-workspace-more-menu')));
+      await tester.pumpAndSettle();
+      expect(find.text('连接与开发者工具'), findsOneWidget);
+      await tester.tap(
+        find.byKey(const ValueKey('axis-workspace-developer-item')),
+      );
+      await tester.pumpAndSettle();
+      expect(opened, 1);
+      expect(find.text('连接与开发者工具'), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets(
     'known first rejection unlocks the original draft for editing and a new attempt',
     (tester) async {
@@ -289,12 +365,19 @@ void main() {
       expect(submitted[1], submitted[0]);
       expect(find.text('重试原消息'), findsOneWidget);
       expect(tester.widget<TextField>(field).controller!.text, '不重放新请求');
+      await tester.tap(find.byKey(const ValueKey('axis-workspace-more-menu')));
+      await tester.pumpAndSettle();
       expect(
         tester
-            .widget<TextButton>(find.widgetWithText(TextButton, '连接与开发者工具'))
-            .onPressed,
-        isNull,
+            .widget<PopupMenuItem<String>>(
+              find.byKey(const ValueKey('axis-workspace-developer-item')),
+            )
+            .enabled,
+        isFalse,
       );
+      expect(find.text('请先处理原请求'), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
       selected.value = 's2';
       await tester.pumpAndSettle();
       expect(find.text('回到原会话'), findsOneWidget);

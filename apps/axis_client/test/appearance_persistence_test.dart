@@ -122,7 +122,7 @@ void main() {
       expect(find.text('设置'), findsOneWidget);
       expect(find.text('深色'), findsOneWidget);
       final field = find.byKey(const ValueKey('axis-settings-language'));
-      expect(tester.widget<SwitchListTile>(field).value, false);
+      expect(tester.widget<DropdownButton<bool>>(field).value, false);
 
       // The startup load arrives while the modal is already mounted.
       gate.complete(
@@ -130,18 +130,21 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.text('Settings'), findsOneWidget);
+      expect(find.text('Language · 语言'), findsOneWidget);
       expect(find.text('Light'), findsOneWidget);
       expect(find.text('Dark'), findsNothing);
-      expect(tester.widget<SwitchListTile>(field).value, true);
+      expect(tester.widget<DropdownButton<bool>>(field).value, true);
       expect(store.started, isEmpty);
 
-      // Switch must request Chinese explicitly, not toggle from a stale
-      // independent modal value. Preserve the just-loaded theme.
+      // Select Chinese explicitly, not toggle from a stale independent
+      // modal value. Preserve the just-loaded theme.
       await tester.tap(field);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('简体中文').last);
       await tester.pumpAndSettle();
       expect(find.text('设置'), findsOneWidget);
       expect(find.text('浅色'), findsOneWidget);
-      expect(tester.widget<SwitchListTile>(field).value, false);
+      expect(tester.widget<DropdownButton<bool>>(field).value, false);
       expect(
         store.saved.single,
         const AxisAppearance(themeMode: ThemeMode.light, english: false),

@@ -23,3 +23,9 @@
 
 ## 补充：可合法复用的 Tabula UI 上游
 [Tabula UI 官方仓库](https://github.com/xiaolai/tabula-ui) 公开源代码与独立 MIT LICENSE；提供多主题语义 tokens、React AI 界面组件和可访问性自动检查。PCAK 的看板文档也说明使用 Tabula UI。它的 React 组件及 CSS 不能直接替换 Axis Flutter 原生控件；可参考设计 token 命名、对比度、键盘/触屏测试和未来真实 Web 侧栏组件（需要时按具体上游提交及 LICENSE 保留归属）。当前 UI 继续 Flutter 自有实现，不引入 Web 栈或依赖，只为少量界面组件迁移技术栈不划算。未下载或集成任何代码。
+
+## 2026-12-29 M2.6 上游独立校验与 Orca 实际复用
+- 官方 v0.3.7 PCAK 发布 ZIP 的 SHA-256 与本地和官方 `.sha256` 完全一致，确认是同一发布物；仍仅有 manifest ISC 声明，缺完整版权/许可 notice。内核含命令、工作树及第三方 AI CLI 执行，未来受控适配，未直接移植或运行。
+- Orca 本地上游 `392dfc48ba07cee8aadec3bd084bc99389529d92`，1.4.214，根 MIT（Copyright (c) 2026 Lovecast Inc.）。实际移植 `src/shared/keybindings/text-input-shortcut-policy.ts` 中 `textInputOwnsComposition` 的组合输入优先策略到 Flutter，见根 THIRD_PARTY_NOTICES；仅复用相符规则，不移入平台依赖、字体/图标、Electron 组件或未实现功能。应用内附原始完整许可证。测试模拟输入法未完成的拼音/中文组合状态、正常发送和查找、Process/AltGraph；原生物理输入法尚待实机确认。
+- 设置样式参考 Orca `src/renderer/src/components/settings/form-controls/SettingsFormControls.tsx` 的 SettingsRow、`appearance/AppearanceInterfaceSection.tsx` 与 `appearance/AppearanceLanguageSetting.tsx` 信息层级：只展示真实控件，单一左标签+右控件、说明按需，Axis 用自己的 Flutter 组件实现，不复用整个 React UI。
+- 后续可逐项评估 `src/renderer/src/i18n/locales/zh.json` 的匹配术语及 `src/renderer/src/assets/main.css` 的语义令牌，保留来源/归属；不引入整套主题或整份翻译，避免未实现功能混入。`src/main/native-chat/agent-session-wire/providers/structured-agent-session-dispatch-outcome.ts` 区分 admitted/accepted/rejected/unknown，适合未来单引擎合约和合成测试；真实引擎接入前保留 Axis 主机权威、原键与不可自动重试原则。各资产单独查授权，Orca 部分独立第三方组件有不同许可证（如字体 OFL、heic-to GPL），不假定根 MIT 可覆盖所有资源。

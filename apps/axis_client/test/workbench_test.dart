@@ -177,6 +177,9 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('已执行标记'), findsOneWidget);
       expect(fake.cards.single['effectCount'], 1);
+      expect(find.text('连接与开发者工具'), findsNothing);
+      await tester.tap(find.byKey(const ValueKey('axis-workspace-more-menu')));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('连接与开发者工具'));
       await tester.pumpAndSettle();
       expect(find.text('创建演练 A/B'), findsOneWidget);

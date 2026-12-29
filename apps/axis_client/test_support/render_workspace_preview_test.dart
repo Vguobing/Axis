@@ -137,6 +137,25 @@ void main() {
     await tester.tap(find.byTooltip('设置 (⌘,)'));
     await tester.pumpAndSettle();
     await capture('settings');
+    await tester.tap(
+      find.byKey(const ValueKey('axis-settings-section-keyboard')),
+    );
+    await capture('settings-shortcuts');
+    await tester.tap(find.byKey(const ValueKey('axis-settings-section-guide')));
+    await capture('settings-help');
+    await tester.tap(
+      find.byKey(const ValueKey('axis-settings-section-appearance')),
+    );
+    await tester.pumpAndSettle();
+    final language = find.byKey(const ValueKey('axis-settings-language'));
+    await tester.tap(language);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('English').last);
+    await capture('settings-english');
+    await tester.tap(language);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('简体中文').last);
+    await tester.pumpAndSettle();
     await tester.tap(find.text('深色'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('浅色').last);

@@ -19,3 +19,4 @@ flutter:
   uses-material-design: true
   assets:
     - assets/axis_mark.png
+    - assets/licenses/ORCA-MIT.txt
