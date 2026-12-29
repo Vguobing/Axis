@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export CI=true FLUTTER_SUPPRESS_ANALYTICS=true
+export DART_BIN="${DART_BIN:-dart}"
+(cd apps/axis_client && flutter --no-version-check pub get --offline)
+node --test tests/*.test.mjs
+(cd apps/axis_client && flutter --no-version-check analyze --no-pub && flutter --no-version-check test --no-pub --reporter expanded)

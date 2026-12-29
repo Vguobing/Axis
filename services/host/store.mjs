@@ -1,0 +1,166 @@
+import { DatabaseSync } from 'node:sqlite';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { WorkbenchStore } from './workbench.mjs';
+
+export class Fault extends Error {
+  constructor(status, code, message) { super(message); this.status=status; this.code=code; }
+}
+const fail=(status,code,message)=>{throw new Fault(status,code,message);};
+const hash=s=>createHash('sha256').update(s).digest('hex');
+const secret=()=>randomBytes(32).toString('base64url');
+const shortCode=()=>randomBytes(18).toString('base64url');
+const now=()=>Date.now();
+const str=(v,name,max=128)=> {
+  if(typeof v!=='string'||v.length<1||v.length>max||/[\u0000-\u001f\u007f]/.test(v))fail(400,'invalid_field',name+' invalid');
+  return v;
+};
+const publicDevice = d=>({id:d.id,name:d.name,role:d.role,createdAt:d.created_at,expiresAt:d.expires_at,revokedAt:d.revoked_at});
+const actionOut = a=>({id:a.id,sessionId:a.session_id,kind:a.kind,title:a.title,description:a.description,revision:a.revision,digest:a.digest,status:a.status,createdAt:a.created_at,decidedAt:a.decided_at,decidedBy:a.decided_by});
+export class AxisStore {
+  constructor(path,adminToken,{clock=now}={}){
+    if(typeof adminToken!=='string'||adminToken.length<32)throw Error('admin token too short');
+    this.adminHash=hash(adminToken);this.clock=clock;
+    this.db=new DatabaseSync(path);
+    this.db.exec('PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=2000;');
+    const version=this.db.prepare('PRAGMA user_version').get().user_version;
+    if(![0,1,2].includes(version))throw Error('Unsupported database version');
+    this.db.exec(`CREATE TABLE IF NOT EXISTS devices(
+       id TEXT PRIMARY KEY,name TEXT NOT NULL,role TEXT NOT NULL CHECK(role='approver'),
+       token_hash TEXT UNIQUE NOT NULL,created_at INTEGER NOT NULL,expires_at INTEGER NOT NULL,revoked_at INTEGER
+    );
+    CREATE TABLE IF NOT EXISTS pair_codes(
+       code_hash TEXT PRIMARY KEY,created_at INTEGER NOT NULL,expires_at INTEGER NOT NULL,used_at INTEGER
+    );
+    CREATE TABLE IF NOT EXISTS sessions(
+       id TEXT PRIMARY KEY,title TEXT NOT NULL,created_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS actions(
+       id TEXT PRIMARY KEY,session_id TEXT NOT NULL REFERENCES sessions(id),kind TEXT NOT NULL CHECK(kind='demo_marker'),
+       title TEXT NOT NULL,description TEXT NOT NULL,revision INTEGER NOT NULL,digest TEXT NOT NULL,
+       status TEXT NOT NULL CHECK(status IN('pending','rejected','succeeded')),created_at INTEGER NOT NULL,
+       decided_at INTEGER,decided_by TEXT
+    );
+    CREATE TABLE IF NOT EXISTS decisions(
+       id TEXT PRIMARY KEY,action_id TEXT NOT NULL UNIQUE REFERENCES actions(id),device_id TEXT NOT NULL,
+       revision INTEGER NOT NULL,digest TEXT NOT NULL,choice TEXT NOT NULL CHECK(choice IN('approve','reject')),
+       created_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS effects(
+       action_id TEXT PRIMARY KEY REFERENCES actions(id),kind TEXT NOT NULL,created_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS events(
+       seq INTEGER PRIMARY KEY AUTOINCREMENT,kind TEXT NOT NULL,action_id TEXT,actor TEXT NOT NULL,
+       at INTEGER NOT NULL,detail TEXT NOT NULL
+    );
+    `);
+    this.workbench=new WorkbenchStore(this,path,version);
+  }
+  close(){this.db.close();}
+  transaction(fn){
+    this.db.exec('BEGIN IMMEDIATE');
+    try {const result=fn();this.db.exec('COMMIT');return result;}
+    catch(err){this.db.exec('ROLLBACK');throw err;}
+  }
+  event(kind,actor,actionId=null,detail=''){
+    this.db.prepare('INSERT INTO events(kind,action_id,actor,at,detail) VALUES(?,?,?,?,?)').run(kind,actionId,actor,this.clock(),detail);
+  }
+  auth(token){
+    if(!token||typeof token!=='string'||token.length>128)fail(401,'unauthorized','Valid bearer token required');
+    const h=hash(token);
+    if(h===this.adminHash)return {id:'host-admin',name:'Host admin',role:'admin'};
+    const d=this.db.prepare('SELECT * FROM devices WHERE token_hash=?').get(h);
+    if(!d||d.revoked_at!==null||d.expires_at<=this.clock())fail(401,'unauthorized','Device expired, revoked or unknown');
+    return publicDevice(d);
+  }
+  admin(actor){if(actor.role!=='admin')fail(403,'forbidden','Host admin only');}
+  pairCode(actor){
+    this.admin(actor);
+    return this.transaction(()=>{
+      const code=shortCode(),created=this.clock(),expiresAt=created+5*60*1000;
+      // One active invitation at a time. Existing paired devices unaffected.
+      this.db.prepare('UPDATE pair_codes SET used_at=? WHERE used_at IS NULL').run(created);
+      this.db.prepare('INSERT INTO pair_codes(code_hash,created_at,expires_at) VALUES(?,?,?)').run(hash(code),created,expiresAt);
+      this.event('pair_invitation_created',actor.id);
+      return {code,expiresAt};
+    });
+  }
+  pair({code,name}){
+    str(code,'code',64);str(name,'name',64);
+    return this.transaction(()=>{
+      const current=this.clock(),row=this.db.prepare('SELECT * FROM pair_codes WHERE code_hash=?').get(hash(code));
+      if(!row||row.used_at!==null||row.expires_at<=current)fail(401,'invalid_pair_code','Invitation expired, used or invalid');
+      const id=randomUUID(),token=secret(),expiresAt=current+24*60*60*1000;
+      this.db.prepare('UPDATE pair_codes SET used_at=? WHERE code_hash=?').run(current,hash(code));
+      this.db.prepare('INSERT INTO devices(id,name,role,token_hash,created_at,expires_at) VALUES(?,?,?,?,?,?)').run(id,name,'approver',hash(token),current,expiresAt);
+      this.event('device_paired',id,null,name);
+      return {device:{id,name,role:'approver',createdAt:current,expiresAt,revokedAt:null},token};
+    });
+  }
+  devices(actor){this.admin(actor);return this.db.prepare('SELECT * FROM devices ORDER BY created_at,id').all().map(publicDevice);}
+  revoke(actor,id){
+    this.admin(actor);str(id,'deviceId');
+    return this.transaction(()=>{
+      const row=this.db.prepare('SELECT * FROM devices WHERE id=?').get(id);
+      if(!row)fail(404,'not_found','Device not found');
+      if(row.revoked_at===null){
+        this.db.prepare('UPDATE devices SET revoked_at=? WHERE id=?').run(this.clock(),id);
+        this.event('device_revoked',actor.id,null,id);
+      }
+      return publicDevice(this.db.prepare('SELECT * FROM devices WHERE id=?').get(id));
+    });
+  }
+  createDemo(actor){
+    this.admin(actor);
+    return this.transaction(()=>{
+      const sessionId=randomUUID(),at=this.clock();
+      this.db.prepare('INSERT INTO sessions(id,title,created_at) VALUES(?,?,?)').run(sessionId,'Approval protocol demo',at);
+      const actions=['A','B'].map(letter=>{
+        const id=randomUUID(),kind='demo_marker',title='Demo marker '+letter,
+          description='Record one harmless SQLite marker; no shell command, no AI call, no external action.',revision=1;
+        const digest=hash(JSON.stringify([id,sessionId,kind,title,description,revision]));
+        this.db.prepare('INSERT INTO actions(id,session_id,kind,title,description,revision,digest,status,created_at) VALUES(?,?,?,?,?,?,?,?,?)')
+          .run(id,sessionId,kind,title,description,revision,digest,'pending',at);
+        this.event('approval_requested',actor.id,id,'demo_marker');
+        return actionOut(this.db.prepare('SELECT * FROM actions WHERE id=?').get(id));
+      });
+      return {sessionId,actions};
+    });
+  }
+  snapshot(actor,selectedId=null){
+    return this.transaction(()=>{
+      const sessions=this.db.prepare('SELECT id,title,created_at AS createdAt FROM sessions ORDER BY created_at DESC,id LIMIT 100').all();
+      const actions=this.db.prepare('SELECT a.*, (SELECT count(*) FROM effects e WHERE e.action_id=a.id) AS effect_count FROM actions a ORDER BY created_at DESC,title,id LIMIT 200').all()
+        .map(a=>({...actionOut(a),effectCount:a.effect_count}));
+      const eventRows=this.db.prepare('SELECT seq,kind,action_id AS actionId,actor,at,detail FROM events ORDER BY seq DESC LIMIT 200').all().reverse();
+      const seq=this.db.prepare('SELECT coalesce(max(seq),0) AS seq FROM events').get().seq;
+      return {device:{id:actor.id,name:actor.name,role:actor.role},sessions,actions,events:eventRows,sequence:seq,serverTime:this.clock(),workbench:this.workbench.snapshot(selectedId,actionOut)};
+    });
+  }
+  decide(actor,id,body){
+    str(id,'actionId');const decisionId=str(body.decisionId,'decisionId'),digest=str(body.digest,'digest',64),revision=body.revision,choice=body.choice;
+    if(!Number.isSafeInteger(revision)||revision<1||!/^[0-9a-f]{64}$/.test(digest)||!['approve','reject'].includes(choice))
+       fail(400,'invalid_decision','Exact action revision, digest and choice required');
+    return this.transaction(()=>{
+      const a=this.db.prepare('SELECT * FROM actions WHERE id=?').get(id);
+      if(!a)fail(404,'not_found','Action not found');
+      if(a.revision!==revision||a.digest!==digest)fail(409,'stale_action','Action binding does not match');
+      const previous=this.db.prepare('SELECT * FROM decisions WHERE id=?').get(decisionId);
+      if(previous){
+        if(previous.action_id!==id||previous.device_id!==actor.id||previous.revision!==revision||previous.digest!==digest||previous.choice!==choice)
+          fail(409,'idempotency_conflict','Decision identifier already used with different intent');
+        return {...actionOut(a),effectCount:this.effectCount(id),replayed:true};
+      }
+      if(a.status!=='pending')fail(409,'already_decided','Action already decided; refresh');
+      const at=this.clock(),status=choice==='approve'?'succeeded':'rejected';
+      this.db.prepare('INSERT INTO decisions(id,action_id,device_id,revision,digest,choice,created_at) VALUES(?,?,?,?,?,?,?)')
+        .run(decisionId,id,actor.id,revision,digest,choice,at);
+      // Purely transactional, harmless local marker. Future external engines MUST use claims/unknown reconciliation, not this execution strategy.
+      if(choice==='approve')this.db.prepare('INSERT INTO effects(action_id,kind,created_at) VALUES(?,?,?)').run(id,'demo_marker',at);
+      this.db.prepare('UPDATE actions SET status=?,decided_at=?,decided_by=? WHERE id=? AND status=?').run(status,at,actor.id,id,'pending');
+      this.event(choice==='approve'?'demo_marker_committed':'action_rejected',actor.id,id,choice);
+      this.workbench.onDecision(a,choice,at);
+      return {...actionOut(this.db.prepare('SELECT * FROM actions WHERE id=?').get(id)),effectCount:this.effectCount(id),replayed:false};
+    });
+  }
+  effectCount(id){return this.db.prepare('SELECT count(*) AS n FROM effects WHERE action_id=?').get(id).n;}
+}

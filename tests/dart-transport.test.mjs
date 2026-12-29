@@ -1,0 +1,21 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { randomBytes } from 'node:crypto';
+import { once } from 'node:events';
+import { spawn } from 'node:child_process';
+import { AxisStore } from '../services/host/store.mjs';
+import { createServer } from '../services/host/server.mjs';
+test('actual Dart transport talks to live localhost Node host', {timeout:30000}, async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'axis-dart-test-')),secret=randomBytes(32).toString('base64url'),file=join(dir,'token');
+  writeFileSync(file,secret,{mode:0o600});
+  const store=new AxisStore(join(dir,'test.sqlite'),secret),server=createServer(store);
+  server.listen(0,'127.0.0.1'); await once(server,'listening');
+  t.after(async()=>{await new Promise(resolve=>server.close(resolve));store.close();rmSync(dir,{recursive:true,force:true});});
+  const child=spawn(process.env.DART_BIN||'dart',[resolve('apps/axis_client/test_support/protocol_smoke.dart'),'http://127.0.0.1:'+server.address().port,file],{stdio:['ignore','pipe','pipe']});
+  let out='',err='';child.stdout.on('data',x=>out+=x);child.stderr.on('data',x=>err+=x);
+  const [code]=await once(child,'close');
+  assert.equal(code,0,err);assert.match(out,/PASS \(A=0, B=1, replay=1, same sequence\)/);console.log(out.trim());
+});

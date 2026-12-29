@@ -1,0 +1,39 @@
+# Runtime data, keys, dependencies and generated artifacts
+.axis-runtime/
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.db
+.env
+.env.*
+!.env.example
+node_modules/
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.packages
+build/
+coverage/
+*.log
+.DS_Store
+**/Pods/
+**/Flutter/ephemeral/
+**/Generated.xcconfig
+**/flutter_export_environment.sh
+**/xcuserdata/
+*.mobileprovision
+*.p12
+*.key
+.idea/
+*.iml
+
+# Independent reference projects moved with folder; preserve, do not track
+/工具试用/
+
+# Stable local app install and generated build backups
+/dist/
+
+# Local historical requirement; contains machine-specific paths
+/docs/requirements-v0.3-original.md
+# Local-only notes / release preparation
+/.axis-private/

@@ -1,0 +1,38 @@
+# 本地 HTTP 协议 v1
+
+Base: http://127.0.0.1:8788（仅本机），JSON / UTF-8。不得通过未授权代理、公网反代或故障时切换到其它网络。所有 POST Content-Type: application/json。非 health/pair 请求需要 Authorization: Bearer <token>。此文档不保存真实令牌。
+
+| 方法 / 路径 | 权限 | 输入 | 返回 |
+|---|---|---|---|
+| GET /api/health | 无 | 无 | ok, protocol=1, mode=local-demo-marker |
+| GET /api/state | admin/approver | 无 | device,sessions,actions,events,sequence,serverTime |
+| POST /api/demo | admin | {} | sessionId, actions（只造无害 A/B 请求） |
+| POST /api/pair-codes | admin | {} | one-time code, expiresAt |
+| POST /api/pair | code | code,name | device, token（只此一次） |
+| GET /api/devices | admin | 无 | devices（无 token hash） |
+| POST /api/devices/:id/revoke | admin | {} | device |
+| POST /api/actions/:id/decisions | admin/approver | decisionId, revision, digest, choice | action, effectCount, replayed |
+
+action 包含 id,sessionId,kind,title,description,revision,digest,status,createdAt,decidedAt,decidedBy。state 的动作另含 effectCount。时间为 epoch 毫秒；events 有严格递增 seq，界面显示最多近期30条，API最近200条。DB保留历史；分页与增量同步后续开发。摘要为服务端对动作 id/session/kind/title/description/revision 的 UTF-8 JSON 数组算 SHA-256 hex。客户端提交显示时得到的摘要和 revision，不能重新算新动作替代。
+
+## 失败处理
+401 未授权、设备到期/撤销、配对码错误；403 角色不允许、非指定 Host/浏览器来源；400 无效字段；409 版本/摘要过期、同键冲突或已经决定；415 非 JSON；413 请求过大；500 状态未知。错误包含 error/message。断网、超时、5xx 不代表未执行：先同步，若确需重试仅同一身份+原 action ID+原 revision/hash+原决定+原 key；严禁换个 key 重放真实动作。GET state 为本机当前快照。M1 effect 不是外部执行，不误称真正运行了命令。
+
+## 兼容
+协议版本不一致，客户端拒绝连接。平台扩展、修改状态机或 schema 需新增 ADR、迁移和回归测试。需要真实远端连接时设计 TLS/可信隧道与安全存储，不放宽当前 loopback 限制来代替正确实现。
+
+## M2-demo 新增接口（保持 v1 health 与旧审批路由兼容）
+/api/health 新增 capabilities:["workbench-v1"]。/api/state 可选查询 sessionId（由服务端选择有效演练会话，否则返回最近会话）；返回 workbench 对象：mode=scripted-demo, modelCalls=0, projects, sessions, selectedSessionId, messages, actions。messages 只返回所选会话近100条并按顺序排序；sessions 包含 projectId, updatedAt, messageCount, pendingCount。actions 只返回所选会话对应审批。原 state.actions / sessions 继续提供开发实验所需的快照。
+
+| 方法 / 路径 | 权限 | JSON（requestId 稳定键） | 返回 |
+|---|---|---|---|
+| POST /api/projects | admin | requestId,name | projectId,replayed |
+| POST /api/projects/:id/sessions | admin | requestId,title | sessionId,replayed |
+| POST /api/sessions/:id/messages | admin/approver | requestId,body | sessionId,messageId,replyId,replayed |
+| POST /api/sessions/:id/demo-approval | admin | requestId | sessionId,actionId,replayed |
+
+body 最多2000字符，允许正常换行、不允许空消息或非文本类型。项目和标题仅普通名称/虚拟标签；不创建真实目录。requestId 16–128字符（英数、下划线、连字符），重复请求的主体/目标/类型/内容摘要必须一致，冲突409。同一请求以事务追加用户文字与固定助手回执；审批使用原 /api/actions/:id/decisions，终态写系统消息。同 key 重发不重复。未知时先刷新，重试原请求，禁止自动换 key。设备撤销/到期依然401。
+
+
+## M2.3a 本地管理能力（可选 capability host-proof-v1）
+只有由 start() 独立锁定运行库并通过启动的主机公布该能力；现有隔离 createServer fixture / 旧版不假装拥有它。公开健康不作为身份依据。GET /api/host/identity?challenge=<64 hex> 无 bearer，返回 runtimeId、instanceId、port、nonce、proof；HMAC-SHA256(admin-token, `axis/runtime-identity/v1`) 为 runtimeId；proof 使用 `axis/host-proof/v1`、runtimeId、instanceId、port、nonce 以换行连接。校验必须恒时比较，挑战每次重新随机，不把 admin token传给尚未验证主机。POST /api/host/stop application/json 仅本机管理签名，字段 runtimeId、instanceId、port、nonce、proof，HMAC 域 `axis/host-stop/v1` 使用同样固定顺序。不同实例/签名/旧请求拒绝，合法停止只关闭该实例并释放 OS 锁；响应丢失按未知处理。CLI管理器不发送 bearer，不发系统进程信号。用户授权的 admin 客户端先校验并每个请求再复核；仍为回环协议，证明与后续 bearer 之间并非完整 TLS 身份绑定，不能在 M3 直接开放到局域网。

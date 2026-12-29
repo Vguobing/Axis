@@ -1,0 +1,54 @@
+# 客户端项目交接
+
+- 2026-12-28 12:08:01 CST｜Codex 接手｜准备开发入口。采用 Flutter + Dart 编写桌面与手机客户端。桌面本地服务运行编程助手和保存会话，手机连接同一会话。
+- 2026-12-28 12:08:01 CST｜需求书保存在 本地历史需求原件（不公开）。Orca 源码位于 本地独立 Orca 参考工程，作为只读参考。
+- 2026-12-28 12:08:01 CST｜已创建项目空目录和交接记录。待完成 Gravitas 会话登记；之后第一项开发验收是 Mac 和手机运行同一个 Flutter 客户端，并借 Codex 验证两端会话同步。尚未开始编写代码。
+- 2026-12-28 12:08:01 CST｜已登记 Gravitas 项目 #client，其他项目登记未变。接下来创建并核查专用 Codex 会话。
+- 12:13:45｜Gravitas 的「客户端」专用会话已打开。后台确认工作目录和 GPT-5.3 Codex 模型。未生成 Flutter 代码，下一步等用户交开发任务。
+- 2026-12-28 12:33:28 CST｜开始整理天枢 Axis 品牌选稿，并准备改项目名。
+- 2026-12-28 12:33:28 CST｜已保存 品牌/第一轮原稿.png，和生成原稿逐字节一致。
+- 2026-12-28 12:33:28 CST｜已保存 品牌/第二轮原稿.png，和生成原稿逐字节一致。
+- 2026-12-28 12:33:28 CST｜设计说明已写入 品牌/图标与设计含义.md。等概率抽选结果 AX-01 星轨；两份原稿及四款都保留。
+- 2026-12-28 12:34:01 CST｜项目目录改名为「天枢 Axis」，品牌原稿和交接记录一同移动，未覆盖同名目录。
+- 2026-12-28 12:34:01 CST｜已验证 Gravitas 的 #client 项目登记显示「天枢 Axis」且路径正确。待核对会话工作目录。
+- 12:35:19｜新专用会话已绑定此目录，Codex gpt-5.3-codex / medium。旧空会话已单独标记，未删除。
+- 2026-12-28 12:35:54 CST｜收工复核：两张原稿逐字节匹配，保留四个候选的说明，抽选 AX-01 星轨。窗口已实际点击并停留在「天枢 Axis」，未显示会话错误，后台确认新路径和 GPT-5.3 Codex Medium，其他项目登记没变。
+
+## 2026-12-29 · Dot M1 本地审批协议验收 / 最新
+- 当前项目唯一主目录：~/Projects/Axis（用户移动，英文路径）。初始品牌及上方历史记录均保留。根目录现有独立「工具试用」参考文件夹不纳入 Git，不要移动或删除。
+- 运行入口 README.md；接手先读 AGENTS.md、docs/PRODUCT.md、docs/WORKING-MANUAL.md、docs/adr/0001-local-approval-first.md、docs/ARCHITECTURE.md、docs/PROTOCOL.md、docs/TEST-PLAN.md 与 docs/work-log/2026-12-29.md。
+- Node SQLite 本地主机 + Flutter 双语 Mac/iOS 客户端均已实现。只监听 127.0.0.1，演练 SQLite 固定无害 marker，未接任何真实 AI/CLI、未执行真实命令、未发布、未调用 Work/Codex 任务。
+- 最终：6/6 实际主机/通信测试、3/3 Flutter 组件测试、静态分析无问题，Mac Debug 编译；iOS 模拟器 Debug 无签名编译成功。
+- Mac 原生实际窗口连接/配对/拒绝 A/批准 B 通过（2026-12-29 13:43，主机记录 seq=6，A=0、B=1，一条 B marker 事件）。曾发生 FlutterMacOS AX startEditing 崩溃；详细修复与复测已记录。重启/重复审批由自动化证明，未用真实 AI 或物理手机测试。临时测试主机已停止，连接已断开。日志记录结果，Git 标签只表示 M1 本地协议+Mac GUI，不表示完整产品。
+- 未完成：最终修复后 native-macos-test 自动化 GUI 复跑；iOS 模拟器实际运行（已编译）、真实手机加密连接与签名/设备信任、实际引擎、外部副作用恢复、额度与编排、跨平台实机。
+- 下一步：由用户运行 scripts/launch-local-demo.command 本机体验，实测正常 runtime 启动；再复跑自动化 native GUI/iOS 模拟器。真实手机和真实引擎须另立任务与明确授权，不消耗用户 Work/Codex 或其他 API 额度。
+
+## 2026-12-29 · M2-demo 产品工作台 / 最新
+- 用户 14:21 批准第二阶段；14:40 表示开发完全交给 Dot，一般工程问题自行处理。保留原约束：不启动 Work/Codex/其他真实模型，不进行未经确认的外部连接、付费、数据删除或对外发布。
+- 唯一项目主目录 ~/Projects/Axis。正常路径 README.md、docs/USER-GUIDE.md（五分钟体验）、AGENTS.md、docs/WORKING-MANUAL.md、docs/ROADMAP.md、docs/PRODUCT.md、docs/PROTOCOL.md、docs/ARCHITECTURE.md、docs/TEST-PLAN.md、docs/adr/0003-workbench-demo.md、docs/adr/0004-secure-device-connection-proposal.md 和 docs/work-log/2026-12-29.md。
+- 默认界面已从 M1 技术实验台升级为项目/会话/聊天/审批工作台，窄屏三导航；连接、设备、A/B 技术台可从开发者工具进。项目是虚拟标签；助手固定回执、实际模型调用0、外部额度未查询；尚未接真实引擎。消息/审批按会话绑定、主机 SQLite 唯一权威，重复请求按 ID 幂等，不自动重发未知请求。Schema v2 升级 v1 之前先一致备份；端口占用不触碰 DB。
+- 最终 12/12 主机及真实 Dart HTTP、7/7 Flutter组件、静态分析无问题。实际临时 QA Mac → iPhone 18 Pro 模拟器 → Mac 的三段 UI 业务断言及独立主机记录通过：同一会话手机见 Mac 消息，手机回复并批准，Mac见手机回复及执行次数1，modelCalls=0。Mac 两段原生测试收尾有 Flutter SemanticsHandle 异常，脚本 exit2（BUSINESS_FLOW_PASS / TEST_TEARDOWN_FAIL）；iOS 原生测试完整通过。实际修复手机键盘溢出后复测通过。不称全部原生测试全绿，不声称物理手机连接。
+- 正常构建产物 apps/axis_client/build/macos/Build/Products/Debug/Axis.app 与 iOS Runner.app 模拟器构建均成功。旧版仍可能在运行，未停止/未读取用户 token/未迁移正式 DB；升级时正常退出旧客户端并停止旧主机后双击 scripts/launch-local-demo.command，新版自动安全备份迁移。QA 临时主机和测试库清理，不发布远端。
+- 里程碑标签 m2-workbench-demo（代表本地业务闭环，Mac 测试框架收尾异常已记）。下一步 M2.1 处理原生 QA 收尾及用户正式升级体验；M3 已给安全实体手机连接提案，真实网络监听、物理手机签名/联调需用户当期授权；真实 AI/Work/Codex/付费不调用。
+
+## 2026-12-29 · M2.1 品牌图标与程序坞入口 / 最新
+- 用户明确要求使用现有图标并固定程序坞，询问手机是否需配合。AX-01 星轨（第一轮原稿左上）保留原稿，生成 Mac 7 个、iOS 15 个图标 PNG，29 条原生目录尺寸/透明度断言通过；实际查看渲染图。Mac 与 iOS 模拟器离线编译成功，Mac 安装签名检查通过，启动 `dist/Axis.app` 进程已确认。
+- 程序坞持久入口已固定，重载后验证唯一 Axis 路径，所有原固定条目逐项不变。Dock UI 自动化超时，因此未完成真实截图核对；程序坞偏好数据已核实。稳定安装目录 dist/ 不进 Git；更新用 scripts/install-macos.sh（已备份旧构建的机制）。旧 runtime 未启动、未迁移。用程序坞打开客户端；首次仍由 launch-local-demo.command 启动主机，下一阶段改善一键启动。
+- scripts/verify.sh：12/12 Node/Dart 通信，7/7 Flutter 组件，静态分析无问题。物理 iPhone 15 Pro Max 由 Xcode devicectl 发现且状态 connected，未安装、未签名、未开放网络。后续按 ADR 0004 安全通道开发，真正实机签名/设备信任/私有网络联调再确认；无真实模型或 Work/Codex 调用。
+
+## 2026-12-29 · M2.2 产品体验、原生习惯与工程审查 / 最新
+- 用户要求总体工程梳理与对标 Orca；主负责人组织 3 个原生子 Agent（架构只读审查、工作台、原生快捷键/视觉独立验收），统一整合并实际验证。保留 Flutter/Dart + Node + SQLite、回环协议和原审批安全不变量。不启动其他 Work/Codex/模型、不开真实网络。
+- 最新设计规范根 DESIGN.md（Orca 原图、Apple HIG、Microsoft VS Code 官方来源）；工程全景及 P0/P1 风险/决策 docs/ENGINEERING-REVIEW.md；当前阶段路线 docs/ROADMAP.md。采用前后端围绕一个完整场景纵向同步，避免推倒重来或添加假功能。下一阶段 M2.3 独立主机一键启动/单实例/可靠故障恢复，再 M3 实际手机加密配对，后续真引擎必须明确授权。
+- UI：统一石墨/星轨蓝深浅主题、紧凑单工具栏、左右侧栏独立收起/搜索/分组、清晰会话与消息复制、审批数量/详情、空白禁用发送、移动单栏及键盘适配、主动发送后滚至新消息；首次连接首屏简化。设置弹层保留草稿，⌘, 原生菜单与 Flutter shortcuts、⌘F / ⌘Enter；保留系统原生复制粘贴退出，Ctrl+C 不全局抢占。偏好仅当前打开有效。后台只读同步不再锁前台动作，旧快照不覆盖新状态。
+- 最终 scripts/verify.sh：12/12 主机及实际 Dart HTTP + 13/13 Flutter 组件、静态分析无问题。真实 Mac→iPhone 模拟器→Mac 同会话消息与审批次数 1 业务断言/独立主机记录全部通过，iOS native 完整 PASS；Mac 两段业务断言后仍有 Flutter SemanticsHandle 清理失败（exit 2），非原生全绿。修复并复验 iOS 主动发送后跟随最新消息边缘问题。四张实际 native 合成视图经查看及独立视觉复核：dist/qa-m2.2-final/axis-qa-{mac-workbench,mac-settings,ios-chat,ios-approval}.png（dist 忽略，非用户数据）。
+- 正常 Mac/iOS 模拟器编译通过。Mac 正常 dist/Axis.app 已验签、替换安装并实际后台打开；保留上一版生成应用备份，Dock 持久路径不变。用户已有正式运行库未读取、未迁移，8788 主机未启动；目前首次仍由 scripts/launch-local-demo.command 启动，只打开 App 不会自动启动主机。真实手机、物理快捷键细验、持久设置、真实 AI/额度、Mac teardown 原因均未声称完成。详见当天工作记录。
+
+## 2026-12-29 · M2.3a 本地主机一键启动与安全生命周期 / 最新
+- 已完成回环 Node 主机的同 runtime 独立 SQLite OS 锁、身份挑战/实例 HMAC 停止、host-manager ensure/status/stop。不接管未知端口、不同端口不重复打开同库、崩溃自动释放锁但不盲执行请求。固定独立 Host.app 已封装到保持 sandbox 的 Mac Axis.app；真实 QA 启动、正常退出 GUI 后后台存活、重开复用同实例、明确停止实例全部 PASS。新客户端管理员身份初次与每次请求前复核，端口被假服务替代时测试未发送 bearer。仅本地回环，proof 和后续 bearer 间仍有小竞态，不当作远程 TLS。
+- 正常 Mac/iOS 模拟器构建通过，32组自动化（19实际 Node/Dart，13 Flutter，静态分析0 issues），真实隔离 Mac 生命周期4项通过；正常 dist/Axis.app 安装、签名和程序坞原路径核实，保留上一版生成包。正式用户程序及主机未自动打开/迁移，8788 无 listener。用户下一次主动点击程序坞启动新版将请求主机，必要时既有 v1 一致备份再升级。
+- 初次连接使用原生输入或主动通过 NSOpenPanel 选择本安装的 admin-token（本次选定文件的只读访问，不保存/自动读取）；实际用户文件选择未执行，编译通过。停止按钮要求 helper 原生确认，核心签名 stop 实测见 QA；图形确认未操作用户实机。新名词和旧脚本 q/s 变化已写 USER-GUIDE/README。
+- 下一步 M2.3b：明确确定拒绝/未知请求、持久 outbox/安全登录偏好及完整恢复，不自动转发真实令牌；M3 可信 TLS、设备角色、实际手机联调。物理手机/真实引擎/外部网络/额度未调用，Mac 旧 M2 UI 框架 teardown 问题尚遗留。详见 docs/adr/0005-managed-local-host.md 与当天工作日志。
+- 2026-12-29 16:21 CST 用户主动测试新版程序坞入口及本机连接后报告「可以进去了」：真实用户侧进入工作台验收通过（用户报告，未读取其令牌或 DB，未独立检查迁移内容）。Git remote 空，暂未建立 GitHub 远端；Flutter 版本 0.1.0+1，历史里程碑标签保留。用户询问 v0.0.0001 版本命名，已说明当前尚未采用；当时尚未确认编号与远端可见性。
+
+## 2026-12-29 · 首次公开源码发布准备
+- 用户明确批准公开 Axis 仓库和 v0.0.0001 命名。首版以当前 M2.3a 为基础，内部 Flutter/Node 源码版本规范为 0.0.1+1 / 0.0.1。保留本地原始历史及资料，公开首版以独立脱敏快照为根。只发布源码，不包含真实运行数据、令牌、独立参考项目或未签名安装包。后续路线见 ROADMAP，发布规则见 RELEASE-PROCESS。
