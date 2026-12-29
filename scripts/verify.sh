@@ -12,4 +12,5 @@ if [[ "$(uname -s)" == Darwin ]]; then
   bash scripts/macos-credential-scope-test.sh
   bash scripts/macos-outbox-test.sh
   bash scripts/macos-workspace-layout-test.sh
+  bash scripts/macos-appearance-test.sh
 fi

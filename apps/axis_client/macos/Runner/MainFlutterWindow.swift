@@ -648,10 +648,44 @@ struct AxisWorkspaceLayoutPreferences {
   }
 }
 
+
+/// Non-sensitive appearance metadata, independent from workspace layout,
+/// credential bookmarks and host state.
+struct AxisAppearancePreferences {
+  static let key = "axis.appearance.v1"
+  private let defaults: UserDefaults
+  init(defaults: UserDefaults = .standard) { self.defaults = defaults }
+
+  static func validate(_ value: Any?) -> [String: Any]? {
+    guard let raw = value as? [String: Any],
+          Set(raw.keys) == ["version", "theme", "english"],
+          let version = raw["version"] as? NSNumber,
+          CFGetTypeID(version) != CFBooleanGetTypeID(), version.doubleValue == 1,
+          let theme = raw["theme"] as? String, ["dark", "light", "system"].contains(theme),
+          let english = raw["english"] as? NSNumber,
+          CFGetTypeID(english) == CFBooleanGetTypeID() else { return nil }
+    return ["version": 1, "theme": theme, "english": english.boolValue]
+  }
+
+  func load() -> [String: Any]? {
+    Self.validate(defaults.object(forKey: Self.key))
+  }
+
+  func save(_ value: Any?) -> Bool {
+    guard let valid = Self.validate(value) else { return false }
+    defaults.set(valid, forKey: Self.key)
+    // UserDefaults accepted only; not a guarantee of an fsync or survival
+    // across an abrupt process/system/power interruption.
+    return true
+  }
+}
+
 #if !AXIS_CREDENTIAL_TEST
 class MainFlutterWindow: NSWindow {
   private var credentialChannel: FlutterMethodChannel?
   private var workspaceLayoutChannel: FlutterMethodChannel?
+  private var appearanceChannel: FlutterMethodChannel?
+  private let appearancePreferences = AxisAppearancePreferences()
   private let workspaceLayoutPreferences = AxisWorkspaceLayoutPreferences()
   private var hostChannel: FlutterMethodChannel?
   private var outboxChannel: FlutterMethodChannel?
@@ -745,6 +779,24 @@ class MainFlutterWindow: NSWindow {
           result(self.workspaceLayoutPreferences.load())
         case "save":
           result(self.workspaceLayoutPreferences.save(call.arguments))
+        default:
+          result(FlutterMethodNotImplemented)
+        }
+      }
+    }
+
+    let appearance = FlutterMethodChannel(name: "axis/appearance",
+                                         binaryMessenger: flutterViewController.engine.binaryMessenger)
+    appearanceChannel = appearance
+    appearance.setMethodCallHandler { [weak self] call, result in
+      guard let self = self else { result(call.method == "save" ? false : nil); return }
+      DispatchQueue.main.async {
+        switch call.method {
+        case "load":
+          guard call.arguments == nil || call.arguments is NSNull else { result(nil); return }
+          result(self.appearancePreferences.load())
+        case "save":
+          result(self.appearancePreferences.save(call.arguments))
         default:
           result(FlutterMethodNotImplemented)
         }

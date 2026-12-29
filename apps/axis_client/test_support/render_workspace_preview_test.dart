@@ -4,12 +4,24 @@ import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:axis_client/main.dart';
+import 'package:axis_client/preferences.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../test/workbench_test.dart' show WorkbenchFake;
+
+class PreviewAppearanceStore implements AppearanceStore {
+  AxisAppearance value = const AxisAppearance();
+  @override
+  Future<AxisAppearance?> load() async => value;
+  @override
+  Future<bool> save(AxisAppearance selected) async {
+    value = selected;
+    return true;
+  }
+}
 
 void main() {
   testWidgets('layout render previews with synthetic content', (tester) async {
@@ -50,24 +62,25 @@ void main() {
       },
     ]);
     await fake.requestDemoApproval('session1', 'qa-preview-only');
+    fake.cards.add({
+      ...fake.cards.first,
+      'id': 'sample-completed',
+      'status': 'succeeded',
+      'effectCount': 1,
+    });
     final key = GlobalKey();
     await tester.pumpWidget(
       RepaintBoundary(
         key: key,
         child: AxisApp(
           apiFactory: (_) => fake,
+          appearanceStore: PreviewAppearanceStore(),
           requireManagedHostProof: false,
           autoLaunchLocalHost: false,
           useNativeCredential: false,
         ),
       ),
     );
-    await tester.enterText(
-      find.byType(TextField).at(1),
-      'synthetic-preview-token',
-    );
-    await tester.tap(find.widgetWithText(FilledButton, '连接'));
-    await tester.pumpAndSettle();
     Future<void> capture(String name) async {
       await tester.pumpAndSettle();
       await tester.runAsync(() async {
@@ -85,6 +98,21 @@ void main() {
       });
     }
 
+    // Decode the real bundled logo before the initial offscreen frame.
+    await tester.runAsync(() async {
+      await precacheImage(
+        const AssetImage('assets/axis_mark.png'),
+        key.currentContext!,
+      );
+    });
+    await tester.pumpAndSettle();
+    await capture('login');
+    await tester.enterText(
+      find.byType(TextField).at(1),
+      'synthetic-preview-token',
+    );
+    await tester.tap(find.widgetWithText(FilledButton, '连接'));
+    await tester.pumpAndSettle();
     await capture('default');
     await tester.drag(
       find.byKey(const ValueKey('axis-projects-divider')),
@@ -102,6 +130,21 @@ void main() {
     await tester.tap(find.text('进入专注模式'));
     await tester.pumpAndSettle();
     await capture('focus');
+    await tester.tap(find.byKey(const ValueKey('axis-workspace-layout-menu')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('退出专注模式'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('设置 (⌘,)'));
+    await tester.pumpAndSettle();
+    await capture('settings');
+    await tester.tap(find.text('深色'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('浅色').last);
+    await tester.pumpAndSettle();
+    await capture('settings-light');
+    await tester.tap(find.widgetWithText(FilledButton, '完成'));
+    await tester.pumpAndSettle();
+    await capture('light-workspace');
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox());
     await tester.pump();

@@ -45,7 +45,7 @@ class DurableFake extends WorkbenchFake {
   final List<String> lookedUp = [];
   String journal = 'a' * 64;
   String failure = '';
-  bool staleDecision = false;
+  bool staleDecision = false, failDecisionLookup = false;
   int decisionCalls = 0;
   @override
   String? get verifiedRuntimeId => '1' * 64;
@@ -143,6 +143,9 @@ class DurableFake extends WorkbenchFake {
         entry.target != action['id'] ||
         entry.choice != choice) {
       throw StateError('decision binding mismatch');
+    }
+    if (failDecisionLookup) {
+      throw const AxisApiError(500, 'internal', 'Lookup unavailable');
     }
     return decisions[key];
   }
@@ -326,7 +329,7 @@ void main() {
       expect(store.records.length, 1);
       expect(fake.decisionCalls, 1);
       final reject = find.widgetWithText(OutlinedButton, '拒绝');
-      expect(tester.widget<OutlinedButton>(reject).onPressed, isNull);
+      expect(reject, findsNothing);
       expect(find.text('核对并重试'), findsOneWidget);
       fake.staleDecision = false;
       await tester.tap(find.byTooltip('刷新主机'));
@@ -334,6 +337,39 @@ void main() {
       expect(store.records, isEmpty);
       expect(fake.decisionCalls, 1);
       expect(fake.cards.single['effectCount'], 1);
+      await close(tester);
+    },
+  );
+  testWidgets(
+    'terminal card stays pending until original receipt is reconciled',
+    (tester) async {
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final store = MemoryStore(), fake = DurableFake(store);
+      await fake.requestDemoApproval('session1', 'synthetic-initial-card');
+      await open(tester, fake);
+      await tester.tap(find.widgetWithText(FilledButton, '批准'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, '确认'));
+      await tester.pumpAndSettle();
+      expect(store.records.length, 1);
+      expect(fake.decisionCalls, 1);
+      fake.failDecisionLookup = true;
+      await tester.tap(find.byTooltip('刷新主机'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('inspector-pending')));
+      await tester.pumpAndSettle();
+      expect(find.text('主机已记录终态，原决定待核实，请同步。'), findsOneWidget);
+      expect(find.text('待处理 (1)'), findsOneWidget);
+      expect(find.widgetWithText(FilledButton, '批准'), findsNothing);
+      expect(find.widgetWithText(OutlinedButton, '拒绝'), findsNothing);
+      expect(store.records.length, 1);
+      fake.failDecisionLookup = false;
+      await tester.tap(find.byTooltip('刷新主机'));
+      await tester.pumpAndSettle();
+      expect(store.records, isEmpty);
+      expect(find.text('待处理 (0)'), findsOneWidget);
+      expect(fake.decisionCalls, 1);
       await close(tester);
     },
   );

@@ -11,7 +11,7 @@ abstract final class AxisTheme {
           seedColor: const Color(0xff3e80bd),
           brightness: brightness,
         ).copyWith(
-          primary: dark ? const Color(0xff91c9f0) : const Color(0xff2369a5),
+          primary: dark ? const Color(0xff83b9e5) : const Color(0xff27679b),
           onPrimary: dark ? const Color(0xff102334) : Colors.white,
           tertiaryContainer: dark
               ? const Color(0xff493b24)
@@ -20,33 +20,33 @@ abstract final class AxisTheme {
               ? const Color(0xfff0c995)
               : const Color(0xff754500),
           primaryContainer: dark
-              ? const Color(0xff253746)
-              : const Color(0xffe1eef9),
+              ? const Color(0xff273642)
+              : const Color(0xffe2eef7),
           onPrimaryContainer: dark
-              ? const Color(0xffe8f4fd)
-              : const Color(0xff143d5c),
-          surface: dark ? const Color(0xff17191d) : const Color(0xfffafbfc),
-          surfaceContainerLowest: dark ? const Color(0xff131519) : Colors.white,
+              ? const Color(0xffd8e9f5)
+              : const Color(0xff1a4566),
+          surface: dark ? const Color(0xff171819) : const Color(0xffffffff),
+          surfaceContainerLowest: dark ? const Color(0xff141516) : Colors.white,
           surfaceContainerLow: dark
-              ? const Color(0xff1b1e23)
-              : const Color(0xfff5f6f8),
+              ? const Color(0xff1d2022)
+              : const Color(0xfff4f5f7),
           surfaceContainer: dark
-              ? const Color(0xff202329)
-              : const Color(0xffeef0f3),
+              ? const Color(0xff242629)
+              : const Color(0xffeceff2),
           surfaceContainerHigh: dark
-              ? const Color(0xff282c33)
-              : const Color(0xffe7eaf0),
+              ? const Color(0xff2c2f32)
+              : const Color(0xffe6e9ed),
           surfaceContainerHighest: dark
-              ? const Color(0xff31363e)
-              : const Color(0xffdfe4ea),
-          onSurface: dark ? const Color(0xffe9ecf0) : const Color(0xff20262e),
+              ? const Color(0xff35383b)
+              : const Color(0xffdfe3e8),
+          onSurface: dark ? const Color(0xffe7e9ec) : const Color(0xff24282c),
           onSurfaceVariant: dark
-              ? const Color(0xffaeb6c1)
-              : const Color(0xff566272),
-          outline: dark ? const Color(0xff69717d) : const Color(0xff7c8794),
+              ? const Color(0xffa7adb4)
+              : const Color(0xff58626e),
+          outline: dark ? const Color(0xff737b84) : const Color(0xff87909a),
           outlineVariant: dark
-              ? const Color(0xff353b44)
-              : const Color(0xffd7dde4),
+              ? const Color(0xff303438)
+              : const Color(0xffdfe3e7),
           error: dark ? const Color(0xffffb4ac) : const Color(0xffb3261e),
         );
     final border = BorderSide(color: scheme.outlineVariant);
@@ -58,6 +58,7 @@ abstract final class AxisTheme {
       useMaterial3: true,
       scaffoldBackgroundColor: scheme.surface,
       dividerColor: scheme.outlineVariant,
+      iconTheme: IconThemeData(color: scheme.onSurfaceVariant, size: 18),
       cardTheme: CardThemeData(
         margin: EdgeInsets.zero,
         color: scheme.surfaceContainerLow,
@@ -96,11 +97,11 @@ abstract final class AxisTheme {
         hintStyle: TextStyle(color: scheme.onSurfaceVariant),
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(8),
-          borderSide: border,
+          borderSide: BorderSide(color: scheme.outline),
         ),
         enabledBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(8),
-          borderSide: border,
+          borderSide: BorderSide(color: scheme.outline),
         ),
         focusedBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(8),
@@ -136,7 +137,7 @@ abstract final class AxisTheme {
           borderRadius: BorderRadius.circular(14),
           side: border,
         ),
-        elevation: 12,
+        elevation: 8,
       ),
       navigationBarTheme: NavigationBarThemeData(
         backgroundColor: scheme.surfaceContainerLow,
@@ -150,6 +151,13 @@ abstract final class AxisTheme {
         selectedColor: scheme.onPrimaryContainer,
         selectedTileColor: scheme.primaryContainer,
       ),
+      iconButtonTheme: IconButtonThemeData(
+        style: IconButton.styleFrom(
+          foregroundColor: scheme.onSurfaceVariant,
+          hoverColor: scheme.onSurface.withValues(alpha: 0.07),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
+        ),
+      ),
       tooltipTheme: TooltipThemeData(
         waitDuration: const Duration(milliseconds: 450),
         decoration: BoxDecoration(
@@ -162,7 +170,7 @@ abstract final class AxisTheme {
     return base.copyWith(
       textTheme: base.textTheme.copyWith(
         titleLarge: base.textTheme.titleLarge?.copyWith(
-          fontSize: 20,
+          fontSize: 19,
           fontWeight: FontWeight.w600,
         ),
         titleMedium: base.textTheme.titleMedium?.copyWith(
@@ -175,11 +183,11 @@ abstract final class AxisTheme {
         ),
         bodyMedium: base.textTheme.bodyMedium?.copyWith(
           fontSize: 14,
-          height: 1.45,
+          height: 1.5,
         ),
         bodySmall: base.textTheme.bodySmall?.copyWith(
           fontSize: 12,
-          height: 1.35,
+          height: 1.4,
           color: scheme.onSurfaceVariant,
         ),
         labelMedium: base.textTheme.labelMedium?.copyWith(

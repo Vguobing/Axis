@@ -228,14 +228,14 @@ void main() {
     tester,
   ) async {
     final fake = await connect(tester, const Size(1250, 900));
-    await tester.tap(find.text('新建演练项目'));
+    await tester.tap(find.byKey(const ValueKey('create-demo-project')));
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField).last, '产品演练');
     await tester.tap(find.widgetWithText(FilledButton, '创建'));
     await tester.pumpAndSettle();
     expect(fake.projs.length, 2);
     expect(find.text('产品演练'), findsOneWidget);
-    await tester.tap(find.widgetWithText(OutlinedButton, '新建会话'));
+    await tester.tap(find.byKey(const ValueKey('create-demo-session')));
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField).last, '新任务');
     await tester.tap(find.widgetWithText(FilledButton, '创建'));

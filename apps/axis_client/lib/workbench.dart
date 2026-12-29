@@ -46,6 +46,7 @@ class AxisWorkbench extends StatefulWidget {
     required this.busy,
     required this.admin,
     this.mutationsAllowed = true,
+    this.unconfirmedDecisionIds = const {},
     required this.deviceName,
     required this.host,
     required this.sequence,
@@ -63,6 +64,7 @@ class AxisWorkbench extends StatefulWidget {
     required this.approvalTile,
   });
   final Json data;
+  final Set<String> unconfirmedDecisionIds;
   final bool english, fresh, busy, admin, mutationsAllowed;
   final String deviceName, host, notice;
   final int sequence;
@@ -265,12 +267,27 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
 
   bool projectsExpanded = true;
   bool conversationsExpanded = true;
+  bool pendingInspectorOnly = false;
   ColorScheme get colors => Theme.of(context).colorScheme;
   TextTheme get type => Theme.of(context).textTheme;
   String get query => searchController.text.trim().toLowerCase();
-  int get pendingCount => showConversation
-      ? actions.where((a) => a['status'] == 'pending').length
-      : 0;
+  // An authoritative terminal action can coexist with an unconfirmed local
+  // decision receipt. Keep that exact action discoverable for safe recovery.
+  bool _decisionUnconfirmed(Json action) =>
+      widget.unconfirmedDecisionIds.contains(action['id']);
+  bool _needsAttention(Json action) =>
+      action['status'] == 'pending' || _decisionUnconfirmed(action);
+  int get pendingCount =>
+      showConversation ? actions.where(_needsAttention).length : 0;
+  int _sessionPendingCount(Json session) =>
+      (session['pendingCount'] as int? ?? 0) +
+      (session['id'] == selected
+          ? actions
+                .where(
+                  (a) => a['status'] != 'pending' && _decisionUnconfirmed(a),
+                )
+                .length
+          : 0);
   bool get locked =>
       unsent != null || pendingApproval != null || pendingCreate != null;
   String get selectedProjectTitle {
@@ -400,7 +417,10 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
         !messageScroll.position.hasContentDimensions ||
         messageScroll.position.extentAfter < 100;
     if (changedSession || (changedMessages && nearEnd)) followLatest();
-    if (changedSession && unsent == null) switchDraft();
+    if (changedSession) {
+      pendingInspectorOnly = false;
+      if (unsent == null) switchDraft();
+    }
   }
 
   void switchDraft() {
@@ -654,89 +674,154 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
     }
   }
 
-  Widget sectionTitle(String label, bool expanded, VoidCallback toggle) =>
-      InkWell(
-        borderRadius: BorderRadius.circular(6),
-        onTap: toggle,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 9),
-          child: Row(
-            children: [
-              Icon(
-                expanded ? Icons.expand_more : Icons.chevron_right,
-                size: 17,
-                color: colors.onSurfaceVariant,
-              ),
-              const SizedBox(width: 4),
-              Expanded(
-                child: Text(
-                  label,
-                  style: type.labelMedium?.copyWith(
-                    color: colors.onSurfaceVariant,
-                    fontWeight: FontWeight.w700,
+  // Small, real toolbar controls. Desktop keeps the editor-like density;
+  // touch layouts retain a full target for the same operations.
+  Widget compactIcon({
+    Key? key,
+    required IconData icon,
+    required String tooltip,
+    required VoidCallback? action,
+    required bool desktop,
+    Color? color,
+    double iconSize = 17,
+  }) => IconButton(
+    key: key,
+    tooltip: tooltip,
+    onPressed: action,
+    icon: Icon(icon, size: iconSize),
+    color: color,
+    padding: EdgeInsets.zero,
+    constraints: BoxConstraints.tightFor(
+      width: desktop ? 32 : 44,
+      height: desktop ? 32 : 44,
+    ),
+    style: IconButton.styleFrom(
+      fixedSize: Size.square(desktop ? 32 : 44),
+      minimumSize: Size.square(desktop ? 32 : 44),
+      padding: EdgeInsets.zero,
+      tapTargetSize: desktop
+          ? MaterialTapTargetSize.shrinkWrap
+          : MaterialTapTargetSize.padded,
+    ),
+  );
+
+  ButtonStyle compactTextStyle({required bool desktop}) => TextButton.styleFrom(
+    minimumSize: Size(0, desktop ? 30 : 42),
+    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+    tapTargetSize: desktop
+        ? MaterialTapTargetSize.shrinkWrap
+        : MaterialTapTargetSize.padded,
+  );
+
+  Widget sectionTitle(
+    String label,
+    bool expanded,
+    VoidCallback toggle, {
+    required bool desktop,
+    Widget? action,
+  }) => Row(
+    children: [
+      Expanded(
+        child: InkWell(
+          borderRadius: BorderRadius.circular(6),
+          onTap: toggle,
+          child: Padding(
+            padding: EdgeInsets.symmetric(
+              horizontal: 6,
+              vertical: desktop ? 7 : 11,
+            ),
+            child: Row(
+              children: [
+                Icon(
+                  expanded ? Icons.expand_more : Icons.chevron_right,
+                  size: 15,
+                  color: colors.onSurfaceVariant,
+                ),
+                const SizedBox(width: 4),
+                Expanded(
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: type.labelMedium?.copyWith(
+                      color: colors.onSurfaceVariant,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
-      );
+      ),
+      ?action,
+    ],
+  );
 
   Widget navRow({
     required String title,
     required IconData icon,
     required bool active,
     required VoidCallback? onTap,
+    required bool desktop,
     String? detail,
     int count = 0,
-  }) => Padding(
-    padding: const EdgeInsets.only(bottom: 3),
-    child: Material(
-      color: active ? colors.secondaryContainer : Colors.transparent,
-      borderRadius: BorderRadius.circular(8),
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(8),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-          child: Row(
-            children: [
-              Icon(
-                icon,
-                size: 17,
-                color: active ? colors.primary : colors.onSurfaceVariant,
-              ),
-              const SizedBox(width: 9),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
+  }) => Semantics(
+    selected: active,
+    child: Tooltip(
+      message: detail == null ? title : '$title\n$detail',
+      excludeFromSemantics: true,
+      child: Padding(
+        padding: const EdgeInsets.only(bottom: 2),
+        child: Material(
+          color: active ? colors.surfaceContainerHigh : Colors.transparent,
+          borderRadius: BorderRadius.circular(6),
+          child: InkWell(
+            onTap: onTap,
+            borderRadius: BorderRadius.circular(6),
+            child: ConstrainedBox(
+              constraints: BoxConstraints(minHeight: desktop ? 32 : 44),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 5),
+                child: Row(
                   children: [
-                    Text(
-                      title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: type.bodyMedium?.copyWith(
-                        fontWeight: active ? FontWeight.w600 : FontWeight.w400,
+                    // A narrow brand marker and weight, not a bright card,
+                    // indicate the actual selected project/session.
+                    Container(
+                      width: 2,
+                      height: 17,
+                      decoration: BoxDecoration(
+                        color: active ? colors.primary : Colors.transparent,
+                        borderRadius: BorderRadius.circular(2),
                       ),
                     ),
-                    if (detail != null)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 3),
-                        child: Text(
-                          detail,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: type.bodySmall?.copyWith(
-                            color: colors.onSurfaceVariant,
-                          ),
+                    const SizedBox(width: 6),
+                    Icon(
+                      icon,
+                      size: 16,
+                      color: active ? colors.primary : colors.onSurfaceVariant,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: type.bodyMedium?.copyWith(
+                          fontWeight: active
+                              ? FontWeight.w600
+                              : FontWeight.w400,
                         ),
                       ),
+                    ),
+                    if (count > 0) ...[
+                      const SizedBox(width: 4),
+                      countBadge(count),
+                    ],
                   ],
                 ),
               ),
-              if (count > 0) countBadge(count),
-            ],
+            ),
           ),
         ),
       ),
@@ -744,11 +829,11 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
   );
 
   Widget countBadge(int count) => Container(
-    constraints: const BoxConstraints(minWidth: 20, minHeight: 20),
+    constraints: const BoxConstraints(minWidth: 19, minHeight: 19),
     padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
     decoration: BoxDecoration(
       color: colors.tertiaryContainer,
-      borderRadius: BorderRadius.circular(10),
+      borderRadius: BorderRadius.circular(9),
     ),
     child: Text(
       '$count',
@@ -760,7 +845,45 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
     ),
   );
 
-  Widget nav() {
+  bool canCreateKind(String kind) =>
+      widget.admin &&
+      canMutate &&
+      unsent == null &&
+      pendingApproval == null &&
+      (kind == 'project' || chosenProject != null || pendingCreate != null) &&
+      (pendingCreate == null || pendingCreate!.binding.kind == kind);
+
+  Widget? createGroupAction(String kind, {required bool desktop}) {
+    if (!widget.admin || pendingCreate?.binding.kind == kind) return null;
+    final project = kind == 'project';
+    return compactIcon(
+      key: ValueKey(project ? 'create-demo-project' : 'create-demo-session'),
+      icon: Icons.add,
+      tooltip: project
+          ? tr('新建演练项目', 'New demo project')
+          : tr('新建会话', 'New conversation'),
+      action: canCreateKind(kind) ? () => create(kind) : null,
+      desktop: desktop,
+      color: colors.onSurfaceVariant,
+      iconSize: 18,
+    );
+  }
+
+  Widget retryCreateAction(String kind, {required bool desktop}) => Align(
+    alignment: Alignment.centerLeft,
+    child: TextButton.icon(
+      style: compactTextStyle(desktop: desktop),
+      icon: const Icon(Icons.refresh, size: 16),
+      onPressed: canCreateKind(kind) ? () => create(kind) : null,
+      label: Text(
+        kind == 'project'
+            ? tr('重试创建项目', 'Retry project')
+            : tr('重试创建会话', 'Retry conversation'),
+      ),
+    ),
+  );
+
+  Widget nav({required bool desktop}) {
     final filteredProjects = projects
         .where(
           (p) =>
@@ -779,14 +902,16 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(15, 16, 15, 12),
+            padding: const EdgeInsets.fromLTRB(13, 11, 13, 8),
             child: Text(
               tr('项目与会话', 'Projects & conversations'),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
               style: type.titleMedium?.copyWith(fontWeight: FontWeight.w600),
             ),
           ),
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12),
+            padding: const EdgeInsets.symmetric(horizontal: 10),
             child: TextField(
               key: const ValueKey('workspace-search'),
               controller: searchController,
@@ -794,59 +919,59 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
               onChanged: (_) => setState(() {}),
               decoration: InputDecoration(
                 hintText: tr('搜索项目或会话', 'Search projects or chats'),
-                prefixIcon: const Icon(Icons.search, size: 18),
+                prefixIcon: const Icon(Icons.search, size: 16),
                 prefixIconConstraints: const BoxConstraints(
-                  minWidth: 34,
-                  minHeight: 34,
+                  minWidth: 30,
+                  minHeight: 30,
                 ),
+                suffixIcon: query.isEmpty
+                    ? null
+                    : compactIcon(
+                        key: const ValueKey('clear-workspace-search'),
+                        tooltip: tr('清除搜索', 'Clear search'),
+                        icon: Icons.close,
+                        iconSize: 15,
+                        desktop: desktop,
+                        color: colors.onSurfaceVariant,
+                        action: () {
+                          searchController.clear();
+                          setState(() {});
+                        },
+                      ),
+                suffixIconConstraints: const BoxConstraints(minWidth: 30),
                 isDense: true,
-                contentPadding: const EdgeInsets.symmetric(
-                  horizontal: 9,
-                  vertical: 11,
+                contentPadding: EdgeInsets.symmetric(
+                  horizontal: 7,
+                  vertical: desktop ? 7 : 10,
                 ),
                 filled: true,
                 fillColor: colors.surfaceContainer,
                 border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(8),
+                  borderRadius: BorderRadius.circular(7),
+                  borderSide: BorderSide.none,
+                ),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(7),
                   borderSide: BorderSide.none,
                 ),
               ),
             ),
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 7),
           Expanded(
             child: ListView(
               key: const PageStorageKey('axis-project-list-scroll'),
-              padding: const EdgeInsets.fromLTRB(9, 0, 9, 12),
+              padding: const EdgeInsets.fromLTRB(7, 0, 7, 10),
               children: [
                 sectionTitle(
                   tr('项目', 'Projects'),
                   projectsExpanded || query.isNotEmpty,
                   () => setState(() => projectsExpanded = !projectsExpanded),
+                  desktop: desktop,
+                  action: createGroupAction('project', desktop: desktop),
                 ),
-                if (widget.admin)
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(3, 0, 3, 6),
-                    child: OutlinedButton.icon(
-                      onPressed:
-                          canMutate &&
-                              unsent == null &&
-                              pendingApproval == null &&
-                              (pendingCreate == null ||
-                                  pendingCreate!.binding.kind == 'project')
-                          ? () => create('project')
-                          : null,
-                      icon: const Icon(
-                        Icons.create_new_folder_outlined,
-                        size: 17,
-                      ),
-                      label: Text(
-                        pendingCreate?.binding.kind == 'project'
-                            ? tr('重试创建项目', 'Retry project')
-                            : tr('新建演练项目', 'New demo project'),
-                      ),
-                    ),
-                  ),
+                if (pendingCreate?.binding.kind == 'project')
+                  retryCreateAction('project', desktop: desktop),
                 if (projectsExpanded || query.isNotEmpty)
                   for (final p in filteredProjects)
                     navRow(
@@ -855,13 +980,14 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
                           ? Icons.folder_open
                           : Icons.folder_outlined,
                       active: chosenProject == p['id'],
+                      desktop: desktop,
                       onTap: can && !locked
                           ? () => chooseProject(p['id'] as String)
                           : null,
                     ),
                 if (query.isNotEmpty && filteredProjects.isEmpty)
                   Padding(
-                    padding: const EdgeInsets.all(10),
+                    padding: const EdgeInsets.all(9),
                     child: Text(
                       tr('没有匹配的项目或会话', 'No matching projects or chats'),
                       style: type.bodySmall?.copyWith(
@@ -869,40 +995,34 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
                       ),
                     ),
                   ),
-                const Divider(height: 24),
+                if (query.isEmpty && projects.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.all(9),
+                    child: Text(
+                      tr('暂无项目', 'No projects'),
+                      style: type.bodySmall?.copyWith(
+                        color: colors.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                const SizedBox(height: 9),
+                const Divider(height: 1),
+                const SizedBox(height: 4),
                 sectionTitle(
                   tr('会话', 'Conversations'),
                   conversationsExpanded || query.isNotEmpty,
                   () => setState(
                     () => conversationsExpanded = !conversationsExpanded,
                   ),
+                  desktop: desktop,
+                  action: createGroupAction('session', desktop: desktop),
                 ),
-                if (widget.admin)
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(3, 0, 3, 6),
-                    child: OutlinedButton.icon(
-                      onPressed:
-                          canMutate &&
-                              (chosenProject != null ||
-                                  pendingCreate != null) &&
-                              unsent == null &&
-                              pendingApproval == null &&
-                              (pendingCreate == null ||
-                                  pendingCreate!.binding.kind == 'session')
-                          ? () => create('session')
-                          : null,
-                      icon: const Icon(Icons.add_comment_outlined, size: 17),
-                      label: Text(
-                        pendingCreate?.binding.kind == 'session'
-                            ? tr('重试创建会话', 'Retry conversation')
-                            : tr('新建会话', 'New conversation'),
-                      ),
-                    ),
-                  ),
+                if (pendingCreate?.binding.kind == 'session')
+                  retryCreateAction('session', desktop: desktop),
                 if (conversationsExpanded || query.isNotEmpty) ...[
                   if (projectSessions.isEmpty)
                     Padding(
-                      padding: const EdgeInsets.all(10),
+                      padding: const EdgeInsets.all(9),
                       child: Text(
                         tr('这个项目暂无会话。', 'No conversations in this project.'),
                         style: type.bodySmall?.copyWith(
@@ -914,7 +1034,7 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
                       projectSessions.isNotEmpty &&
                       filteredSessions.isEmpty)
                     Padding(
-                      padding: const EdgeInsets.all(10),
+                      padding: const EdgeInsets.all(9),
                       child: Text(
                         tr('此项目无匹配会话', 'No matching chats here'),
                         style: type.bodySmall?.copyWith(
@@ -928,13 +1048,14 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
                       icon: Icons.chat_bubble_outline,
                       active: selected == s['id'],
                       detail: '${s['messageCount']} ${tr('条消息', 'messages')}',
-                      count: s['pendingCount'] as int? ?? 0,
+                      count: _sessionPendingCount(s),
+                      desktop: desktop,
                       onTap: can && !locked ? () => chooseSession(s) : null,
                     ),
                 ],
                 if (locked)
                   Padding(
-                    padding: const EdgeInsets.all(10),
+                    padding: const EdgeInsets.all(9),
                     child: Text(
                       priorUncertainty
                           ? tr(
@@ -953,18 +1074,18 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
           ),
           const Divider(height: 1),
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 12),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
             child: Row(
               children: [
                 Icon(
                   Icons.storage_outlined,
-                  size: 14,
+                  size: 13,
                   color: colors.onSurfaceVariant,
                 ),
-                const SizedBox(width: 7),
+                const SizedBox(width: 6),
                 Expanded(
                   child: Text(
-                    tr('本地演练 · 非真实目录', 'Local demo · virtual folders'),
+                    tr('演练目录 · 不读取文件', 'Demo folders · no file access'),
                     style: type.labelSmall?.copyWith(
                       color: colors.onSurfaceVariant,
                     ),
@@ -1033,7 +1154,7 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
     return '${local.hour.toString().padLeft(2, '0')}:${local.minute.toString().padLeft(2, '0')}';
   }
 
-  Widget bubble(Json m) {
+  Widget bubble(Json m, {required bool desktop}) {
     final role = m['role'], user = role == 'user', system = role == 'system';
     final text = bodyText(m);
     final time = messageTime(m);
@@ -1046,7 +1167,7 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
     return Align(
       alignment: user ? Alignment.centerRight : Alignment.centerLeft,
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 630),
+        constraints: BoxConstraints(maxWidth: user ? 564 : 704),
         child: Column(
           crossAxisAlignment: user
               ? CrossAxisAlignment.end
@@ -1067,40 +1188,51 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
                 Flexible(
                   child: Text(
                     label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: muted?.copyWith(fontWeight: FontWeight.w600),
                   ),
                 ),
                 if (time.isNotEmpty) ...[
-                  const SizedBox(width: 8),
+                  const SizedBox(width: 7),
                   Text(time, style: muted),
                 ],
+                const SizedBox(width: 4),
+                compactIcon(
+                  tooltip: tr('复制消息', 'Copy message'),
+                  action: () => unawaited(copyMessage(text)),
+                  icon: Icons.content_copy,
+                  color: colors.onSurfaceVariant,
+                  desktop: desktop,
+                  iconSize: 15,
+                ),
               ],
             ),
-            const SizedBox(height: 7),
+            const SizedBox(height: 2),
             Container(
-              decoration: user || system
+              decoration: user
                   ? BoxDecoration(
-                      color: user
-                          ? colors.surfaceContainerHigh
-                          : colors.surfaceContainerLow,
-                      borderRadius: BorderRadius.circular(user ? 14 : 8),
-                      border: Border.all(color: colors.outlineVariant),
+                      color: colors.surfaceContainerHigh,
+                      borderRadius: BorderRadius.circular(10),
+                    )
+                  : system
+                  ? BoxDecoration(
+                      color: colors.surfaceContainerLow,
+                      borderRadius: BorderRadius.circular(6),
+                      border: Border(
+                        left: BorderSide(
+                          color: colors.outlineVariant,
+                          width: 2,
+                        ),
+                      ),
                     )
                   : null,
               padding: user || system
-                  ? const EdgeInsets.symmetric(horizontal: 13, vertical: 10)
-                  : const EdgeInsets.only(left: 22, right: 4),
+                  ? const EdgeInsets.symmetric(horizontal: 12, vertical: 8)
+                  : const EdgeInsets.only(left: 22, right: 3),
+              // Keep plain Text: the native macOS accessibility bridge
+              // has previously crashed on read-only SelectableText.
               child: Text(text, style: type.bodyMedium?.copyWith(height: 1.55)),
-            ),
-            Padding(
-              padding: const EdgeInsets.only(top: 2),
-              child: IconButton(
-                tooltip: tr('复制消息', 'Copy message'),
-                onPressed: () => unawaited(copyMessage(text)),
-                icon: const Icon(Icons.content_copy, size: 15),
-                color: colors.onSurfaceVariant,
-                visualDensity: VisualDensity.compact,
-              ),
             ),
           ],
         ),
@@ -1108,7 +1240,7 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
     );
   }
 
-  Widget centeredContent(Widget child, {double maxWidth = 760}) => Align(
+  Widget centeredContent(Widget child, {double maxWidth = 744}) => Align(
     alignment: Alignment.topCenter,
     child: ConstrainedBox(
       constraints: BoxConstraints(maxWidth: maxWidth),
@@ -1170,30 +1302,38 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
             if (!compact)
               Padding(
                 padding: EdgeInsets.fromLTRB(
-                  desktop ? 26 : 17,
-                  16,
-                  desktop ? 26 : 17,
-                  12,
+                  desktop ? 22 : 16,
+                  9,
+                  desktop ? 22 : 16,
+                  9,
                 ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      selectedProjectTitle,
-                      style: type.labelSmall?.copyWith(
-                        color: colors.onSurfaceVariant,
+                    Tooltip(
+                      message: selectedProjectTitle,
+                      excludeFromSemantics: true,
+                      child: Text(
+                        selectedProjectTitle,
+                        style: type.labelSmall?.copyWith(
+                          color: colors.onSurfaceVariant,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                       ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
                     ),
-                    const SizedBox(height: 6),
-                    Text(
-                      sessionTitle(s),
-                      style: type.titleLarge?.copyWith(
-                        fontWeight: FontWeight.w600,
+                    const SizedBox(height: 3),
+                    Tooltip(
+                      message: sessionTitle(s),
+                      excludeFromSemantics: true,
+                      child: Text(
+                        sessionTitle(s),
+                        style: type.titleMedium?.copyWith(
+                          fontWeight: FontWeight.w600,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                       ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
                     ),
                   ],
                 ),
@@ -1237,23 +1377,21 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
                       ),
                     )
                   : ListView.builder(
-                      key: PageStorageKey(
-                        'axis-chat-scroll-${selected ?? ''}',
-                      ),
+                      key: PageStorageKey('axis-chat-scroll-${selected ?? ''}'),
                       controller: messageScroll,
                       padding: EdgeInsets.fromLTRB(
                         compact ? 10 : (desktop ? 26 : 17),
-                        compact ? 8 : 22,
+                        compact ? 8 : 17,
                         compact ? 10 : (desktop ? 26 : 17),
                         10,
                       ),
                       itemCount: messages.length,
                       itemBuilder: (ctx, i) => Padding(
-                        padding: const EdgeInsets.only(bottom: 14),
+                        padding: const EdgeInsets.only(bottom: 12),
                         child: centeredContent(
                           SizedBox(
                             width: double.infinity,
-                            child: bubble(messages[i]),
+                            child: bubble(messages[i], desktop: desktop),
                           ),
                         ),
                       ),
@@ -1264,20 +1402,20 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
                 maxHeight: limits.maxHeight * (compact ? 0.82 : 0.62),
               ),
               child: SingleChildScrollView(
-                padding: EdgeInsets.fromLTRB(12, 4, 12, compact ? 4 : 13),
+                padding: EdgeInsets.fromLTRB(12, 3, 12, compact ? 4 : 10),
                 child: centeredContent(
                   Container(
                     width: double.infinity,
                     decoration: BoxDecoration(
                       color: colors.surfaceContainerLow,
-                      borderRadius: BorderRadius.circular(15),
+                      borderRadius: BorderRadius.circular(11),
                       border: Border.all(color: colors.outlineVariant),
                     ),
                     padding: EdgeInsets.fromLTRB(
                       12,
-                      compact ? 5 : 10,
+                      compact ? 5 : 8,
                       12,
-                      compact ? 5 : 10,
+                      compact ? 5 : 8,
                     ),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1325,72 +1463,8 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
                             counterText: '',
                           ),
                         ),
-                        if (!compact) const Divider(height: 12),
-                        Wrap(
-                          alignment: WrapAlignment.end,
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          spacing: 8,
-                          runSpacing: 5,
-                          children: [
-                            if (widget.admin && !compact)
-                              TextButton.icon(
-                                onPressed:
-                                    canMutate &&
-                                        sessionBindingMatches &&
-                                        unsent == null &&
-                                        pendingCreate == null
-                                    ? createApproval
-                                    : null,
-                                icon: const Icon(Icons.rule, size: 17),
-                                label: Text(
-                                  pendingApproval != null
-                                      ? tr('重试原审批请求', 'Retry approval request')
-                                      : tr('创建演练审批', 'Create demo approval'),
-                                ),
-                              ),
-                            ValueListenableBuilder<TextEditingValue>(
-                              valueListenable: composer,
-                              builder: (context, value, _) => FilledButton.icon(
-                                key: const ValueKey('send'),
-                                onPressed:
-                                    canMutate &&
-                                        sessionBindingMatches &&
-                                        pendingApproval == null &&
-                                        pendingCreate == null &&
-                                        (unsent != null ||
-                                            value.text.trim().isNotEmpty)
-                                    ? send
-                                    : null,
-                                icon: const Icon(Icons.arrow_upward, size: 18),
-                                label: Text(
-                                  unsent != null
-                                      ? tr('重试原消息', 'Retry message')
-                                      : tr('发送', 'Send'),
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                        if (!compact)
-                          Padding(
-                            padding: const EdgeInsets.only(top: 3),
-                            child: Text(
-                              desktop
-                                  ? tr(
-                                      '⌘ ↵ 发送 · 不调用 AI · 不运行命令 · 请勿输入密钥',
-                                      '⌘ ↵ Send · No AI or commands · Do not enter keys',
-                                    )
-                                  : tr(
-                                      '演练模式 · 不调用 AI，不运行命令',
-                                      'Demo · no AI or commands',
-                                    ),
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                              style: type.labelSmall?.copyWith(
-                                color: colors.onSurfaceVariant,
-                              ),
-                            ),
-                          ),
+                        if (!compact) const SizedBox(height: 3),
+                        composerActions(compact: compact, desktop: desktop),
                       ],
                     ),
                   ),
@@ -1403,97 +1477,283 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
     );
   }
 
-  Widget approvals() => ColoredBox(
-    color: colors.surfaceContainerLow,
-    child: ListView(
-      key: PageStorageKey('axis-approvals-scroll-${selected ?? ''}'),
-      padding: const EdgeInsets.fromLTRB(13, 17, 13, 14),
+  Widget composerActions({required bool compact, required bool desktop}) {
+    final hint = Text(
+      desktop
+          ? tr(
+              'Cmd+Enter 发送 · 演练，不调用模型或命令；勿输入密钥',
+              'Cmd+Enter Send · Demo, no AI or commands; no keys',
+            )
+          : tr('演练，不调用模型或命令；勿输入密钥', 'Demo, no AI or commands; no keys'),
+      maxLines: 2,
+      overflow: TextOverflow.ellipsis,
+      style: type.labelSmall?.copyWith(color: colors.onSurfaceVariant),
+    );
+    final buttons = Wrap(
+      alignment: WrapAlignment.end,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      spacing: 7,
+      runSpacing: 4,
       children: [
-        Row(
-          children: [
-            Expanded(
-              child: Text(
-                tr('审批与结果', 'Approvals & results'),
-                style: type.titleMedium?.copyWith(fontWeight: FontWeight.w600),
-              ),
+        if (widget.admin && (!compact || pendingApproval != null))
+          TextButton.icon(
+            style: compactTextStyle(desktop: desktop),
+            onPressed:
+                canMutate &&
+                    sessionBindingMatches &&
+                    unsent == null &&
+                    pendingCreate == null
+                ? createApproval
+                : null,
+            icon: const Icon(Icons.rule, size: 16),
+            label: Text(
+              pendingApproval != null
+                  ? tr('重试原审批请求', 'Retry approval request')
+                  : tr('创建演练审批', 'Create demo approval'),
             ),
-            if (pendingCount > 0) countBadge(pendingCount),
+          ),
+        ValueListenableBuilder<TextEditingValue>(
+          valueListenable: composer,
+          builder: (context, value, _) => FilledButton.icon(
+            key: const ValueKey('send'),
+            onPressed:
+                canMutate &&
+                    sessionBindingMatches &&
+                    pendingApproval == null &&
+                    pendingCreate == null &&
+                    (unsent != null || value.text.trim().isNotEmpty)
+                ? send
+                : null,
+            icon: const Icon(Icons.arrow_upward, size: 17),
+            label: Text(
+              unsent != null ? tr('重试原消息', 'Retry message') : tr('发送', 'Send'),
+            ),
+          ),
+        ),
+      ],
+    );
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (!compact && constraints.maxWidth >= 520) {
+          return Row(
+            children: [
+              Expanded(child: hint),
+              const SizedBox(width: 8),
+              buttons,
+            ],
+          );
+        }
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            buttons,
+            if (!compact)
+              Padding(padding: const EdgeInsets.only(top: 3), child: hint),
           ],
+        );
+      },
+    );
+  }
+
+  Widget _inspectorFilter({
+    required String label,
+    required bool pending,
+    required bool desktop,
+  }) {
+    final active = pendingInspectorOnly == pending;
+    return Semantics(
+      selected: active,
+      child: TextButton(
+        key: ValueKey(pending ? 'inspector-pending' : 'inspector-all'),
+        style: TextButton.styleFrom(
+          backgroundColor: active
+              ? colors.surfaceContainerHigh
+              : Colors.transparent,
+          foregroundColor: active ? colors.onSurface : colors.onSurfaceVariant,
+          minimumSize: Size(0, desktop ? 32 : 44),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+          tapTargetSize: desktop
+              ? MaterialTapTargetSize.shrinkWrap
+              : MaterialTapTargetSize.padded,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
         ),
-        const SizedBox(height: 5),
-        Text(
-          tr('仅当前会话 · 演练操作', 'This conversation · demo only'),
-          style: type.labelSmall?.copyWith(color: colors.onSurfaceVariant),
+        onPressed: () => setState(() => pendingInspectorOnly = pending),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontWeight: active ? FontWeight.w600 : FontWeight.w400,
+          ),
         ),
-        const SizedBox(height: 18),
-        if (!showConversation || actions.isEmpty)
+      ),
+    );
+  }
+
+  Widget approvals({required bool desktop}) {
+    final scoped = showConversation ? actions : const <Json>[];
+    final visible = pendingInspectorOnly
+        ? scoped.where(_needsAttention).toList()
+        : scoped;
+    final heading = !showConversation
+        ? tr('请先选择会话', 'Choose a conversation')
+        : scoped.isEmpty
+        ? tr('暂无审批记录', 'No approval records')
+        : tr('暂无待处理审批', 'Nothing pending');
+    final detail = !showConversation
+        ? tr('审批与结果跟随当前会话。', 'Approvals follow the selected conversation.')
+        : scoped.isEmpty
+        ? tr(
+            '创建演练审批后，原请求和处理结果会显示在这里。',
+            'Demo requests and their results appear here.',
+          )
+        : tr('在「全部」查看已有的审批结果。', 'Open All to see recorded results.');
+    return ColoredBox(
+      color: colors.surfaceContainerLow,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
           Padding(
-            padding: const EdgeInsets.symmetric(vertical: 30, horizontal: 8),
-            child: Column(
+            padding: const EdgeInsets.fromLTRB(13, 11, 13, 8),
+            child: Row(
               children: [
-                Icon(
-                  Icons.verified_user_outlined,
-                  size: 29,
-                  color: colors.onSurfaceVariant,
-                ),
-                const SizedBox(height: 11),
-                Text(
-                  tr('暂无待处理事项', 'Nothing to review yet'),
-                  style: type.titleSmall,
-                  textAlign: TextAlign.center,
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  tr(
-                    '创建演练审批后，会在这里看到请求与处理结果。',
-                    'Demo approval requests and their results appear here.',
+                Expanded(
+                  child: Text(
+                    tr('审批与结果', 'Approvals & results'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: type.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
-                  textAlign: TextAlign.center,
-                  style: type.bodySmall?.copyWith(
+                ),
+                Text(
+                  '${scoped.length} ${tr('条记录', 'records')}',
+                  style: type.labelSmall?.copyWith(
                     color: colors.onSurfaceVariant,
-                    height: 1.5,
                   ),
                 ),
               ],
             ),
           ),
-        if (showConversation)
-          for (final a in actions) ...[
-            widget.approvalTile(a),
-            const SizedBox(height: 10),
-          ],
-      ],
-    ),
-  );
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 0, 12, 7),
+            child: Text(
+              tr('仅当前会话 · 演练操作', 'This conversation · demo only'),
+              style: type.labelSmall?.copyWith(color: colors.onSurfaceVariant),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(10, 0, 10, 7),
+            child: Wrap(
+              spacing: 4,
+              children: [
+                _inspectorFilter(
+                  label: tr('全部', 'All'),
+                  pending: false,
+                  desktop: desktop,
+                ),
+                _inspectorFilter(
+                  label: '${tr('待处理', 'Pending')} ($pendingCount)',
+                  pending: true,
+                  desktop: desktop,
+                ),
+              ],
+            ),
+          ),
+          const Divider(height: 1),
+          Expanded(
+            child: ListView(
+              key: PageStorageKey(
+                'axis-approvals-scroll-${selected ?? ''}-${pendingInspectorOnly ? 'pending' : 'all'}',
+              ),
+              padding: const EdgeInsets.fromLTRB(11, 10, 11, 12),
+              children: [
+                if (visible.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(
+                      vertical: 22,
+                      horizontal: 7,
+                    ),
+                    child: Column(
+                      children: [
+                        Icon(
+                          Icons.verified_user_outlined,
+                          size: 24,
+                          color: colors.onSurfaceVariant,
+                        ),
+                        const SizedBox(height: 9),
+                        Text(
+                          heading,
+                          style: type.titleSmall,
+                          textAlign: TextAlign.center,
+                        ),
+                        const SizedBox(height: 5),
+                        Text(
+                          detail,
+                          textAlign: TextAlign.center,
+                          style: type.bodySmall?.copyWith(
+                            color: colors.onSurfaceVariant,
+                            height: 1.5,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                for (final action in visible) ...[
+                  widget.approvalTile(action),
+                  const SizedBox(height: 8),
+                ],
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 
   Widget top(double width) {
     final desktop = width >= 720;
     final wide = width >= 1050;
     final busy = localBusy || locked;
+    final layoutIcon = Icon(
+      _focusMode
+          ? Icons.center_focus_strong
+          : Icons.dashboard_customize_outlined,
+      size: 17,
+      color: _focusMode ? colors.primary : null,
+    );
     return Material(
       color: colors.surfaceContainerLow,
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
         child: Row(
           children: [
             if (desktop)
-              IconButton(
+              compactIcon(
                 tooltip: leftOpen
                     ? tr('隐藏项目与会话', 'Hide projects')
                     : tr('显示项目与会话', 'Show projects'),
-                onPressed: _toggleLeft,
-                icon: Icon(
-                  leftOpen
-                      ? Icons.view_sidebar_outlined
-                      : Icons.menu_open_outlined,
-                  size: 19,
-                ),
+                action: _toggleLeft,
+                icon: leftOpen
+                    ? Icons.view_sidebar_outlined
+                    : Icons.menu_open_outlined,
+                desktop: true,
               ),
             if (wide) ...[
-              Icon(Icons.auto_awesome, size: 18, color: colors.primary),
+              const SizedBox(width: 3),
+              Image.asset(
+                'assets/axis_mark.png',
+                width: 20,
+                height: 20,
+                excludeFromSemantics: true,
+                errorBuilder: (_, _, _) =>
+                    Icon(Icons.hub_outlined, size: 18, color: colors.primary),
+              ),
               const SizedBox(width: 6),
-              const Text('Axis', style: TextStyle(fontWeight: FontWeight.w600)),
-              const SizedBox(width: 16),
+              Text(
+                'Axis',
+                style: type.titleSmall?.copyWith(fontWeight: FontWeight.w600),
+              ),
+              const SizedBox(width: 13),
             ],
             Expanded(
               child: Tooltip(
@@ -1507,9 +1767,9 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
                           ? Icons.check_circle_outline
                           : Icons.cloud_off_outlined,
                       color: widget.fresh ? colors.primary : colors.error,
-                      size: 17,
+                      size: 15,
                     ),
-                    const SizedBox(width: 6),
+                    const SizedBox(width: 5),
                     Flexible(
                       child: Text(
                         widget.fresh
@@ -1526,54 +1786,42 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
                 ),
               ),
             ),
-            const SizedBox(width: 8),
+            const SizedBox(width: 7),
             Tooltip(
               message: tr(
                 '模型调用 0 · 外部额度未查询；不会运行命令。',
                 'Model calls 0 · quotas not queried; no commands.',
               ),
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                decoration: BoxDecoration(
-                  border: Border.all(color: colors.outlineVariant),
-                  borderRadius: BorderRadius.circular(6),
-                ),
-                child: Text(tr('本地演练', 'Local demo'), style: type.labelSmall),
-              ),
-            ),
-            if (width >= 1200) ...[
-              const SizedBox(width: 9),
-              Text(
-                tr('模型调用 0', '0 model calls'),
+              child: Text(
+                width >= 1200
+                    ? tr('本地演练 · 模型调用 0', 'Local demo · 0 calls')
+                    : tr('本地演练', 'Local demo'),
                 style: type.labelSmall?.copyWith(
                   color: colors.onSurfaceVariant,
                 ),
               ),
-            ],
-            const SizedBox(width: 4),
+            ),
+            const SizedBox(width: 7),
             if (desktop && !wide)
-              IconButton(
+              compactIcon(
                 tooltip: tr('显示会话', 'Show chat'),
-                onPressed: () => selectTab(1),
-                icon: const Icon(Icons.chat_outlined, size: 19),
+                action: () => selectTab(1),
+                icon: Icons.chat_outlined,
+                desktop: true,
               ),
             if (desktop)
               TextButton.icon(
+                style: compactTextStyle(desktop: true),
                 onPressed: () => _toggleRight(wide),
-                icon: const Icon(Icons.rule, size: 18),
+                icon: const Icon(Icons.rule, size: 17),
                 label: Text('${tr('审批', 'Approvals')} ($pendingCount)'),
               ),
             if (desktop)
               PopupMenuButton<_WorkspaceLayoutAction>(
                 key: const ValueKey('axis-workspace-layout-menu'),
                 tooltip: tr('工作区布局', 'Workspace layout'),
-                icon: Icon(
-                  _focusMode
-                      ? Icons.center_focus_strong
-                      : Icons.dashboard_customize_outlined,
-                  size: 19,
-                  color: _focusMode ? colors.primary : null,
-                ),
+                padding: const EdgeInsets.all(6),
+                icon: wide ? null : layoutIcon,
                 onSelected: _chooseLayoutAction,
                 itemBuilder: (_) => [
                   PopupMenuItem(
@@ -1596,35 +1844,62 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
                       ),
                     ),
                 ],
+                // Wide desktop has a visible name, not a mystery icon.
+                child: wide
+                    ? Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 7,
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            layoutIcon,
+                            const SizedBox(width: 5),
+                            Text(tr('布局', 'Layout'), style: type.labelMedium),
+                            const SizedBox(width: 2),
+                            const Icon(Icons.expand_more, size: 14),
+                          ],
+                        ),
+                      )
+                    : null,
               ),
             if (!widget.fresh && widget.onRecoverHost != null)
-              IconButton(
+              compactIcon(
                 tooltip: tr('恢复本地主机', 'Recover local host'),
-                onPressed: widget.onRecoverHost,
-                icon: const Icon(Icons.power_settings_new, size: 19),
+                action: widget.onRecoverHost,
+                icon: Icons.power_settings_new,
+                desktop: desktop,
               ),
-            IconButton(
+            compactIcon(
               tooltip: tr('刷新主机', 'Refresh host'),
-              onPressed: widget.busy ? null : widget.onRefresh,
-              icon: const Icon(Icons.refresh, size: 19),
+              action: widget.busy ? null : widget.onRefresh,
+              icon: Icons.refresh,
+              desktop: desktop,
             ),
             if (wide)
-              TextButton.icon(
-                onPressed: busy ? null : widget.onDeveloper,
-                icon: const Icon(Icons.lan_outlined, size: 18),
-                label: Text(tr('连接与开发者工具', 'Connection & developer tools')),
+              Tooltip(
+                message: tr('连接与开发者工具', 'Connection & developer tools'),
+                child: TextButton.icon(
+                  style: compactTextStyle(desktop: true),
+                  onPressed: busy ? null : widget.onDeveloper,
+                  icon: const Icon(Icons.lan_outlined, size: 17),
+                  label: Text(tr('连接与开发者工具', 'Dev tools')),
+                ),
               )
             else
-              IconButton(
+              compactIcon(
                 tooltip: tr('连接与开发者工具', 'Connection & developer tools'),
-                onPressed: busy ? null : widget.onDeveloper,
-                icon: const Icon(Icons.lan_outlined, size: 19),
+                action: busy ? null : widget.onDeveloper,
+                icon: Icons.lan_outlined,
+                desktop: desktop,
               ),
             if (widget.onPreferences != null)
-              IconButton(
+              compactIcon(
                 tooltip: tr('设置 (⌘,)', 'Settings (⌘,)'),
-                onPressed: widget.onPreferences,
-                icon: const Icon(Icons.settings_outlined, size: 19),
+                action: widget.onPreferences,
+                icon: Icons.settings_outlined,
+                desktop: desktop,
               ),
           ],
         ),
@@ -1742,7 +2017,7 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
           SizedBox(
             key: const ValueKey('axis-projects-pane'),
             width: geometry.leftWidth,
-            child: nav(),
+            child: nav(desktop: true),
           ),
           _splitter(WorkspacePane.projects, geometry),
         ],
@@ -1753,7 +2028,7 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
           child: showReview
               ? KeyedSubtree(
                   key: const ValueKey('axis-approvals-pane'),
-                  child: approvals(),
+                  child: approvals(desktop: true),
                 )
               : KeyedSubtree(
                   key: const ValueKey('axis-chat-pane'),
@@ -1765,7 +2040,7 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
           SizedBox(
             key: const ValueKey('axis-approvals-pane'),
             width: geometry.rightWidth,
-            child: approvals(),
+            child: approvals(desktop: true),
           ),
         ],
       ],
@@ -1801,8 +2076,8 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
                           children: [
                             Expanded(
                               child: switch (tab) {
-                                0 => nav(),
-                                2 => approvals(),
+                                0 => nav(desktop: false),
+                                2 => approvals(desktop: false),
                                 _ => conversation(desktop: false),
                               },
                             ),

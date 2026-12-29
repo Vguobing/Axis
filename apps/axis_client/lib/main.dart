@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import 'package:material_ui/material_ui.dart';
@@ -25,6 +26,7 @@ class AxisApp extends StatefulWidget {
     this.useNativeCredential,
     this.credentialProvider,
     this.outboxStore,
+    this.appearanceStore,
     this.initialAddress = const String.fromEnvironment(
       'AXIS_LOCAL_ENDPOINT',
       defaultValue: 'http://127.0.0.1:8788',
@@ -37,14 +39,75 @@ class AxisApp extends StatefulWidget {
   final bool? useNativeCredential;
   final CredentialProvider? credentialProvider;
   final OutboxStore? outboxStore;
+  final AppearanceStore? appearanceStore;
   final ApiFactory apiFactory;
   @override
   State<AxisApp> createState() => _AxisAppState();
 }
 
 class _AxisAppState extends State<AxisApp> {
-  bool english = false;
-  ThemeMode mode = ThemeMode.dark;
+  final _appearance = ValueNotifier(const AxisAppearance());
+  final _appearanceFailure = ValueNotifier(false);
+  bool get english => _appearance.value.english;
+  ThemeMode get mode => _appearance.value.themeMode;
+  bool get appearanceStorageFailed => _appearanceFailure.value;
+  late final AppearanceStore? _appearanceStore =
+      widget.appearanceStore ??
+      (Platform.isMacOS ? const NativeAppearanceStore() : null);
+  int _appearanceGeneration = 0;
+  Future<void> _appearanceQueue = Future.value();
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_loadAppearance());
+  }
+
+  Future<void> _loadAppearance() async {
+    final store = _appearanceStore;
+    if (store == null) return;
+    final generation = _appearanceGeneration;
+    try {
+      final selected = await store.load();
+      if (selected != null && mounted && generation == _appearanceGeneration) {
+        setState(() => _appearance.value = selected);
+      }
+    } catch (_) {
+      /* Defaults remain usable; don't block login. */
+    }
+  }
+
+  void _changeAppearance({ThemeMode? theme, bool? language}) {
+    final generation = ++_appearanceGeneration;
+    final value = _appearance.value.copyWith(
+      themeMode: theme,
+      english: language,
+    );
+    setState(() => _appearance.value = value);
+    final store = _appearanceStore;
+    if (store == null) return;
+    // User changes take precedence over late loads; serialize saves so a
+    // slower old change cannot overwrite the latest one.
+    _appearanceQueue = _appearanceQueue.then((_) async {
+      bool saved = false;
+      try {
+        saved = await store.save(value);
+      } catch (_) {}
+      if (mounted &&
+          generation == _appearanceGeneration &&
+          appearanceStorageFailed == saved) {
+        setState(() => _appearanceFailure.value = !saved);
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _appearance.dispose();
+    _appearanceFailure.dispose();
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) => MaterialApp(
     title: '天枢 Axis',
@@ -55,8 +118,11 @@ class _AxisAppState extends State<AxisApp> {
     home: AxisHome(
       english: english,
       mode: mode,
-      onTheme: (value) => setState(() => mode = value),
-      onLanguage: () => setState(() => english = !english),
+      onTheme: (value) => _changeAppearance(theme: value),
+      onLanguage: (value) => _changeAppearance(language: value),
+      appearanceListenable: _appearance,
+      appearanceFailureListenable: _appearanceFailure,
+      appearanceStorageFailed: appearanceStorageFailed,
       apiFactory: widget.apiFactory,
       useNativeCredential: widget.useNativeCredential ?? Platform.isMacOS,
       credentialProvider: widget.credentialProvider,
@@ -75,6 +141,9 @@ class AxisHome extends StatefulWidget {
     required this.onLanguage,
     required this.mode,
     required this.onTheme,
+    this.appearanceStorageFailed = false,
+    this.appearanceListenable,
+    this.appearanceFailureListenable,
     required this.apiFactory,
     required this.useNativeCredential,
     this.credentialProvider,
@@ -89,8 +158,11 @@ class AxisHome extends StatefulWidget {
   final CredentialProvider? credentialProvider;
   final OutboxStore? outboxStore;
   final bool english;
-  final VoidCallback onLanguage;
+  final ValueChanged<bool> onLanguage;
+  final ValueListenable<AxisAppearance>? appearanceListenable;
+  final ValueListenable<bool>? appearanceFailureListenable;
   final ThemeMode mode;
+  final bool appearanceStorageFailed;
   final ValueChanged<ThemeMode> onTheme;
   final ApiFactory apiFactory;
   @override
@@ -107,6 +179,7 @@ class _AxisHomeState extends State<AxisHome> {
       name = TextEditingController(text: 'Axis device');
   final connectFocus = FocusNode(debugLabel: 'connect action');
   bool pairing = false, busy = false, fresh = false, developer = false;
+  bool showConnectionOptions = false;
   String? selectedSessionId;
   AxisApi? api;
   Json? snapshot;
@@ -144,6 +217,12 @@ class _AxisHomeState extends State<AxisHome> {
       durableBaseAllowed &&
       (!durableRequired ||
           !outbox.entries.any((entry) => entry.kind == OutboxKind.decision));
+  Set<String> get unconfirmedDecisionIds => {
+    ...pending.keys,
+    ...outbox.entries
+        .where((e) => e.kind == OutboxKind.decision)
+        .map((e) => e.target),
+  };
   bool get recoveryVisible =>
       durableRequired &&
       (!outbox.ready ||
@@ -542,10 +621,7 @@ class _AxisHomeState extends State<AxisHome> {
     setState(() {
       if (!committed || state == 'save_failed') {
         credentialNotice =
-            '${tr(
-              '已连接，但没有记住本机令牌文件。',
-              'Connected, but the local token file was not remembered.',
-            )} ${credentialReason(status?['reason'])}';
+            '${tr('已连接，但没有记住本机令牌文件。', 'Connected, but the local token file was not remembered.')} ${credentialReason(status?['reason'])}';
       } else if (state == 'restore_failed') {
         credentialNotice = tr(
           '已连接；原授权未能恢复，下次请重新选择并记住。',
@@ -558,7 +634,7 @@ class _AxisHomeState extends State<AxisHome> {
         );
       } else if (state == 'not_requested' || !rememberedCredential) {
         credentialNotice = tr(
-          '本次为单次连接，未记住文件。下次可选择「选择并记住本机令牌文件…」。',
+          '本次为单次连接，未记住文件。下次可明确选择「选择并记住文件」。',
           'This connection is one-time. Next time choose “Choose and remember local token file…” if desired.',
         );
       } else {
@@ -664,6 +740,9 @@ class _AxisHomeState extends State<AxisHome> {
           onLanguage: widget.onLanguage,
           onTheme: widget.onTheme,
           isMac: Platform.isMacOS,
+          storageFailed: widget.appearanceStorageFailed,
+          appearanceListenable: widget.appearanceListenable,
+          appearanceFailureListenable: widget.appearanceFailureListenable,
         ),
       );
     } finally {
@@ -993,10 +1072,7 @@ class _AxisHomeState extends State<AxisHome> {
                 if (state?['state'] == 'restore_failed' && mounted) {
                   setState(
                     () => credentialNotice =
-                        '${tr(
-                          '原授权无法恢复，需重新选择。',
-                          'Previous authorization could not be restored; choose again.',
-                        )} ${credentialReason(state?['reason'])}',
+                        '${tr('原授权无法恢复，需重新选择。', 'Previous authorization could not be restored; choose again.')} ${credentialReason(state?['reason'])}',
                   );
                 }
               }
@@ -1444,113 +1520,182 @@ class _AxisHomeState extends State<AxisHome> {
   Widget panel(Widget child) => Card(
     child: Padding(padding: const EdgeInsets.all(16), child: child),
   );
-  Widget connectPanel() => panel(
-    Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        section(
-          tr('连接主机', 'Connect host'),
-          tr('连接这台 Mac 的本地演练服务。', 'Connect to the demo host on this Mac.'),
-        ),
-        TextField(
-          controller: address,
-          keyboardType: TextInputType.url,
-          decoration: InputDecoration(
-            labelText: tr('主机地址', 'Host address'),
-            border: const OutlineInputBorder(),
-          ),
-        ),
-        const SizedBox(height: 12),
-        SwitchListTile(
-          value: pairing,
-          onChanged: busy || api != null
-              ? null
-              : (v) => setState(() {
-                  pairing = v;
-                  credential.clear();
-                }),
-          title: Text(tr('使用一次性配对码', 'Use one-time pairing code')),
-        ),
-        if (pairing) ...[
-          TextField(
-            controller: name,
-            decoration: InputDecoration(
-              labelText: tr('设备名称', 'Device name'),
-              border: const OutlineInputBorder(),
-            ),
-          ),
-          const SizedBox(height: 12),
-        ],
-        if (widget.useNativeCredential)
-          Text(
+  Widget connectPanel() {
+    final theme = Theme.of(context), colors = theme.colorScheme;
+    final showOptions =
+        !nativeRemember || pairing || showConnectionOptions || api != null;
+    return panel(
+      Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          section(
+            tr('连接主机', 'Connect host'),
             tr(
-              '点击连接后，由 macOS 原生安全输入框接收令牌或配对码。',
-              'Connect opens a native macOS secure credential prompt.',
-            ),
-          )
-        else
-          TextField(
-            controller: credential,
-            obscureText: true,
-            autocorrect: false,
-            enableSuggestions: false,
-            decoration: InputDecoration(
-              labelText: pairing
-                  ? tr('配对码', 'Pairing code')
-                  : tr('本机管理员令牌', 'Local admin token'),
-              border: const OutlineInputBorder(),
+              '由本地主机保管会话、权限与执行记录。',
+              'Your local host owns conversations, permissions and execution records.',
             ),
           ),
-        const SizedBox(height: 12),
-        FilledButton.icon(
-          focusNode: connectFocus,
-          onPressed: busy || api != null ? null : () => unawaited(connect()),
-          icon: const Icon(Icons.link),
-          label: Text(
-            api != null
-                ? tr('已连接', 'Connected')
-                : busy
-                ? tr('连接中', 'Connecting')
-                : tr('连接', 'Connect'),
-          ),
-        ),
-        if (nativeRemember && rememberedCredential)
-          Text(
-            tr(
-              '已找到本机文件授权，点击连接后会再次核验。',
-              'Remembered file authorization found; Connect verifies it before use.',
+          if (nativeRemember && api == null && !pairing)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(8),
+                color: colors.surfaceContainer,
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(
+                    rememberedCredential
+                        ? Icons.verified_user_outlined
+                        : Icons.lock_outline,
+                    color: colors.primary,
+                    size: 19,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      rememberedCredential
+                          ? tr(
+                              '已找到本机文件授权，点击连接后会再次核验。',
+                              'Remembered file authorization found; Connect verifies it before use.',
+                            )
+                          : tr(
+                              '第一次连接时，可选择并记住本机令牌文件。令牌原文不保存。',
+                              'On first connection, you can choose and remember the local token file. Token text is not stored.',
+                            ),
+                      style: theme.textTheme.bodySmall,
+                    ),
+                  ),
+                ],
+              ),
             ),
-            style: Theme.of(context).textTheme.bodySmall,
+          if (nativeRemember && api == null) ...[
+            const SizedBox(height: 8),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                onPressed: busy || pairing
+                    ? null
+                    : () => setState(
+                        () => showConnectionOptions = !showConnectionOptions,
+                      ),
+                icon: Icon(
+                  showOptions ? Icons.expand_less : Icons.expand_more,
+                  size: 18,
+                ),
+                label: Text(
+                  tr('连接选项 · 主机与配对', 'Connection options · host and pairing'),
+                ),
+              ),
+            ),
+          ],
+          if (!showOptions)
+            Text(
+              '${tr('主机', 'Host')}: ${address.text}',
+              style: theme.textTheme.bodySmall,
+            ),
+          if (showOptions) ...[
+            TextField(
+              controller: address,
+              keyboardType: TextInputType.url,
+              decoration: InputDecoration(
+                labelText: tr('主机地址', 'Host address'),
+                prefixIcon: const Icon(Icons.computer_outlined, size: 18),
+              ),
+            ),
+            const SizedBox(height: 8),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              value: pairing,
+              onChanged: busy || api != null
+                  ? null
+                  : (v) => setState(() {
+                      pairing = v;
+                      credential.clear();
+                      showConnectionOptions = true;
+                    }),
+              title: Text(
+                tr('使用一次性配对码', 'Use one-time pairing code'),
+                style: theme.textTheme.bodyMedium,
+              ),
+            ),
+          ],
+          if (pairing) ...[
+            TextField(
+              controller: name,
+              decoration: InputDecoration(labelText: tr('设备名称', 'Device name')),
+            ),
+            const SizedBox(height: 12),
+          ],
+          if (!widget.useNativeCredential)
+            TextField(
+              controller: credential,
+              obscureText: true,
+              autocorrect: false,
+              enableSuggestions: false,
+              decoration: InputDecoration(
+                labelText: pairing
+                    ? tr('配对码', 'Pairing code')
+                    : tr('本机管理员令牌', 'Local admin token'),
+                prefixIcon: const Icon(Icons.lock_outline, size: 18),
+              ),
+            )
+          else if (!nativeRemember || pairing)
+            Text(
+              tr(
+                '点击连接后，由 macOS 原生安全输入框接收令牌或配对码。',
+                'Connect opens a native macOS secure credential prompt.',
+              ),
+              style: theme.textTheme.bodySmall,
+            ),
+          const SizedBox(height: 18),
+          FilledButton.icon(
+            focusNode: connectFocus,
+            onPressed: busy || api != null ? null : () => unawaited(connect()),
+            icon: Icon(busy ? Icons.sync : Icons.arrow_forward, size: 18),
+            label: Text(
+              api != null
+                  ? tr('已连接', 'Connected')
+                  : busy
+                  ? tr('连接中', 'Connecting')
+                  : tr('连接', 'Connect'),
+            ),
           ),
-        if (nativeRemember && rememberedCredential)
-          TextButton.icon(
-            onPressed: busy ? null : forgetRememberedCredential,
-            icon: const Icon(Icons.lock_outline),
-            label: Text(tr('取消记住本机令牌文件', 'Forget local token file')),
-          ),
-        Text(
-          nativeRemember
-              ? tr(
-                  '首次可选择「选择并记住本机令牌文件…」，以后只需点击连接。令牌原文不保存。',
-                  'Choose and remember the local token file on first use; click Connect next time. Token text is not stored.',
-                )
-              : tr(
+          if (nativeRemember && rememberedCredential && !pairing)
+            Align(
+              alignment: Alignment.center,
+              child: TextButton.icon(
+                onPressed: busy ? null : forgetRememberedCredential,
+                icon: const Icon(Icons.lock_outline, size: 16),
+                label: Text(tr('取消记住本机令牌文件', 'Forget local token file')),
+              ),
+            ),
+          if (!nativeRemember)
+            Padding(
+              padding: const EdgeInsets.only(top: 10),
+              child: Text(
+                tr(
                   '令牌仅在运行期间保留，不写入客户端文件。',
                   'Token remains in memory only; no client file storage.',
                 ),
-          style: Theme.of(context).textTheme.bodySmall,
-        ),
-        if (credentialNotice.isNotEmpty)
-          Padding(
-            padding: const EdgeInsets.only(top: 8),
-            child: Text(
-              credentialNotice,
-              key: const ValueKey('credential-notice'),
+                style: theme.textTheme.bodySmall,
+              ),
             ),
-          ),
-      ],
-    ),
-  );
+          if (credentialNotice.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 10),
+              child: Text(
+                credentialNotice,
+                key: const ValueKey('credential-notice'),
+                style: theme.textTheme.bodySmall,
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
   Widget statePanel() => panel(
     Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1602,7 +1747,9 @@ class _AxisHomeState extends State<AxisHome> {
             ),
             if (admin)
               FilledButton.icon(
-                onPressed: busy || !fresh ? null : createDemo,
+                onPressed: busy || !fresh || !devMutationAllowed
+                    ? null
+                    : createDemo,
                 icon: const Icon(Icons.add),
                 label: Text(tr('创建演练 A/B', 'Create demo A/B')),
               ),
@@ -1633,7 +1780,9 @@ class _AxisHomeState extends State<AxisHome> {
               ),
             if (admin)
               OutlinedButton(
-                onPressed: busy || !fresh ? null : createInvite,
+                onPressed: busy || !fresh || !devMutationAllowed
+                    ? null
+                    : createInvite,
                 child: Text(tr('生成配对码', 'New pairing code')),
               ),
           ],
@@ -1663,7 +1812,9 @@ class _AxisHomeState extends State<AxisHome> {
               ),
               trailing: d['revokedAt'] == null
                   ? TextButton(
-                      onPressed: busy || !fresh ? null : () => revokeDevice(d),
+                      onPressed: busy || !fresh || !devMutationAllowed
+                          ? null
+                          : () => revokeDevice(d),
                       child: Text(tr('撤销', 'Revoke')),
                     )
                   : null,
@@ -1678,48 +1829,96 @@ class _AxisHomeState extends State<AxisHome> {
         s = a['status'] as String,
         isPending = s == 'pending',
         uncertain = pending[id];
-    return panel(
-      Column(
+    final theme = Theme.of(context), colors = theme.colorScheme;
+    final unresolved = unconfirmedDecisionIds.contains(id);
+    final waiting = isPending && unresolved;
+    final displayStatus = waiting
+        ? tr('待核实', 'Awaiting reconciliation')
+        : status(s);
+    final statusIcon = waiting
+        ? Icons.warning_amber_rounded
+        : isPending
+        ? Icons.schedule
+        : s == 'succeeded'
+        ? Icons.check_circle_outline
+        : Icons.cancel_outlined;
+    final statusColor = isPending
+        ? colors.onTertiaryContainer
+        : colors.onSurfaceVariant;
+    return Container(
+      padding: const EdgeInsets.fromLTRB(12, 12, 12, 10),
+      decoration: BoxDecoration(
+        color: colors.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: colors.outlineVariant),
+      ),
+      child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Row(
+          Text(
+            title(a),
+            style: theme.textTheme.titleMedium?.copyWith(
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(height: 7),
+          Wrap(
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 6,
+            runSpacing: 4,
             children: [
-              Expanded(
-                child: Text(
-                  title(a),
-                  style: Theme.of(context).textTheme.titleMedium,
-                ),
-              ),
-              Chip(
-                label: Text(
-                  isPending && uncertain != null
-                      ? tr('待核实', 'Awaiting reconciliation')
-                      : status(s),
+              Icon(statusIcon, size: 15, color: statusColor),
+              Text(
+                displayStatus,
+                style: theme.textTheme.labelMedium?.copyWith(
+                  color: statusColor,
                 ),
               ),
             ],
           ),
+          const SizedBox(height: 9),
           Text(
             tr(
               '只保存一条本地演练记录，不运行命令。',
               'Saves one local demo record; runs no command.',
             ),
+            style: theme.textTheme.bodySmall,
           ),
+          const SizedBox(height: 4),
           if (isPending)
             Text(
-              uncertain == null
+              !unresolved
                   ? tr('等待你的决定 · 尚未执行', 'Awaiting your decision · not executed')
                   : tr(
                       '原审批结果待核实，以主机为准。',
                       'Prior decision needs reconciliation with host.',
                     ),
-              style: Theme.of(context).textTheme.bodySmall,
+              style: theme.textTheme.bodySmall,
             )
           else
             Text(
               '${tr('执行次数', 'Effect count')}: ${a['effectCount']} · Rev ${a['revision']}',
-              style: Theme.of(context).textTheme.bodySmall,
+              style: theme.textTheme.bodySmall,
             ),
+          if (unresolved)
+            Padding(
+              padding: const EdgeInsets.only(top: 9),
+              child: Text(
+                isPending
+                    ? tr(
+                        '请求结果可能未知，只可按原决定重试；先同步。',
+                        'Unknown response; refresh then retry same decision only.',
+                      )
+                    : tr(
+                        '主机已记录终态，原决定待核实，请同步。',
+                        'Host recorded a terminal state; refresh to reconcile the original decision.',
+                      ),
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: colors.onTertiaryContainer,
+                ),
+              ),
+            ),
+          const SizedBox(height: 5),
           Align(
             alignment: Alignment.centerLeft,
             child: TextButton.icon(
@@ -1740,19 +1939,16 @@ class _AxisHomeState extends State<AxisHome> {
                   ],
                 ),
               ),
+              style: TextButton.styleFrom(
+                foregroundColor: colors.onSurfaceVariant,
+                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+              ),
               icon: const Icon(Icons.info_outline, size: 15),
               label: Text(tr('查看详情', 'Details')),
             ),
           ),
-          if (isPending) ...[
-            const SizedBox(height: 12),
-            if (uncertain != null)
-              Text(
-                tr(
-                  '请求结果可能未知，只可按原决定重试；先同步。',
-                  'Unknown response; refresh then retry same decision only.',
-                ),
-              ),
+          if (isPending && (!unresolved || uncertain != null)) ...[
+            const Divider(height: 13),
             Wrap(
               spacing: 8,
               runSpacing: 8,
@@ -1826,13 +2022,17 @@ class _AxisHomeState extends State<AxisHome> {
             : AppBar(
                 title: Row(
                   children: [
-                    Icon(
-                      Icons.auto_awesome,
-                      size: 19,
-                      color: Theme.of(context).colorScheme.primary,
+                    Image.asset(
+                      'assets/axis_mark.png',
+                      width: 23,
+                      height: 23,
+                      excludeFromSemantics: true,
                     ),
                     const SizedBox(width: 8),
-                    const Text('天枢 Axis'),
+                    Text(
+                      '天枢 Axis',
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
                   ],
                 ),
                 actions: [
@@ -1847,7 +2047,7 @@ class _AxisHomeState extends State<AxisHome> {
                     icon: const Icon(Icons.settings_outlined, size: 20),
                   ),
                   TextButton(
-                    onPressed: widget.onLanguage,
+                    onPressed: () => widget.onLanguage(!widget.english),
                     child: Text(tr('EN', '中文')),
                   ),
                 ],
@@ -1864,14 +2064,17 @@ class _AxisHomeState extends State<AxisHome> {
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
                             SizedBox(height: c.maxHeight > 640 ? 42 : 8),
-                            Icon(
-                              Icons.auto_awesome,
-                              color: Theme.of(context).colorScheme.primary,
-                              size: 36,
+                            Center(
+                              child: Image.asset(
+                                'assets/axis_mark.png',
+                                width: 60,
+                                height: 60,
+                                excludeFromSemantics: true,
+                              ),
                             ),
                             const SizedBox(height: 14),
                             Text(
-                              tr('你的 AI 工作台', 'Your AI workspace'),
+                              tr('天枢工作台', 'Axis workspace'),
                               textAlign: TextAlign.center,
                               style: Theme.of(context).textTheme.headlineSmall
                                   ?.copyWith(fontWeight: FontWeight.w600),
@@ -1879,8 +2082,8 @@ class _AxisHomeState extends State<AxisHome> {
                             const SizedBox(height: 8),
                             Text(
                               tr(
-                                '一个地方，管理项目、会话与审批。',
-                                'One place for projects, conversations and approvals.',
+                                '连接你的电脑，继续管理项目、会话与审批。',
+                                'Connect your computer to manage projects, conversations and approvals.',
                               ),
                               textAlign: TextAlign.center,
                               style: Theme.of(context).textTheme.bodyMedium,
@@ -1889,21 +2092,64 @@ class _AxisHomeState extends State<AxisHome> {
                             if (Platform.isMacOS &&
                                 widget.useNativeCredential &&
                                 widget.autoLaunchLocalHost) ...[
-                              OutlinedButton.icon(
-                                onPressed: launchBusy || busy
-                                    ? null
-                                    : launchLocalHost,
-                                icon: const Icon(
-                                  Icons.power_settings_new,
-                                  size: 18,
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: 8,
                                 ),
-                                label: Text(tr('启动本地主机', 'Start local host')),
-                              ),
-                              const SizedBox(height: 8),
-                              Text(
-                                hostLaunchHint,
-                                style: Theme.of(context).textTheme.bodySmall,
-                                textAlign: TextAlign.center,
+                                decoration: BoxDecoration(
+                                  color: Theme.of(context)
+                                      .colorScheme
+                                      .surfaceContainerLow,
+                                  borderRadius: BorderRadius.circular(8),
+                                  border: Border.all(
+                                    color: Theme.of(context)
+                                        .colorScheme
+                                        .outlineVariant,
+                                  ),
+                                ),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Row(
+                                      children: [
+                                        const Icon(
+                                          Icons.computer_outlined,
+                                          size: 18,
+                                        ),
+                                        const SizedBox(width: 8),
+                                        Expanded(
+                                          child: Text(
+                                            tr('本地主机', 'Local host'),
+                                            style: Theme.of(context)
+                                                .textTheme
+                                                .titleMedium,
+                                          ),
+                                        ),
+                                        TextButton(
+                                          onPressed: launchBusy || busy
+                                              ? null
+                                              : launchLocalHost,
+                                          child: Text(
+                                            tr('启动本地主机', 'Start local host'),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                    Padding(
+                                      padding: const EdgeInsets.only(
+                                        left: 26,
+                                        bottom: 4,
+                                      ),
+                                      child: Text(
+                                        hostLaunchHint,
+                                        style: Theme.of(context)
+                                            .textTheme
+                                            .bodySmall,
+                                      ),
+                                    ),
+                                  ],
+                                ),
                               ),
                               const SizedBox(height: 12),
                             ],
@@ -1921,8 +2167,8 @@ class _AxisHomeState extends State<AxisHome> {
                             const SizedBox(height: 16),
                             Text(
                               tr(
-                                '首次连接仍需本机令牌（不是 API Key）。如启动器不可用，可用 scripts/launch-local-demo.command。实体手机连接仍在开发。',
-                                'First connection still requires a local token (not an API key). If the launcher is unavailable, use scripts/launch-local-demo.command. Physical phone connection is in development.',
+                                '本地演练 · 无需 API Key · 实体手机连接仍在开发',
+                                'Local demo · no API key · physical phone connection in development',
                               ),
                               style: Theme.of(context).textTheme.bodySmall,
                               textAlign: TextAlign.center,
@@ -1962,6 +2208,7 @@ class _AxisHomeState extends State<AxisHome> {
                         child: AxisWorkbench(
                           data: workbench!,
                           mutationsAllowed: newWorkspaceAllowed,
+                          unconfirmedDecisionIds: unconfirmedDecisionIds,
                           english: widget.english,
                           fresh: fresh,
                           busy: busy,
@@ -1973,6 +2220,11 @@ class _AxisHomeState extends State<AxisHome> {
                           notice: [
                             message,
                             credentialNotice,
+                            if (unconfirmedDecisionIds.isNotEmpty)
+                              tr(
+                                '还有待核实审批，请先同步或查看恢复面板。',
+                                'Unconfirmed approval: refresh or review recovery panel first.',
+                              ),
                           ].where((s) => s.isNotEmpty).join('\n'),
                           onSelect: selectSession,
                           onCreateProject: createProject,

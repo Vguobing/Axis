@@ -16,6 +16,11 @@ Future<void> fixture(
   ValueNotifier<String>? selectedSession,
   WorkspaceLayoutStore? layoutStore,
   List<Map<String, dynamic>>? messages,
+  List<Map<String, dynamic>>? actions,
+  Widget Function(Map<String, dynamic>)? approvalTile,
+  String? firstProjectName,
+  String? firstSessionTitle,
+  Set<String> unconfirmedDecisionIds = const {},
   bool english = false,
   double? allocatedWidth,
 }) async {
@@ -32,16 +37,20 @@ Future<void> fixture(
             final workbench = AxisWorkbench(
               data: {
                 'projects': [
-                  {'id': 'p1', 'name': '产品练习'},
+                  {'id': 'p1', 'name': firstProjectName ?? '产品练习'},
                   {'id': 'p2', 'name': '知识整理'},
                 ],
                 'sessions': [
                   {
                     'id': 's1',
                     'projectId': 'p1',
-                    'title': '第一条演练会话',
+                    'title': firstSessionTitle ?? '第一条演练会话',
                     'messageCount': messages?.length ?? 1,
-                    'pendingCount': 1,
+                    'pendingCount':
+                        actions
+                            ?.where((a) => a['status'] == 'pending')
+                            .length ??
+                        1,
                   },
                   {
                     'id': 's2',
@@ -64,11 +73,14 @@ Future<void> fixture(
                     [
                       {'id': 'msg', 'body': '演练消息内容', 'role': 'assistant'},
                     ],
-                'actions': [
-                  {'id': 'a1', 'status': 'pending'},
-                ],
+                'actions':
+                    actions ??
+                    [
+                      {'id': 'a1', 'status': 'pending'},
+                    ],
               },
               english: english,
+              unconfirmedDecisionIds: unconfirmedDecisionIds,
               layoutStore: layoutStore,
               fresh: true,
               busy: false,
@@ -92,7 +104,7 @@ Future<void> fixture(
                   (_, _) async => const MutationOutcome.confirmed(true),
               onRefresh: () {},
               onDeveloper: () {},
-              approvalTile: (_) => const Text('演练审批证据'),
+              approvalTile: approvalTile ?? (_) => const Text('演练审批证据'),
             );
             return allocatedWidth == null
                 ? workbench
@@ -168,7 +180,12 @@ void main() {
           return const MutationOutcome.confirmed(true);
         },
       );
-      await tester.tap(find.byTooltip('复制消息'));
+      final copy = find.byTooltip('复制消息');
+      expect(
+        tester.getCenter(copy).dy,
+        lessThan(tester.getCenter(find.text('演练消息内容')).dy),
+      );
+      await tester.tap(copy);
       await tester.pumpAndSettle();
       expect(copied, ['演练消息内容']);
       expect(sent, isEmpty);
@@ -318,7 +335,7 @@ void main() {
           };
         },
       );
-      await tester.tap(find.text('新建演练项目'));
+      await tester.tap(find.byKey(const ValueKey('create-demo-project')));
       await tester.pumpAndSettle();
       final name = find.descendant(
         of: find.byType(AlertDialog),
@@ -328,7 +345,7 @@ void main() {
       await tester.tap(find.widgetWithText(FilledButton, '创建'));
       await tester.pumpAndSettle();
       expect(find.text('重试创建项目'), findsNothing);
-      await tester.tap(find.text('新建演练项目'));
+      await tester.tap(find.byKey(const ValueKey('create-demo-project')));
       await tester.pumpAndSettle();
       expect(tester.widget<TextField>(name).controller!.text, '原项目名');
       await tester.enterText(name, '修改项目名');
@@ -348,6 +365,185 @@ void main() {
       expect(approvals, hasLength(3));
       expect(approvals[2], approvals[0]);
       expect(find.text('创建演练审批'), findsOneWidget);
+    },
+  );
+  testWidgets(
+    'compact sidebar creates inline, shows full clipped names and clears real search',
+    (tester) async {
+      final longProject =
+          'A deliberately long project title for the actual narrow sidebar';
+      final longSession =
+          'A long conversation title that should never collide with the neighboring panel';
+      await fixture(
+        tester,
+        const Size(1050, 690),
+        english: true,
+        firstProjectName: longProject,
+        firstSessionTitle: longSession,
+      );
+      final project = find.byKey(const ValueKey('create-demo-project'));
+      final session = find.byKey(const ValueKey('create-demo-session'));
+      expect(project, findsOneWidget);
+      expect(session, findsOneWidget);
+      expect(find.byTooltip('New demo project'), findsOneWidget);
+      expect(find.byTooltip('New conversation'), findsOneWidget);
+      expect(
+        tester.getCenter(project).dy,
+        closeTo(tester.getCenter(find.text('Projects')).dy, 2),
+      );
+      expect(
+        tester.getCenter(session).dy,
+        closeTo(tester.getCenter(find.text('Conversations')).dy, 2),
+      );
+      expect(find.text('Layout'), findsOneWidget);
+      expect(
+        find.byWidgetPredicate((w) => w is Tooltip && w.message == longProject),
+        findsWidgets,
+      );
+      expect(
+        find.byWidgetPredicate((w) => w is Tooltip && w.message == longSession),
+        findsWidgets,
+      );
+      final search = find.byKey(const ValueKey('workspace-search'));
+      await tester.enterText(search, 'not-in-this-list');
+      await tester.pumpAndSettle();
+      expect(find.text('No matching projects or chats'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('clear-workspace-search')));
+      await tester.pumpAndSettle();
+      expect(tester.widget<TextField>(search).controller!.text, isEmpty);
+      expect(find.text(longProject), findsWidgets);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'inspector filters authoritative actions without changing requests and shows results again',
+    (tester) async {
+      final pending = {
+        'id': 'pending-one',
+        'status': 'pending',
+        'realLabel': '真实待处理审批',
+      };
+      final approved = {
+        'id': 'approved-one',
+        'status': 'succeeded',
+        'realLabel': '真实批准结果',
+      };
+      final rejected = {
+        'id': 'rejected-one',
+        'status': 'rejected',
+        'realLabel': '真实拒绝结果',
+      };
+      int called = 0;
+      await fixture(
+        tester,
+        const Size(1250, 850),
+        actions: [pending, approved, rejected],
+        approvalTile: (a) => Text(
+          a['realLabel'] as String,
+          key: ValueKey<String>(a['id'] as String),
+        ),
+        approve: (_, _) async {
+          called++;
+          return const MutationOutcome.confirmed(true);
+        },
+      );
+      expect(find.byKey(const ValueKey('pending-one')), findsOneWidget);
+      expect(find.byKey(const ValueKey('approved-one')), findsOneWidget);
+      expect(find.byKey(const ValueKey('rejected-one')), findsOneWidget);
+      expect(find.text('3 条记录'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('inspector-pending')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('pending-one')), findsOneWidget);
+      expect(find.byKey(const ValueKey('approved-one')), findsNothing);
+      expect(find.byKey(const ValueKey('rejected-one')), findsNothing);
+      expect(find.text('审批 (1)'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('inspector-all')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('approved-one')), findsOneWidget);
+      expect(find.byKey(const ValueKey('rejected-one')), findsOneWidget);
+      expect(called, 0);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'pending filter and count include unresolved local terminal decision exactly once',
+    (tester) async {
+      await fixture(
+        tester,
+        const Size(1250, 850),
+        actions: [
+          {'id': 'pending', 'status': 'pending'},
+          {'id': 'uncertain', 'status': 'succeeded'},
+          {'id': 'other', 'status': 'rejected'},
+        ],
+        unconfirmedDecisionIds: {'pending', 'uncertain', 'not-current'},
+        approvalTile: (a) => Text(a['id'] as String),
+      );
+      expect(find.text('审批 (2)'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('inspector-pending')));
+      await tester.pumpAndSettle();
+      expect(find.text('待处理 (2)'), findsOneWidget);
+      expect(find.text('pending'), findsOneWidget);
+      expect(find.text('uncertain'), findsOneWidget);
+      expect(find.text('other'), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'compact keyboard preserves retry original approval key and binding',
+    (tester) async {
+      final requests = <(String, String)>[];
+      await fixture(
+        tester,
+        const Size(390, 844),
+        approve: (sid, key) async {
+          requests.add((sid, key));
+          return requests.length == 1
+              ? const MutationOutcome.unknown()
+              : const MutationOutcome.confirmed(true);
+        },
+      );
+      await tester.tap(find.text('创建演练审批'));
+      await tester.pumpAndSettle();
+      expect(requests, hasLength(1));
+      tester.view.viewInsets = const FakeViewPadding(bottom: 420);
+      addTearDown(tester.view.resetViewInsets);
+      await tester.pumpAndSettle();
+      final retry = find.text('重试原审批请求');
+      expect(retry.hitTestable(), findsOneWidget);
+      await tester.tap(retry);
+      await tester.pumpAndSettle();
+      expect(requests, hasLength(2));
+      expect(requests.last, requests.first);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'mobile pending inspector empty state distinguishes recorded terminal results',
+    (tester) async {
+      await fixture(
+        tester,
+        const Size(390, 844),
+        actions: [
+          {'id': 'finished', 'status': 'succeeded'},
+        ],
+        approvalTile: (_) => const Text('真实已完成演练'),
+      );
+      await tester.tap(find.text('审批'));
+      await tester.pumpAndSettle();
+      expect(find.text('真实已完成演练'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('inspector-pending')));
+      await tester.pumpAndSettle();
+      expect(find.text('暂无待处理审批'), findsOneWidget);
+      expect(find.text('真实已完成演练'), findsNothing);
+      await tester.tap(find.byKey(const ValueKey('inspector-all')));
+      await tester.pumpAndSettle();
+      expect(find.text('真实已完成演练'), findsOneWidget);
+      expect(tester.takeException(), isNull);
     },
   );
 }
