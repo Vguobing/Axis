@@ -1,4 +1,5 @@
 import 'package:axis_client/workbench.dart';
+import 'package:axis_client/workspace_layout.dart';
 import 'package:axis_client/mutation_recovery.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -13,6 +14,10 @@ Future<void> fixture(
   DemoApproval? approve,
   ValueChanged<String>? select,
   ValueNotifier<String>? selectedSession,
+  WorkspaceLayoutStore? layoutStore,
+  List<Map<String, dynamic>>? messages,
+  bool english = false,
+  double? allocatedWidth,
 }) async {
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
@@ -23,68 +28,78 @@ Future<void> fixture(
       home: Scaffold(
         body: ListenableBuilder(
           listenable: selectedSession ?? ValueNotifier<String>('s1'),
-          builder: (context, _) => AxisWorkbench(
-            data: {
-              'projects': [
-                {'id': 'p1', 'name': '产品练习'},
-                {'id': 'p2', 'name': '知识整理'},
-              ],
-              'sessions': [
-                {
-                  'id': 's1',
-                  'projectId': 'p1',
-                  'title': '第一条演练会话',
-                  'messageCount': 1,
-                  'pendingCount': 1,
-                },
-                {
-                  'id': 's2',
-                  'projectId': 'p1',
-                  'title': '验证小任务',
-                  'messageCount': 0,
-                  'pendingCount': 0,
-                },
-                {
-                  'id': 's3',
-                  'projectId': 'p2',
-                  'title': '文档计划',
-                  'messageCount': 0,
-                  'pendingCount': 0,
-                },
-              ],
-              'selectedSessionId': selectedSession?.value ?? 's1',
-              'messages': [
-                {'id': 'msg', 'body': '演练消息内容', 'role': 'assistant'},
-              ],
-              'actions': [
-                {'id': 'a1', 'status': 'pending'},
-              ],
-            },
-            english: false,
-            fresh: true,
-            busy: false,
-            admin: true,
-            deviceName: 'QA',
-            host: 'http://127.0.0.1:9001',
-            sequence: 1,
-            notice: '',
-            onSelect: select ?? (_) {},
-            onCreateProject:
-                createProject ??
-                (_, _) async => const MutationOutcome.unknown(),
-            onCreateSession:
-                createSession ??
-                (_, _, _) async => const MutationOutcome.unknown(),
-            onSend:
-                send ??
-                (_, _, _) async => const MutationOutcome.confirmed(true),
-            onRequestApproval:
-                approve ??
-                (_, _) async => const MutationOutcome.confirmed(true),
-            onRefresh: () {},
-            onDeveloper: () {},
-            approvalTile: (_) => const Text('演练审批证据'),
-          ),
+          builder: (context, _) {
+            final workbench = AxisWorkbench(
+              data: {
+                'projects': [
+                  {'id': 'p1', 'name': '产品练习'},
+                  {'id': 'p2', 'name': '知识整理'},
+                ],
+                'sessions': [
+                  {
+                    'id': 's1',
+                    'projectId': 'p1',
+                    'title': '第一条演练会话',
+                    'messageCount': messages?.length ?? 1,
+                    'pendingCount': 1,
+                  },
+                  {
+                    'id': 's2',
+                    'projectId': 'p1',
+                    'title': '验证小任务',
+                    'messageCount': 0,
+                    'pendingCount': 0,
+                  },
+                  {
+                    'id': 's3',
+                    'projectId': 'p2',
+                    'title': '文档计划',
+                    'messageCount': 0,
+                    'pendingCount': 0,
+                  },
+                ],
+                'selectedSessionId': selectedSession?.value ?? 's1',
+                'messages':
+                    messages ??
+                    [
+                      {'id': 'msg', 'body': '演练消息内容', 'role': 'assistant'},
+                    ],
+                'actions': [
+                  {'id': 'a1', 'status': 'pending'},
+                ],
+              },
+              english: english,
+              layoutStore: layoutStore,
+              fresh: true,
+              busy: false,
+              admin: true,
+              deviceName: 'QA',
+              host: 'http://127.0.0.1:9001',
+              sequence: 1,
+              notice: '',
+              onSelect: select ?? (_) {},
+              onCreateProject:
+                  createProject ??
+                  (_, _) async => const MutationOutcome.unknown(),
+              onCreateSession:
+                  createSession ??
+                  (_, _, _) async => const MutationOutcome.unknown(),
+              onSend:
+                  send ??
+                  (_, _, _) async => const MutationOutcome.confirmed(true),
+              onRequestApproval:
+                  approve ??
+                  (_, _) async => const MutationOutcome.confirmed(true),
+              onRefresh: () {},
+              onDeveloper: () {},
+              approvalTile: (_) => const Text('演练审批证据'),
+            );
+            return allocatedWidth == null
+                ? workbench
+                : Center(
+                    child: SizedBox(width: allocatedWidth, child: workbench),
+                  );
+          },
         ),
       ),
     ),

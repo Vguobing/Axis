@@ -59,7 +59,7 @@ async function phase(name,deviceId,credential){
     '--dart-define=AXIS_TEST_URL=http://127.0.0.1:'+server.address().port,
     '--dart-define=AXIS_TEST_PHASE='+name,'--dart-define=AXIS_TEST_CREDENTIAL='+credential,...(visualDir?['--dart-define=AXIS_QA_SCREENSHOT_DIR='+visualDir]:[])],{phaseName:name});
   if(visualDir){
-    const expected=name==='mac'?['mac-workbench','mac-settings']:name==='ios'?['ios-chat','ios-approval']:[];
+    const expected=name==='mac'?['mac-workbench','mac-resized','mac-focus','mac-settings']:name==='ios'?['ios-chat','ios-approval']:[];
     for(const capture of expected){
       const file='axis-qa-'+capture+'.png';
       let bytes;

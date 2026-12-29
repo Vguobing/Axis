@@ -11,4 +11,5 @@ node --test tests/*.test.mjs
 if [[ "$(uname -s)" == Darwin ]]; then
   bash scripts/macos-credential-scope-test.sh
   bash scripts/macos-outbox-test.sh
+  bash scripts/macos-workspace-layout-test.sh
 fi

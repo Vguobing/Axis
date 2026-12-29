@@ -582,9 +582,77 @@ struct AxisMetadataOutboxStore {
   }
 }
 
+
+/// Non-sensitive desktop geometry only. This is a local visual preference,
+/// not an outbox, credential store, host state or durable database.
+struct AxisWorkspaceLayout {
+  let leftWidth: Double
+  let rightWidth: Double
+  let leftOpen: Bool
+  let rightOpen: Bool
+
+  static let version = 1
+  private static let schema: Set<String> = ["version", "leftWidth", "rightWidth", "leftOpen", "rightOpen"]
+
+  // NSNumber bridges both numbers and Boolean values from Flutter and
+  // UserDefaults. Check CFBoolean explicitly; never accept 1 for true or
+  // true for a width.
+  private static func finiteNumber(_ value: Any?) -> Double? {
+    guard let number = value as? NSNumber,
+          CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
+    let n = number.doubleValue
+    return n.isFinite ? n : nil
+  }
+
+  private static func boolean(_ value: Any?) -> Bool? {
+    guard let number = value as? NSNumber,
+          CFGetTypeID(number) == CFBooleanGetTypeID() else { return nil }
+    return number.boolValue
+  }
+
+  static func parse(_ value: Any?) -> Self? {
+    guard let fields = value as? [String: Any], Set(fields.keys) == schema,
+          finiteNumber(fields["version"]) == Double(version),
+          let left = finiteNumber(fields["leftWidth"]), (200...420).contains(left),
+          let right = finiteNumber(fields["rightWidth"]), (250...480).contains(right),
+          let leftOpen = boolean(fields["leftOpen"]), let rightOpen = boolean(fields["rightOpen"])
+    else { return nil }
+    return Self(leftWidth: left, rightWidth: right, leftOpen: leftOpen, rightOpen: rightOpen)
+  }
+
+  var dictionary: [String: Any] {
+    ["version": Self.version, "leftWidth": leftWidth, "rightWidth": rightWidth,
+     "leftOpen": leftOpen, "rightOpen": rightOpen]
+  }
+}
+
+struct AxisWorkspaceLayoutPreferences {
+  static let key = "axis.workspace.layout.v1"
+  private let defaults: UserDefaults
+
+  init(defaults: UserDefaults = .standard) { self.defaults = defaults }
+
+  func load() -> [String: Any]? {
+    // Missing/corrupt/unknown-version preference is harmless: Flutter
+    // chooses its default view. Nothing else is read or silently deleted.
+    AxisWorkspaceLayout.parse(defaults.object(forKey: Self.key))?.dictionary
+  }
+
+  func save(_ value: Any?) -> Bool {
+    guard let layout = AxisWorkspaceLayout.parse(value) else { return false }
+    defaults.set(layout.dictionary, forKey: Self.key)
+    // Accepted by app-local UserDefaults, NOT a database/fsync or
+    // power-loss durability promise; normal GUI preferences may be lost
+    // if the process dies before the OS flushes them.
+    return true
+  }
+}
+
 #if !AXIS_CREDENTIAL_TEST
 class MainFlutterWindow: NSWindow {
   private var credentialChannel: FlutterMethodChannel?
+  private var workspaceLayoutChannel: FlutterMethodChannel?
+  private let workspaceLayoutPreferences = AxisWorkspaceLayoutPreferences()
   private var hostChannel: FlutterMethodChannel?
   private var outboxChannel: FlutterMethodChannel?
   private let outboxStore = AxisMetadataOutboxStore()
@@ -652,7 +720,36 @@ class MainFlutterWindow: NSWindow {
     let h = min(CGFloat(820), max(CGFloat(500), visible.height - 60))
     let frame = NSRect(x: visible.midX - w / 2, y: visible.midY - h / 2, width: w, height: h)
     self.setFrame(frame, display: true)
+    // Permit true responsive resizing down to a readable single-column
+    // viewport, instead of allowing unusable zero-sized native windows.
+    self.contentMinSize = NSSize(width: 390, height: 500)
     RegisterGeneratedPlugins(registry: flutterViewController)
+
+    // Isolated channel: only validated, non-sensitive layout geometry can
+    // reach this fixed app-sandbox preference. No user file/path access.
+    let layout = FlutterMethodChannel(name: "axis/workspace-layout",
+                                     binaryMessenger: flutterViewController.engine.binaryMessenger)
+    workspaceLayoutChannel = layout
+    layout.setMethodCallHandler { [weak self] call, result in
+      guard let self = self else {
+        result(call.method == "save" ? false : nil)
+        return
+      }
+      DispatchQueue.main.async {
+        switch call.method {
+        case "load":
+          guard call.arguments == nil || call.arguments is NSNull else {
+            result(nil)
+            return
+          }
+          result(self.workspaceLayoutPreferences.load())
+        case "save":
+          result(self.workspaceLayoutPreferences.save(call.arguments))
+        default:
+          result(FlutterMethodNotImplemented)
+        }
+      }
+    }
 
     // Native secure prompt avoids the FlutterMacOS accessibility bridge's
     // text-editing crash. Bookmark persistence is opt-in and exact-file only.

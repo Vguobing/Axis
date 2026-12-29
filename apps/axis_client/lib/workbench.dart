@@ -1,10 +1,13 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart'
+    show defaultTargetPlatform, TargetPlatform;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'axis_api.dart';
 import 'mutation_recovery.dart';
+import 'workspace_layout.dart';
 
 typedef CreateProject = Future<MutationOutcome<String>> Function(
   String name,
@@ -56,6 +59,7 @@ class AxisWorkbench extends StatefulWidget {
     required this.onDeveloper,
     this.onPreferences,
     this.onRecoverHost,
+    this.layoutStore,
     required this.approvalTile,
   });
   final Json data;
@@ -69,6 +73,7 @@ class AxisWorkbench extends StatefulWidget {
   final DemoApproval onRequestApproval;
   final VoidCallback onRefresh, onDeveloper;
   final VoidCallback? onPreferences, onRecoverHost;
+  final WorkspaceLayoutStore? layoutStore;
   final Widget Function(Json) approvalTile;
   @override
   State<AxisWorkbench> createState() => _AxisWorkbenchState();
@@ -79,9 +84,185 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
   final composerFocus = FocusNode();
   final searchController = TextEditingController();
   final searchFocus = FocusNode();
-  final messageScroll = ScrollController(keepScrollOffset: false);
-  bool leftOpen = true;
-  bool rightOpen = true;
+  final messageScroll = ScrollController();
+  final _layoutPages = PageStorageBucket();
+  WorkspaceLayout _layout = WorkspaceLayout.defaults;
+  late final WorkspaceLayoutStore? _layoutStore = _workspaceStore();
+
+  WorkspaceLayoutStore? _workspaceStore() {
+    final store =
+        widget.layoutStore ??
+        (defaultTargetPlatform == TargetPlatform.macOS
+            ? const NativeWorkspaceLayoutStore()
+            : null);
+    return store == null ? null : serializedWorkspaceLayoutStore(store);
+  }
+
+  bool _focusMode = false;
+  int? _focusReturnTab;
+  int _layoutGeneration = 0;
+  int _saveGeneration = 0;
+  bool _layoutStorageFailed = false;
+  WorkspaceLayout? _resizeStart;
+  bool get leftOpen => _layout.leftOpen && !_focusMode;
+  bool get rightOpen => _layout.rightOpen && !_focusMode;
+
+  Future<void> _loadWorkspaceLayout() async {
+    final store = _layoutStore;
+    if (store == null) return;
+    final generation = _layoutGeneration;
+    try {
+      final saved = await store.load();
+      if (mounted && generation == _layoutGeneration && saved != null) {
+        setState(() => _layout = saved);
+      }
+    } catch (_) {
+      // Presentation preferences must never block the workbench.
+      if (mounted && generation == _layoutGeneration) {
+        setState(() => _layoutStorageFailed = true);
+      }
+    }
+  }
+
+  void _saveWorkspaceLayout() {
+    final store = _layoutStore;
+    if (store == null) return;
+    final value = _layout;
+    final generation = ++_saveGeneration;
+    // The store shares a serial queue across widget lifetimes. Enqueue now
+    // so a remounted workbench cannot load before an old State's pending save.
+    unawaited(_observeLayoutSave(store, value, generation));
+  }
+
+  Future<void> _observeLayoutSave(
+    WorkspaceLayoutStore store,
+    WorkspaceLayout value,
+    int generation,
+  ) async {
+    var failed = false;
+    try {
+      await store.save(value);
+    } catch (_) {
+      failed = true;
+    }
+    if (mounted &&
+        generation == _saveGeneration &&
+        failed != _layoutStorageFailed) {
+      setState(() => _layoutStorageFailed = failed);
+    }
+  }
+
+  void _changeWorkspaceLayout(
+    WorkspaceLayout next, {
+    bool exitFocus = false,
+    int? nextTab,
+  }) {
+    _layoutGeneration++;
+    final changed = next != _layout;
+    setState(() {
+      _layout = next;
+      if (exitFocus) {
+        _focusMode = false;
+        _focusReturnTab = null;
+      }
+      if (nextTab != null) tab = nextTab;
+    });
+    if (changed) _saveWorkspaceLayout();
+  }
+
+  void _toggleLeft() => _changeWorkspaceLayout(
+    _layout.copyWith(leftOpen: !leftOpen),
+    exitFocus: _focusMode,
+  );
+
+  void _toggleRight(bool wide) {
+    if (wide) {
+      _changeWorkspaceLayout(
+        _layout.copyWith(rightOpen: !rightOpen),
+        exitFocus: _focusMode,
+      );
+    } else {
+      if (_focusMode) {
+        setState(() {
+          _focusMode = false;
+          _focusReturnTab = null;
+          tab = 2;
+        });
+      } else {
+        selectTab(tab == 2 ? 1 : 2);
+      }
+    }
+  }
+
+  void _chooseLayoutAction(_WorkspaceLayoutAction action) {
+    switch (action) {
+      case _WorkspaceLayoutAction.focus:
+        // Transient focus must not prevent a late base preference load.
+        // Its open/width settings can apply quietly behind the hidden panels.
+        setState(() {
+          if (_focusMode) {
+            _focusMode = false;
+            tab = _focusReturnTab ?? 1;
+            _focusReturnTab = null;
+          } else {
+            _focusReturnTab = tab;
+            _focusMode = true;
+            tab = 1;
+          }
+        });
+      case _WorkspaceLayoutAction.reset:
+        // Reset is an explicit user choice even if default widths are already
+        // visible (e.g. a slow saved layout has not loaded yet).
+        final changed = _layout != WorkspaceLayout.defaults;
+        _changeWorkspaceLayout(
+          WorkspaceLayout.defaults,
+          exitFocus: true,
+          nextTab: 1,
+        );
+        if (!changed) _saveWorkspaceLayout();
+    }
+  }
+
+  void _beginResize() {
+    _layoutGeneration++;
+    _resizeStart = _layout;
+  }
+
+  void _resize(
+    WorkspacePane pane,
+    double delta,
+    double viewportWidth, {
+    bool save = false,
+  }) {
+    final geometry = _layout.resolve(viewportWidth, focus: _focusMode);
+    final next = _layout.resize(pane, delta, geometry);
+    if (next == _layout) return;
+    if (save) {
+      _changeWorkspaceLayout(next);
+    } else {
+      _layoutGeneration++;
+      setState(() => _layout = next);
+    }
+  }
+
+  void _endResize({bool cancelled = false}) {
+    final before = _resizeStart;
+    _resizeStart = null;
+    if (before == null || before == _layout) return;
+    if (cancelled) {
+      setState(() => _layout = before);
+    } else {
+      _saveWorkspaceLayout();
+    }
+  }
+
+  void _resetPaneWidth(WorkspacePane pane) {
+    final next = pane == WorkspacePane.projects
+        ? _layout.copyWith(leftWidth: WorkspaceLayout.defaults.leftWidth)
+        : _layout.copyWith(rightWidth: WorkspaceLayout.defaults.rightWidth);
+    _changeWorkspaceLayout(next);
+  }
+
   bool projectsExpanded = true;
   bool conversationsExpanded = true;
   ColorScheme get colors => Theme.of(context).colorScheme;
@@ -103,9 +284,12 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
       query.isEmpty || value.toLowerCase().contains(query);
 
   void focusSearch() {
+    _changeWorkspaceLayout(
+      _layout.copyWith(leftOpen: true),
+      exitFocus: true,
+      nextTab: 0,
+    );
     setState(() {
-      leftOpen = true;
-      tab = 0;
       projectsExpanded = true;
       conversationsExpanded = true;
     });
@@ -141,7 +325,6 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
 
   void selectTab(int value) {
     setState(() => tab = value);
-    if (value == 1) followLatest();
   }
 
   String? projectId;
@@ -199,6 +382,7 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
   void initState() {
     super.initState();
     draftSession = selected;
+    unawaited(_loadWorkspaceLayout());
     followLatest();
   }
 
@@ -457,8 +641,13 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
                 ? const MutationOutcome<bool>.unknown()
                 : outcome,
           );
-          if (outcome.isConfirmed && outcome.value == true) rightOpen = true;
         });
+        if (outcome.isConfirmed && outcome.value == true) {
+          _changeWorkspaceLayout(
+            _layout.copyWith(rightOpen: true),
+            exitFocus: true,
+          );
+        }
       }
     } finally {
       if (mounted) setState(() => localBusy = false);
@@ -627,6 +816,7 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
           const SizedBox(height: 10),
           Expanded(
             child: ListView(
+              key: const PageStorageKey('axis-project-list-scroll'),
               padding: const EdgeInsets.fromLTRB(9, 0, 9, 12),
               children: [
                 sectionTitle(
@@ -926,7 +1116,7 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
     ),
   );
 
-  Widget conversation() {
+  Widget conversation({required bool desktop}) {
     if (!showConversation) {
       return Center(
         child: Padding(
@@ -974,7 +1164,6 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
       builder: (ctx, limits) {
         final compact =
             limits.maxHeight < 360 || MediaQuery.viewInsetsOf(ctx).bottom > 0;
-        final desktop = MediaQuery.sizeOf(ctx).width >= 720;
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -1048,7 +1237,9 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
                       ),
                     )
                   : ListView.builder(
-                      key: ValueKey(selected),
+                      key: PageStorageKey(
+                        'axis-chat-scroll-${selected ?? ''}',
+                      ),
                       controller: messageScroll,
                       padding: EdgeInsets.fromLTRB(
                         compact ? 10 : (desktop ? 26 : 17),
@@ -1215,6 +1406,7 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
   Widget approvals() => ColoredBox(
     color: colors.surfaceContainerLow,
     child: ListView(
+      key: PageStorageKey('axis-approvals-scroll-${selected ?? ''}'),
       padding: const EdgeInsets.fromLTRB(13, 17, 13, 14),
       children: [
         Row(
@@ -1274,8 +1466,7 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
     ),
   );
 
-  Widget top() {
-    final width = MediaQuery.sizeOf(context).width;
+  Widget top(double width) {
     final desktop = width >= 720;
     final wide = width >= 1050;
     final busy = localBusy || locked;
@@ -1290,7 +1481,7 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
                 tooltip: leftOpen
                     ? tr('隐藏项目与会话', 'Hide projects')
                     : tr('显示项目与会话', 'Show projects'),
-                onPressed: () => setState(() => leftOpen = !leftOpen),
+                onPressed: _toggleLeft,
                 icon: Icon(
                   leftOpen
                       ? Icons.view_sidebar_outlined
@@ -1368,15 +1559,43 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
               ),
             if (desktop)
               TextButton.icon(
-                onPressed: () {
-                  if (wide) {
-                    setState(() => rightOpen = !rightOpen);
-                  } else {
-                    selectTab(2);
-                  }
-                },
+                onPressed: () => _toggleRight(wide),
                 icon: const Icon(Icons.rule, size: 18),
                 label: Text('${tr('审批', 'Approvals')} ($pendingCount)'),
+              ),
+            if (desktop)
+              PopupMenuButton<_WorkspaceLayoutAction>(
+                key: const ValueKey('axis-workspace-layout-menu'),
+                tooltip: tr('工作区布局', 'Workspace layout'),
+                icon: Icon(
+                  _focusMode
+                      ? Icons.center_focus_strong
+                      : Icons.dashboard_customize_outlined,
+                  size: 19,
+                  color: _focusMode ? colors.primary : null,
+                ),
+                onSelected: _chooseLayoutAction,
+                itemBuilder: (_) => [
+                  PopupMenuItem(
+                    value: _WorkspaceLayoutAction.focus,
+                    child: Text(
+                      _focusMode
+                          ? tr('退出专注模式', 'Exit focus mode')
+                          : tr('进入专注模式', 'Enter focus mode'),
+                    ),
+                  ),
+                  PopupMenuItem(
+                    value: _WorkspaceLayoutAction.reset,
+                    child: Text(tr('恢复默认布局', 'Restore default layout')),
+                  ),
+                  if (_layoutStorageFailed)
+                    PopupMenuItem(
+                      enabled: false,
+                      child: Text(
+                        tr('布局偏好暂无法保存', 'Layout preferences unavailable'),
+                      ),
+                    ),
+                ],
               ),
             if (!widget.fresh && widget.onRecoverHost != null)
               IconButton(
@@ -1480,6 +1699,79 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
     ],
   );
 
+  Widget _splitter(WorkspacePane pane, WorkspaceGeometry geometry) {
+    final projects = pane == WorkspacePane.projects;
+    final width = projects ? geometry.leftWidth : geometry.rightWidth;
+    double? projectedWidth(double delta) {
+      final next = _layout.resize(pane, delta, geometry);
+      if (next == _layout) return null;
+      final resolved = next.resolve(geometry.viewportWidth, focus: _focusMode);
+      return projects ? resolved.leftWidth : resolved.rightWidth;
+    }
+
+    return _WorkspaceDivider(
+      key: ValueKey(
+        projects ? 'axis-projects-divider' : 'axis-approvals-divider',
+      ),
+      leftSide: projects,
+      label: projects
+          ? tr('调整项目栏宽度', 'Resize project sidebar')
+          : tr('调整审批栏宽度', 'Resize approval sidebar'),
+      hint: tr(
+        '拖动调整，双击还原，方向键微调',
+        'Drag to resize, double-click to reset, arrow keys to adjust',
+      ),
+      width: width,
+      increasedWidth: projectedWidth(16),
+      decreasedWidth: projectedWidth(-16),
+      onStart: _beginResize,
+      onDelta: (delta) => _resize(pane, delta, geometry.viewportWidth),
+      onStep: (delta) =>
+          _resize(pane, delta, geometry.viewportWidth, save: true),
+      onEnd: () => _endResize(),
+      onCancel: () => _endResize(cancelled: true),
+      onReset: () => _resetPaneWidth(pane),
+    );
+  }
+
+  Widget _desktopWorkspace(WorkspaceGeometry geometry) {
+    final showReview = !geometry.wide && tab == 2 && !_focusMode;
+    return Row(
+      children: [
+        if (geometry.showLeft) ...[
+          SizedBox(
+            key: const ValueKey('axis-projects-pane'),
+            width: geometry.leftWidth,
+            child: nav(),
+          ),
+          _splitter(WorkspacePane.projects, geometry),
+        ],
+        // Keys keep the central message/composer subtree stable when either
+        // sibling is removed, inserted or resized.
+        Expanded(
+          key: const ValueKey('axis-central-slot'),
+          child: showReview
+              ? KeyedSubtree(
+                  key: const ValueKey('axis-approvals-pane'),
+                  child: approvals(),
+                )
+              : KeyedSubtree(
+                  key: const ValueKey('axis-chat-pane'),
+                  child: conversation(desktop: true),
+                ),
+        ),
+        if (geometry.showRight) ...[
+          _splitter(WorkspacePane.approvals, geometry),
+          SizedBox(
+            key: const ValueKey('axis-approvals-pane'),
+            width: geometry.rightWidth,
+            child: approvals(),
+          ),
+        ],
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) => CallbackShortcuts(
     bindings: {
@@ -1490,60 +1782,200 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
     },
     child: Focus(
       autofocus: true,
-      child: Column(
-        children: [
-          top(),
-          if (!sessionBindingMatches) bindingMismatchNotice(),
-          const Divider(height: 1),
-          Expanded(
-            child: LayoutBuilder(
-              builder: (ctx, c) {
-                if (c.maxWidth >= 1050) {
-                  return Row(
-                    children: [
-                      if (leftOpen) ...[
-                        SizedBox(width: 238, child: nav()),
-                        const VerticalDivider(width: 1),
-                      ],
-                      Expanded(child: conversation()),
-                      if (rightOpen) ...[
-                        const VerticalDivider(width: 1),
-                        SizedBox(width: 300, child: approvals()),
-                      ],
-                    ],
-                  );
-                }
-                if (c.maxWidth >= 720) {
-                  return Row(
-                    children: [
-                      if (leftOpen) ...[
-                        SizedBox(width: 224, child: nav()),
-                        const VerticalDivider(width: 1),
-                      ],
-                      Expanded(child: tab == 2 ? approvals() : conversation()),
-                    ],
-                  );
-                }
-                return Column(
-                  children: [
-                    Expanded(
-                      child: switch (tab) {
-                        0 => nav(),
-                        2 => approvals(),
-                        _ => conversation(),
-                      },
-                    ),
-                    if (MediaQuery.viewInsetsOf(context).bottom == 0)
-                      mobileBar(),
-                  ],
-                );
-              },
-            ),
-          ),
-        ],
+      child: PageStorage(
+        bucket: _layoutPages,
+        child: LayoutBuilder(
+          builder: (ctx, c) {
+            // The toolbar and pane layout use the same actual allocated width,
+            // not screen size (which may be larger than this workbench).
+            final geometry = _layout.resolve(c.maxWidth, focus: _focusMode);
+            return Column(
+              children: [
+                top(c.maxWidth),
+                if (!sessionBindingMatches) bindingMismatchNotice(),
+                const Divider(height: 1),
+                Expanded(
+                  child: geometry.desktop
+                      ? _desktopWorkspace(geometry)
+                      : Column(
+                          children: [
+                            Expanded(
+                              child: switch (tab) {
+                                0 => nav(),
+                                2 => approvals(),
+                                _ => conversation(desktop: false),
+                              },
+                            ),
+                            if (MediaQuery.viewInsetsOf(context).bottom == 0)
+                              mobileBar(),
+                          ],
+                        ),
+                ),
+              ],
+            );
+          },
+        ),
       ),
     ),
   );
+}
+
+enum _WorkspaceLayoutAction { focus, reset }
+
+final class _ResizeIntent extends Intent {
+  const _ResizeIntent(this.direction);
+  final int direction;
+}
+
+// The visual separator stays one pixel wide; the interaction area is wider
+// and offers a real keyboard/assistive-technology resizing equivalent.
+class _WorkspaceDivider extends StatefulWidget {
+  const _WorkspaceDivider({
+    super.key,
+    required this.leftSide,
+    required this.label,
+    required this.hint,
+    required this.width,
+    required this.increasedWidth,
+    required this.decreasedWidth,
+    required this.onStart,
+    required this.onDelta,
+    required this.onStep,
+    required this.onEnd,
+    required this.onCancel,
+    required this.onReset,
+  });
+  final bool leftSide;
+  final String label, hint;
+  final double width;
+  final double? increasedWidth, decreasedWidth;
+  final VoidCallback onStart, onEnd, onCancel, onReset;
+  final ValueChanged<double> onDelta, onStep;
+
+  @override
+  State<_WorkspaceDivider> createState() => _WorkspaceDividerState();
+}
+
+class _WorkspaceDividerState extends State<_WorkspaceDivider> {
+  final _focus = FocusNode();
+  bool _hover = false, _keyboardFocus = false, _dragging = false;
+  int? _pressedPointer;
+  Offset? _pressedAt;
+  bool _pointerMoved = false;
+  double widthDelta(double pointerDelta) =>
+      widget.leftSide ? pointerDelta : -pointerDelta;
+
+  @override
+  void dispose() {
+    _focus.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final active = _hover || _keyboardFocus || _dragging;
+    return SizedBox(
+      width: WorkspaceLayout.divider,
+      height: double.infinity,
+      child: FocusableActionDetector(
+        focusNode: _focus,
+        mouseCursor: SystemMouseCursors.resizeColumn,
+        onShowHoverHighlight: (value) => setState(() => _hover = value),
+        onShowFocusHighlight: (value) => setState(() => _keyboardFocus = value),
+        shortcuts: const {
+          SingleActivator(LogicalKeyboardKey.arrowLeft): _ResizeIntent(-1),
+          SingleActivator(LogicalKeyboardKey.arrowRight): _ResizeIntent(1),
+        },
+        actions: {
+          _ResizeIntent: CallbackAction<_ResizeIntent>(
+            onInvoke: (intent) {
+              widget.onStep(widthDelta(intent.direction * 16.0));
+              return null;
+            },
+          ),
+        },
+        child: Semantics(
+          label: widget.label,
+          slider: true,
+          value: '${widget.width.round()} px',
+          increasedValue: widget.increasedWidth == null
+              ? null
+              : '${widget.increasedWidth!.round()} px',
+          decreasedValue: widget.decreasedWidth == null
+              ? null
+              : '${widget.decreasedWidth!.round()} px',
+          onIncrease: widget.increasedWidth != null
+              ? () => widget.onStep(16)
+              : null,
+          onDecrease: widget.decreasedWidth != null
+              ? () => widget.onStep(-16)
+              : null,
+          child: Tooltip(
+            message: widget.hint,
+            excludeFromSemantics: true,
+            child: Listener(
+              behavior: HitTestBehavior.opaque,
+              onPointerDown: (event) {
+                _pressedPointer = event.pointer;
+                _pressedAt = event.position;
+                _pointerMoved = false;
+              },
+              onPointerMove: (event) {
+                final start = _pressedAt;
+                if (event.pointer == _pressedPointer &&
+                    start != null &&
+                    (event.position - start).distance > 3) {
+                  _pointerMoved = true;
+                }
+              },
+              onPointerUp: (event) {
+                // Focus on a genuine single click before the double-click
+                // recognizer's timeout, but do not steal editor focus on drag.
+                if (event.pointer == _pressedPointer && !_pointerMoved) {
+                  _focus.requestFocus();
+                }
+                _pressedPointer = null;
+                _pressedAt = null;
+              },
+              onPointerCancel: (_) {
+                _pressedPointer = null;
+                _pressedAt = null;
+              },
+              child: GestureDetector(
+                excludeFromSemantics: true,
+                behavior: HitTestBehavior.opaque,
+                onDoubleTap: widget.onReset,
+                onHorizontalDragStart: (_) {
+                  setState(() => _dragging = true);
+                  widget.onStart();
+                },
+                onHorizontalDragUpdate: (details) =>
+                    widget.onDelta(widthDelta(details.delta.dx)),
+                onHorizontalDragEnd: (_) {
+                  setState(() => _dragging = false);
+                  widget.onEnd();
+                },
+                onHorizontalDragCancel: () {
+                  setState(() => _dragging = false);
+                  widget.onCancel();
+                },
+                child: Center(
+                  child: ColoredBox(
+                    color: active ? colors.primary : colors.outlineVariant,
+                    child: SizedBox(
+                      width: active ? 2 : 1,
+                      height: double.infinity,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 class _NameDialog extends StatefulWidget {

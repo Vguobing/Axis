@@ -148,7 +148,50 @@ void main() {
       await approvals(tester);
       await waitFor(tester, find.text('保存演练标记'));
       expect(find.text('待审批'), findsWidgets);
+      // Reset the disposable QA layout so the test is repeatable even when a
+      // previous QA run saved a different personal geometry. This never
+      // touches the real application's preference domain.
+      final menu = find.byKey(const ValueKey('axis-workspace-layout-menu'));
+      await tapVisible(tester, menu);
+      await tapVisible(tester, find.text('恢复默认布局'));
+      await tester.pumpAndSettle();
+      final left = find.byKey(const ValueKey('axis-projects-pane'));
+      final right = find.byKey(const ValueKey('axis-approvals-pane'));
+      final center = find.byKey(const ValueKey('axis-chat-pane'));
+      final baselineLeft = tester.getSize(left).width;
+      final baselineRight = tester.getSize(right).width;
+      final baselineChat = tester.getSize(center).width;
       await capture(tester, captureKey, 'mac-workbench');
+      await tester.drag(
+        find.byKey(const ValueKey('axis-projects-divider')),
+        const Offset(65, 0),
+      );
+      await tester.pumpAndSettle();
+      await tester.drag(
+        find.byKey(const ValueKey('axis-approvals-divider')),
+        const Offset(-55, 0),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.getSize(left).width, greaterThan(baselineLeft + 30));
+      expect(tester.getSize(right).width, greaterThan(baselineRight + 20));
+      expect(tester.getSize(center).width, lessThan(baselineChat - 30));
+      final resizedLeft = tester.getSize(left).width;
+      final resizedRight = tester.getSize(right).width;
+      final resizedChat = tester.getSize(center).width;
+      await capture(tester, captureKey, 'mac-resized');
+      await tapVisible(tester, menu);
+      await tapVisible(tester, find.text('进入专注模式'));
+      await tester.pumpAndSettle();
+      expect(tester.getSize(center).width, greaterThan(resizedChat + 200));
+      expect(find.textContaining('审批 (1)'), findsWidgets);
+      await capture(tester, captureKey, 'mac-focus');
+      await tapVisible(tester, menu);
+      await tapVisible(tester, find.text('退出专注模式'));
+      await tester.pumpAndSettle();
+      expect(tester.getSize(left).width, closeTo(resizedLeft, 2));
+      expect(tester.getSize(right).width, closeTo(resizedRight, 2));
+      expect(find.text('待审批'), findsWidgets);
+      debugPrint('QA_LAYOUT_VISIBLE_ASSERTIONS_PASS');
       await tapVisible(tester, find.byTooltip('设置 (⌘,)'));
       await waitFor(tester, find.byKey(const ValueKey('axis-preferences')));
       await capture(tester, captureKey, 'mac-settings');
@@ -167,6 +210,24 @@ void main() {
     } else if (phase == 'mac_verify') {
       await waitFor(tester, find.text('iPhone 模拟器同步验证消息'));
       await approvals(tester);
+      await tester.pumpAndSettle();
+      final left = find.byKey(const ValueKey('axis-projects-pane'));
+      final right = find.byKey(const ValueKey('axis-approvals-pane'));
+      for (var attempt = 0; attempt < 40; attempt++) {
+        if (left.evaluate().isNotEmpty &&
+            right.evaluate().isNotEmpty &&
+            tester.getSize(left).width > 268 &&
+            tester.getSize(right).width > 320) {
+          break;
+        }
+        await tester.pump(const Duration(milliseconds: 50));
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 100)),
+        );
+      }
+      expect(tester.getSize(left).width, greaterThan(268));
+      expect(tester.getSize(right).width, greaterThan(320));
+      debugPrint('QA_LAYOUT_NATIVE_PREFERENCES_REOPEN_PASS');
       await waitFor(tester, find.text('已执行标记'));
       expect(find.text('执行次数: 1 · Rev 1'), findsOneWidget);
     } else {
