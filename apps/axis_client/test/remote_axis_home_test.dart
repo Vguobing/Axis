@@ -1,7 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:axis_client/remote_axis_home.dart';
+import 'package:axis_client/axis_theme.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:axis_client/remote_credentials.dart';
 import 'package:axis_client/remote_outbox.dart';
 import 'package:axis_client/remote_session.dart';
@@ -12,6 +17,26 @@ import 'package:material_ui/material_ui.dart';
 import 'remote_session_test.dart' as f;
 
 final _inviteText = jsonEncode(f.invitation.toJson());
+final _captureKey = GlobalKey();
+final _visualDir = Platform.environment['AXIS_REMOTE_HISTORY_QA_DIR'];
+Future<void> _capture(WidgetTester tester) async {
+  if (_visualDir == null) return;
+  await tester.runAsync(() async {
+    final boundary =
+        _captureKey.currentContext!.findRenderObject()!
+            as RenderRepaintBoundary;
+    final image = await boundary.toImage(pixelRatio: 1);
+    try {
+      final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
+      final directory = Directory(_visualDir!);
+      await directory.create(recursive: true);
+      await File('${directory.path}/synthetic-iphone-history.png')
+          .writeAsBytes(bytes!.buffer.asUint8List());
+    } finally {
+      image.dispose();
+    }
+  });
+}
 
 final class _Credentials implements RemoteCredentialsStore {
   RemoteCredentialRecord? record;
@@ -68,7 +93,37 @@ final class _Fixture {
   final sent = <Map<String, dynamic>>[];
   final decisions = <Map<String, dynamic>>[];
   final messages = <Map<String, dynamic>>[];
-  bool failNextMessage = false;
+  bool failNextMessage = false, historyEnabled = false;
+  int historyCalls = 0;
+  Completer<RemoteWireResponse>? historyGate;
+  void prepareHistory({bool supported = true}) {
+    historyEnabled = supported;
+    messages.addAll([
+      for (var i = 1; i <= 200; i++)
+        {
+          'seq': i,
+          'id': 'history-$i',
+          'sessionId': 'session-one',
+          'role': 'assistant',
+          'body': '合成消息 $i',
+          'createdAt': f.clock,
+          'actionId': null,
+        },
+    ]);
+  }
+
+  Map<String, dynamic> historyPage(int before, int limit) {
+    final matching = messages.where((m) => (m['seq'] as int) < before).toList();
+    final more = matching.length > limit;
+    final page = more ? matching.sublist(matching.length - limit) : matching;
+    return {
+      'sessionId': 'session-one',
+      'messages': page,
+      'hasMore': more,
+      'nextBeforeSeq': more ? page.first['seq'] : null,
+    };
+  }
+
   int sequence = 1;
   final action = <String, dynamic>{
     ...f.decisionReceipt(),
@@ -92,6 +147,25 @@ final class _Fixture {
           'device': {...original['device'] as Map, 'name': input['name']},
         });
       }
+      if (call.path == f.healthPath && historyEnabled) {
+        return f.jsonReply(200, {
+          'ok': true,
+          'transport': 'synthetic-remote-tls-v1',
+          'capabilities': ['history-v1'],
+        });
+      }
+      if (call.path.startsWith('/api/sessions/session-one/history?')) {
+        expect(historyEnabled, true);
+        expect(call.method, 'GET');
+        expect(call.bearer, f.token);
+        expect(call.body, isNull);
+        final params = Uri.parse(call.path).queryParameters;
+        final before = int.parse(params['beforeSeq']!),
+            limit = int.parse(params['limit']!);
+        historyCalls++;
+        return historyGate?.future ??
+            f.jsonReply(200, historyPage(before, limit));
+      }
       if (call.path.startsWith(f.statePath)) {
         final state = f.stateBody();
         state['sequence'] = sequence;
@@ -111,7 +185,11 @@ final class _Fixture {
             },
           ],
           'selectedSessionId': 'session-one',
-          'messages': List.of(messages),
+          'messages': List.of(
+            messages.length > 100
+                ? messages.sublist(messages.length - 100)
+                : messages,
+          ),
           'actions': [Map.of(action)],
         };
         return f.jsonReply(200, state);
@@ -164,23 +242,51 @@ final class _Fixture {
     };
   }
 
-  Future<void> pump(WidgetTester tester) async {
+  Future<void> pump(WidgetTester tester, {bool visual = false}) async {
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
-    await tester.pumpWidget(
-      MaterialApp(
-        home: RemoteAxisHome(
-          english: false,
-          pollInterval: Duration.zero,
-          now: () => f.clock,
-          credentialStore: credentials,
-          outboxStore: outbox,
-          sessionFactory: (scope) =>
-              RemoteSession(scope: scope, wire: wire, now: () => f.clock),
-        ),
+    ThemeData? theme;
+    if (visual && _visualDir != null) {
+      theme = AxisTheme.create(Brightness.dark);
+      await tester.runAsync(() async {
+        final fontFile = File('/System/Library/Fonts/STHeiti Medium.ttc');
+        if (await fontFile.exists()) {
+          final font = FontLoader('AxisMobileHistoryQA')
+            ..addFont(fontFile.readAsBytes().then(ByteData.sublistView));
+          await font.load();
+          theme = theme!.copyWith(
+            textTheme: theme!.textTheme.apply(
+              fontFamily: 'AxisMobileHistoryQA',
+            ),
+          );
+        }
+        final icons = File(
+          'build/macos/Build/Products/Debug/App.framework/Versions/A/Resources/flutter_assets/fonts/MaterialIcons-Regular.otf',
+        );
+        if (await icons.exists()) {
+          final loader = FontLoader('MaterialIcons')
+            ..addFont(icons.readAsBytes().then(ByteData.sublistView));
+          await loader.load();
+        }
+      });
+    }
+    final app = MaterialApp(
+      debugShowCheckedModeBanner: false,
+      theme: theme,
+      home: RemoteAxisHome(
+        english: false,
+        pollInterval: Duration.zero,
+        now: () => f.clock,
+        credentialStore: credentials,
+        outboxStore: outbox,
+        sessionFactory: (scope) =>
+            RemoteSession(scope: scope, wire: wire, now: () => f.clock),
       ),
+    );
+    await tester.pumpWidget(
+      visual ? RepaintBoundary(key: _captureKey, child: app) : app,
     );
     await tester.pumpAndSettle();
   }
@@ -400,6 +506,90 @@ void main() {
         findsNothing,
       );
       expect(fixture.credentials.loads, 0);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    '390px real RemoteAxisHome history paginates without creating outbox and preserves the visible message',
+    (tester) async {
+      final fixture = _Fixture()..prepareHistory();
+      await fixture.pump(tester, visual: true);
+      await fixture.pair(tester);
+      final button = find.byKey(const ValueKey('load-older-history'));
+      expect(button, findsOneWidget);
+      expect(find.textContaining('100 / 200'), findsOneWidget);
+      final scroll = tester
+          .widget<CustomScrollView>(
+            find.byKey(const PageStorageKey('axis-chat-scroll-session-one')),
+          )
+          .controller!;
+      scroll.jumpTo(0);
+      await tester.pumpAndSettle();
+      final first = find.byKey(const ValueKey('axis-message-history-101'));
+      final y = tester.getTopLeft(first).dy;
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+      expect(fixture.historyCalls, 1);
+      expect(fixture.outbox.puts, 0);
+      expect(fixture.sent, isEmpty);
+      expect(fixture.decisions, isEmpty);
+      expect(find.textContaining('150 / 200'), findsOneWidget);
+      expect(scroll.position.pixels, closeTo(0, 1));
+      expect(tester.getTopLeft(first).dy, closeTo(y, 1));
+      await _capture(tester);
+      expect(
+        fixture.wire.calls.where((c) => c.path == f.healthPath),
+        hasLength(1),
+      );
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+      expect(fixture.historyCalls, 2);
+      expect(find.textContaining('200 / 200'), findsOneWidget);
+      expect(button, findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'old mobile host retains truthful old-history label and no query',
+    (tester) async {
+      final fixture = _Fixture()..prepareHistory(supported: false);
+      await fixture.pump(tester);
+      await fixture.pair(tester);
+      expect(find.byKey(const ValueKey('load-older-history')), findsNothing);
+      expect(find.textContaining('历史保存在主机'), findsOneWidget);
+      expect(fixture.historyCalls, 0);
+      expect(
+        fixture.wire.calls.where((c) => c.path == f.healthPath),
+        hasLength(1),
+      );
+    },
+  );
+
+  testWidgets(
+    'inflight history entering background is discarded, not retried or persisted',
+    (tester) async {
+      final fixture = _Fixture()..prepareHistory();
+      fixture.historyGate = Completer<RemoteWireResponse>();
+      await fixture.pump(tester);
+      await fixture.pair(tester);
+      await tester.tap(find.byKey(const ValueKey('load-older-history')));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(fixture.historyCalls, 1);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      await tester.pump(const Duration(milliseconds: 100));
+      fixture.historyGate!.complete(
+        f.jsonReply(200, fixture.historyPage(101, 50)),
+      );
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('composer')), findsNothing);
+      expect(fixture.historyCalls, 1);
+      expect(fixture.outbox.puts, 0);
+      expect(fixture.wire.closes, hasLength(1));
       expect(tester.takeException(), isNull);
     },
   );

@@ -137,7 +137,8 @@ enum AxisRemoteChannelSchema {
             (method == "POST" && path == "/api/remote/pair") {
             guard rawBearer is NSNull else { throw AxisRemoteChannelError.invalidInput }
             bearer = nil
-        } else if (method == "GET" && match(#"/api/state(?:\?sessionId=[a-zA-Z0-9-]{1,128})?"#, path)) ||
+        } else if (method == "GET" && (match(#"/api/state(?:\?sessionId=[a-zA-Z0-9-]{1,128})?"#, path) ||
+            axisRemoteHistoryPath(path))) ||
             (method == "POST" &&
              (path == "/api/recovery/lookup" ||
               match("/api/sessions/[a-zA-Z0-9-]{1,128}/messages", path) ||

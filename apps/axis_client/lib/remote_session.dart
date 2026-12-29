@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'axis_api.dart' show AxisHistoryPage, AxisApiError;
 import 'native_remote_wire.dart';
 import 'remote_contract.dart';
 import 'remote_credentials.dart';
@@ -93,7 +94,7 @@ final class RemoteSession {
   final Duration timeout;
   final int Function() _now;
   Completer<void>? _pendingWait;
-  String? _handle, _actorId, _token;
+  String? _handle, _actorId, _token, _historySessionId;
   int? _credentialCreatedAt, _credentialExpiresAt;
   int _epoch = 0;
   bool _closed = false,
@@ -101,6 +102,11 @@ final class RemoteSession {
       _busy = false,
       _pairAttempted = false,
       _actorVerified = false;
+  bool _historyCapabilityChecked = false, _historySupported = false;
+  bool get historyCapabilityChecked => _historyCapabilityChecked;
+  // The UI keeps the last verified capability while a state refresh is in
+  // flight. Each actual read still requires actor verification separately.
+  bool get historySupported => !_closed && _historySupported;
   String? get actorId => _actorId;
   bool get isActorVerified => _actorVerified;
   bool get isClosed => _closed;
@@ -140,6 +146,7 @@ final class RemoteSession {
   Future<T> _run<T>(
     Future<T> Function(int) operation, {
     bool requireOpen = true,
+    bool preserveReadErrors = false,
   }) async {
     _available(requireOpen: requireOpen);
     _busy = true;
@@ -147,6 +154,10 @@ final class RemoteSession {
     try {
       return await operation(epoch);
     } catch (error) {
+      // An authenticated GET rejection or invalid page never describes a
+      // mutation outcome. Retain the connection for ordinary read failures;
+      // identity, expiry and transport failures still fail closed.
+      if (preserveReadErrors && error is AxisApiError) rethrow;
       await close();
       if (error is RemoteTransportException &&
           _errorCodes.contains(error.code)) {
@@ -176,6 +187,8 @@ final class RemoteSession {
     _opened = false;
     _epoch++;
     _actorVerified = false;
+    _historySupported = false;
+    _historySessionId = null;
     _actorId = null;
     _token = null;
     _credentialCreatedAt = null;
@@ -242,6 +255,7 @@ final class RemoteSession {
     String path, {
     Uint8List? body,
     String? token,
+    bool historyRead = false,
   }) async {
     _checkEpoch(epoch);
     final handle = _handle;
@@ -258,7 +272,12 @@ final class RemoteSession {
       epoch,
     );
     final status = reply.status;
-    if (status >= 500 && status <= 599) _fail('outcome_unknown');
+    if (status >= 500 && status <= 599) {
+      if (historyRead) {
+        return RemoteResponse(status, {'error': 'history_read_failed'});
+      }
+      _fail('outcome_unknown');
+    }
     if (status < 200 || status >= 500 || (status >= 300 && status < 400)) {
       _fail('response_denied');
     }
@@ -268,7 +287,9 @@ final class RemoteSession {
     // instead of trusting jsonDecode's last-value-wins semantics. Do not
     // constrain arbitrary Unicode message/state payloads this way.
     if (status < 300 &&
-        (path == '/api/remote/identity' || path == '/api/remote/pair') &&
+        (path == '/api/remote/identity' ||
+            path == '/api/remote/pair' ||
+            (historyRead && path == '/api/health')) &&
         utf8.decode(reply.body) != jsonEncode(result)) {
       _fail('response_denied');
     }
@@ -278,6 +299,13 @@ final class RemoteSession {
           result['error'] is! String ||
           (result.containsKey('message') && result['message'] is! String)) {
         _fail('response_denied');
+      }
+      if (historyRead && status == 404) {
+        return RemoteResponse(status, {
+          'error': result['error'] == 'session_not_found'
+              ? 'session_not_found'
+              : 'not_found',
+        });
       }
       return RemoteResponse(status, {'error': 'remote_rejected'});
     }
@@ -527,7 +555,121 @@ final class RemoteSession {
     }
     _checkEpoch(epoch);
     _actorVerified = true;
+    _historySessionId = workbench['selectedSessionId'] as String?;
     return reply;
+  }
+
+  /// Discover the optional history route only after the exact actor and state
+  /// were verified. An old host's two-field health remains an ordinary healthy
+  /// connection without pagination. Re-check only on a new session.
+  Future<bool> discoverHistory() async {
+    _available();
+    if (!_actorVerified || _token == null || _actorId == null) _bad();
+    if (_historyCapabilityChecked) return historySupported;
+    _historyCapabilityChecked = true;
+    return _run((epoch) async {
+      _checkCredentialExpiry();
+      await _identity(epoch);
+      _checkCredentialExpiry();
+      try {
+        // Public health carries neither the actor bearer nor a request body.
+        final reply = await _single(
+          epoch,
+          'GET',
+          '/api/health',
+          historyRead: true,
+        );
+        _checkEpoch(epoch);
+        _historySupported =
+            reply.status == 200 &&
+            _keys(reply.body, {'ok', 'transport', 'capabilities'}) &&
+            reply.body['ok'] == true &&
+            reply.body['transport'] == 'synthetic-remote-tls-v1' &&
+            reply.body['capabilities'] is List &&
+            (reply.body['capabilities'] as List).length == 1 &&
+            (reply.body['capabilities'] as List).single == 'history-v1';
+      } on RemoteTransportException catch (error) {
+        // A malformed optional metadata reply is not evidence that the
+        // verified state failed. Disable only this capability, do not retry.
+        if (error.code != 'response_denied') rethrow;
+        _checkEpoch(epoch);
+      }
+      return historySupported;
+    });
+  }
+
+  /// A bounded historical observation of only the currently verified
+  /// selected session. The caller cannot bypass scope or capability checks
+  /// via request(); never creates an outbox entry or retries.
+  Future<AxisHistoryPage> history(
+    String sessionId,
+    int beforeSeq,
+    int limit,
+  ) async {
+    _available();
+    if (!_actorVerified ||
+        _token == null ||
+        _actorId == null ||
+        _historySessionId != sessionId ||
+        !AxisHistoryPage.validId(sessionId) ||
+        !AxisHistoryPage.validSeq(beforeSeq) ||
+        limit < 1 ||
+        limit > 50) {
+      _bad();
+    }
+    if (!historySupported) {
+      throw const AxisApiError(
+        404,
+        'history_unavailable',
+        'History unavailable.',
+      );
+    }
+    final token = _token!, actor = _actorId!;
+    return _run((epoch) async {
+      _checkCredentialExpiry();
+      await _identity(epoch);
+      _checkCredentialExpiry();
+      if (!_actorVerified ||
+          actor != _actorId ||
+          token != _token ||
+          sessionId != _historySessionId) {
+        _fail('actor_denied');
+      }
+      final reply = await _single(
+        epoch,
+        'GET',
+        '/api/sessions/$sessionId/history?beforeSeq=$beforeSeq&limit=$limit',
+        token: token,
+        historyRead: true,
+      );
+      if ([401, 403, 409].contains(reply.status)) {
+        await close();
+      }
+      if (reply.status >= 400) {
+        final code = reply.body['error'] as String;
+        if (reply.status == 404 && code == 'not_found') {
+          _historySupported = false;
+        }
+        throw AxisApiError(reply.status, code, 'History read rejected.');
+      }
+      try {
+        if (reply.status != 200) throw const FormatException();
+        final result = AxisHistoryPage.parse(
+          reply.body,
+          sessionId,
+          beforeSeq,
+          limit,
+        );
+        _checkEpoch(epoch);
+        return result;
+      } on FormatException {
+        throw const AxisApiError(
+          422,
+          'history_invalid_page',
+          'Invalid history page.',
+        );
+      }
+    }, preserveReadErrors: true);
   }
 
   bool _objectList(Object? data) =>

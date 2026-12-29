@@ -138,6 +138,60 @@ struct NativeRemoteChannelTest {
             }
         }
 
+        let firstHistory = "/api/sessions/a/history?beforeSeq=1&limit=1"
+        let lastHistory = "/api/sessions/" + String(repeating: "a", count: 128) + "/history?beforeSeq=9007199254740991&limit=50"
+        let validHistory = [firstHistory, lastHistory] + (1...50).map {
+            "/api/sessions/a/history?beforeSeq=1&limit=\($0)"
+        }
+        for path in validHistory {
+            var good = getState; good["path"] = path
+            let history = try AxisRemoteChannelSchema.request(good, bytes: decodeBytes)
+            try check(history.method == "GET" && history.path == path &&
+                      history.body == nil && history.bearer == syntheticBearer, "history exact input")
+        }
+        let badHistory = [
+            "/api/sessions/a/history",
+            "/api/sessions/a/history?limit=1&beforeSeq=1",
+            "/api/sessions/a/history?beforeSeq=0&limit=1",
+            "/api/sessions/a/history?beforeSeq=01&limit=1",
+            "/api/sessions/a/history?beforeSeq=9007199254740992&limit=1",
+            "/api/sessions/a/history?beforeSeq=999999999999999999999&limit=1",
+            "/api/sessions/a/history?beforeSeq=-1&limit=1",
+            "/api/sessions/a/history?beforeSeq=1.0&limit=1",
+            "/api/sessions/a/history?beforeSeq=1e1&limit=1",
+            "/api/sessions/a/history?beforeSeq=%31&limit=1",
+            "/api/sessions/a/history?beforeSeq=1&limit=0",
+            "/api/sessions/a/history?beforeSeq=1&limit=01",
+            "/api/sessions/a/history?beforeSeq=1&limit=51",
+            firstHistory + "&limit=2", firstHistory + "&beforeSeq=2", firstHistory + "#x",
+            firstHistory + "\n",
+            "/api/sessions/%61/history?beforeSeq=1&limit=1",
+            "/api/sessions/a_a/history?beforeSeq=1&limit=1",
+            "/api/sessions//history?beforeSeq=1&limit=1",
+            "/api/sessions/" + String(repeating: "a", count: 129) + "/history?beforeSeq=1&limit=1",
+        ]
+        for path in badHistory {
+            var bad = getState; bad["path"] = path
+            try refused(.invalidInput, "malformed history path") {
+                _ = try AxisRemoteChannelSchema.request(bad, bytes: decodeBytes)
+            }
+        }
+        var history = getState; history["path"] = firstHistory
+        for value: Any in [NSNull(), "invalid"] {
+            var bad = history; bad["bearer"] = value
+            try refused(.invalidInput, "history requires canonical bearer") {
+                _ = try AxisRemoteChannelSchema.request(bad, bytes: decodeBytes)
+            }
+        }
+        history["body"] = FakeTypedBytes(bytes: Data("{}".utf8))
+        try refused(.invalidInput, "history GET must not have body") {
+            _ = try AxisRemoteChannelSchema.request(history, bytes: decodeBytes)
+        }
+        history["method"] = "POST"
+        try refused(.invalidInput, "history POST denied") {
+            _ = try AxisRemoteChannelSchema.request(history, bytes: decodeBytes)
+        }
+
         let original = Data("{\"x\":1}".utf8)
         var post = publicRead()
         post["method"] = "POST"; post["path"] = "/api/remote/pair"

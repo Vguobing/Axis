@@ -112,3 +112,18 @@ test('redirect is not followed, HTTP URI rejected before request', async t => {
   await assert.rejects(send({ ...scope, endpoint:endpoint.replace('https:', 'http:') }), /request rejected/);
   assert.equal(requests, 1);
 });
+
+
+test('generic remote transport does not advertise or dispatch history, even for authorized fixture actors',async t=>{
+  const f=await fixture(t),path='/api/sessions/demo/history?beforeSeq=50&limit=10';
+  assert.deepEqual((await f.send('GET','/api/health')).body,{ok:true,transport:'synthetic-remote-tls-v1'});
+  assert.equal(remoteRoute('GET',path),null);
+  assert.equal(remoteRoute('GET',path,{historyEnabled:'true'}),null);
+  assert.equal(remoteRoute('GET',path,{historyEnabled:true}),'approver');
+  await assert.rejects(f.send('GET',path,{token:mobile}),/request rejected/);
+  assert.equal((await f.send('GET',path,{token:mobile,historyEnabled:true})).status,403);
+  assert.equal((await raw(f,'GET',path,{token:mobile,extra:{'x-axis-journal-id':journalId}})).status,403);
+  assert.equal(f.forwarded.length,0);
+  assert.equal((await f.send('GET','/api/state',{token:mobile})).status,200);
+  assert.equal(f.forwarded.length,1);
+});

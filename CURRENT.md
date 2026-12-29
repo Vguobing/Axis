@@ -161,3 +161,8 @@
 - Mac QR 仅本机 5min 一次邀请，精确 scope fresh 校验、可隐藏/过期/刷新清理，无额外网络协议或自动连接；手机主动点击才请求相机权限、扫描后显示可信 Mac 地址再显式配对，复制粘贴兜底仍在。M4 合成 scope/actor/grant/current policy/过期/撤销与独立 cursor，未进入真实引擎。用户原本要求完整公开产品及 UI 品味持续执行。
 - 实际全量118 Node/真实Dart/Swift普通 +179 Flutter =297普通 PASS，旧Dart2已知SKIP，analyze0、12独立原生脚本PASS（含 CoreImage→Vision固定合成码与iOS gate）。5张工作台、2张Mac码面板、2张扫码/设备入口离屏图查看；Mac Debug strict 和 iOS Simulator Debug 编译均PASS，二进制及相机权限本地化资源验证。未安装或启动正式 App/手机/相机，不启真实 LAN，不读用户 DB/真实引擎、不消费用户模型额度。
 - 实际安装仍上一版 M3f，下一次用户方便再更新候选（现有 Apple开发团队同一设备授权适用范围内）及验收实际扫码→可信配对→Mac/iPhone同会话/拒绝A0批准B1→重连/撤销→关闭临时监听。真实引擎选择、是否耗额度及范围集中审核，其他产品开发并行推进。[最新工作日志](docs/work-log/2026-12-30.md)。
+
+## 2026-12-30 00:35 CST · 手机端远端只读历史链路
+- 三路原生子 Agent 完成实际远端 Store Bridge history-v1、Apple native/Dart wire精确只读 route、RemoteSession + RemoteAxisHome 受信能力发现和滚动锚历史 UI。另一原生独立审查无明确 P0/P1；旧 host/identity/state 兼容，真实 demo同journal已有权限、真实项目ACL与真实引擎尚未实现。附实际 Apple TLS 到临时同 SQLite113条全历史的无mutation验证、14类拒绝及1..50 cursor上限。
+- 实际完整123普通 Node/真实Dart/Swift +188 Flutter=311普通 PASS，旧Dart2 SKIP，analyze0、12独立Swift脚本 PASS；Mac/iOS模拟器编译 PASS（Mac 生成候选外层 ad hoc重新封签，原 entitlement字节一致 strict PASS）。390×844合成手机图目视，150/200且原消息101锚保持；绝不称实际手机可用。本晚未安装/启App、手机、实际相机/网络/数据或模型。产品仍朝完整公开版推进。
+- 白天集中处理：更新实际 Mac/iPhone（本人方便时确认设备信任/扫码相机/本地网络及临时私网安全），真实手机同会话双向 A0/B1、旧记录、重连/撤销，结束关监听；明确选定实际只读引擎/作用域/是否耗额度，随后才接实事。仍待完整检索/归档/实际项目授权、真实执行、多引擎编排/额度、正式发行及跨平台实机等。见 [最新日志](docs/work-log/2026-12-30.md)。

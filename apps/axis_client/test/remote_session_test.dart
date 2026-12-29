@@ -26,6 +26,7 @@ final invitation = RemoteInvitation.fromJson({
   'expiresAt': clock + 300000,
 });
 const identityPath = '/api/remote/identity';
+const healthPath = '/api/health';
 const pairPath = '/api/remote/pair';
 const statePath = '/api/state';
 const messagePath = '/api/sessions/session-one/messages';
@@ -167,6 +168,12 @@ final class FakeWire implements RemoteWire {
 
   RemoteWireResponse normal(WireCall call) {
     if (call.path == identityPath) return jsonReply(200, identity());
+    if (call.path == healthPath) {
+      return jsonReply(200, {
+        'ok': true,
+        'transport': 'synthetic-remote-tls-v1',
+      });
+    }
     if (call.path == pairPath) return jsonReply(201, pairBody());
     if (call.path.startsWith(statePath)) return jsonReply(200, stateBody());
     if (call.path == messagePath) return jsonReply(201, messageReceipt());

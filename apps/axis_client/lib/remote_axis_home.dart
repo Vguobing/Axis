@@ -5,7 +5,7 @@ import 'dart:convert';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
-import 'axis_api.dart' show Json, newDecisionId;
+import 'axis_api.dart' show Json, newDecisionId, AxisHistoryPage, AxisApiError;
 import 'mutation_recovery.dart';
 import 'native_remote_wire.dart';
 import 'remote_credentials.dart';
@@ -178,14 +178,24 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
     });
   }
 
-  Future<T?> _serial<T>(Future<T> Function(int) operation) async {
+  Future<T?> _serial<T>(
+    Future<T> Function(int) operation, {
+    bool historyRead = false,
+  }) async {
     if (_busy || !mounted) return null;
     final epoch = _epoch;
     setState(() => _inFlight = true);
     try {
       return await operation(epoch);
-    } catch (_) {
+    } catch (error) {
+      if (historyRead && error is AxisApiError) {
+        // Normal read-only failures do not invalidate the state or original
+        // outbox. Auth failure closes the session and needs explicit reconnect.
+        if (_current(epoch) && _session?.isClosed == true) await _failed(epoch);
+        rethrow;
+      }
       if (_current(epoch)) await _failed(epoch);
+      if (historyRead) rethrow;
       return null;
     } finally {
       if (mounted) setState(() => _inFlight = false);
@@ -651,6 +661,10 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
         (snapshot["sequence"] as int) < (_snapshot!["sequence"] as int)) {
       throw const RemoteTransportException("response_denied");
     }
+    if (!session.historyCapabilityChecked) {
+      await session.discoverHistory();
+      if (!_current(epoch, session)) return;
+    }
     setState(() {
       _snapshot = snapshot;
       _fresh = true;
@@ -692,6 +706,56 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
 
   Future<void> _refresh({String? selection}) async {
     await _serial<void>((epoch) => _sync(epoch, selection: selection));
+  }
+
+  Future<AxisHistoryPage> _loadOlderHistory(
+    String target,
+    int cursor,
+    int limit,
+  ) async {
+    final session = _session, actor = _session?.actorId, epoch = _epoch;
+    bool current() =>
+        session != null &&
+        _current(epoch, session) &&
+        session.actorId == actor &&
+        !session.isClosed &&
+        _selected == target &&
+        _fresh &&
+        _foreground &&
+        !_showRecovery;
+    if (_busy || _modal || !current() || !session!.historySupported) {
+      throw const AxisApiError(
+        409,
+        'history_scope_changed',
+        'History context changed.',
+      );
+    }
+    final result = await _serial<AxisHistoryPage>((operationEpoch) async {
+      if (operationEpoch != epoch || !current()) {
+        throw const AxisApiError(
+          409,
+          'history_scope_changed',
+          'History context changed.',
+        );
+      }
+      final page = await session.history(target, cursor, limit);
+      if (!current()) {
+        throw const AxisApiError(
+          409,
+          'history_scope_changed',
+          'History context changed.',
+        );
+      }
+      return page;
+    }, historyRead: true);
+    if (result == null || !current()) {
+      throw const AxisApiError(
+        409,
+        'history_scope_changed',
+        'History context changed.',
+      );
+    }
+    return result;
   }
 
   Future<void> _afterMutation(
@@ -1321,6 +1385,15 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
                       .where((e) => e.kind == RemoteOutboxKind.decision)
                       .map((e) => e.target)
                       .toSet(),
+                  historyScope: (
+                    session: _session,
+                    scope: _session?.scope,
+                    actor: _session?.actorId,
+                    epoch: _epoch,
+                  ),
+                  onLoadOlder: _session!.historySupported
+                      ? _loadOlderHistory
+                      : null,
                   onSelect: (id) => _refresh(selection: id),
                   onRefresh: _refresh,
                   onPreferences: widget.onPreferences,

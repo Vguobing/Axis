@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import https from 'node:https';
 import { execFileSync } from 'node:child_process';
 import { copyFileSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -45,9 +46,26 @@ async function fixture(t) {
     return {status:response.status,body:await response.json()};
   }
   const remote=(method,path,options={},scopeOverride=scope)=>pinnedRemoteRequest(scopeOverride,{certificate,method,path,allowTestLoopback:true,...options});
+  // Exercise raw server spellings with the isolated certificate, bypassing
+  // the synthetic client's route grammar. No URL normalization of the path.
+  function raw(method,path,{token,journal=scope.journalId,body,extra={}}={}) {
+    return new Promise((resolve,reject)=>{
+      const url=new URL(scope.endpoint),payload=body===undefined?undefined:JSON.stringify(body);
+      const req=https.request({hostname:url.hostname,port:Number(url.port),path,method,ca:certificate,agent:false,headers:{
+        ...(token===undefined?{}:{authorization:'Bearer '+token}),
+        ...(journal===null?{}:{'x-axis-journal-id':journal}),
+        ...(payload===undefined?{}:{'content-type':'application/json','content-length':Buffer.byteLength(payload)}),
+        ...extra,
+      }},res=>{
+        const chunks=[];res.on('data',chunk=>chunks.push(chunk));res.on('error',reject);
+        res.on('end',()=>{try{resolve({status:res.statusCode,headers:res.headers,body:JSON.parse(Buffer.concat(chunks))});}catch(e){reject(e);}});
+      });
+      req.on('error',reject);req.end(payload);
+    });
+  }
   const issue=(token=admin)=>bridge.issueInvitation(token);
   const pair=async(name='test phone')=>{const result=await remote('POST','/api/remote/pair',{body:{invitation:issue(),name}});assert.equal(result.status,201);return result.body;};
-  return {admin,local,remote,issue,pair,scope:()=>scope,store:()=>store,bridge:()=>bridge,advance:n=>current+=n,restart:async()=>{const port=Number(new URL(scope.endpoint).port);await stop();await start(db,port);},changeEndpoint:async()=>{const old=scope.endpoint;await stop();await start();if(scope.endpoint===old){await stop();await start();}},
+  return {admin,local,remote,raw,issue,pair,scope:()=>scope,store:()=>store,bridge:()=>bridge,advance:n=>current+=n,restart:async()=>{const port=Number(new URL(scope.endpoint).port);await stop();await start(db,port);},changeEndpoint:async()=>{const old=scope.endpoint;await stop();await start();if(scope.endpoint===old){await stop();await start();}},
     changeCertificate:async()=>{const port=Number(new URL(scope.endpoint).port);await stop();({key,certificate}=generateCertificate());await start(db,port);},
     cloneDifferentRuntime:async()=>{const port=Number(new URL(scope.endpoint).port);await stop();copyFileSync(db,otherDb);admin=randomBytes(32).toString('base64url');await start(otherDb,port);},changeScope:value=>{scope=value;},replaceDb:async()=>{await stop();await start(otherDb);}};
 }
@@ -177,4 +195,115 @@ test('actual TLS certificate replacement and copied DB under new runtime require
   const third=await f.pair('new runtime');assert.equal((await f.remote('GET','/api/state',{token:third.token})).status,200);
   f.store().db.prepare('DELETE FROM axis_metadata WHERE key=?').run('remote_scope:'+third.device.id);
   assert.equal((await f.remote('GET','/api/state',{token:third.token})).status,401);
+});
+
+
+const historyPath=(id,beforeSeq,limit)=>`/api/sessions/${id}/history?beforeSeq=${beforeSeq}&limit=${limit}`;
+
+test('concrete bridge advertises history and reads the same exact journal pages without mutations',async t=>{
+  const f=await fixture(t),phone=await f.pair();
+  assert.deepEqual((await f.remote('GET','/api/health')).body,{ok:true,transport:'synthetic-remote-tls-v1',capabilities:['history-v1']});
+  const scope=f.scope();
+  assert.deepEqual((await f.remote('GET','/api/remote/identity')).body,{runtimeId:scope.runtimeId,journalId:scope.journalId,tlsFingerprint:scope.tlsFingerprint});
+  const initial=(await f.local('GET','/api/state')).body.workbench;
+  const a=initial.selectedSessionId,p=initial.projects[0].id;
+  const b=(await f.local('POST',`/api/projects/${p}/sessions`,{body:{requestId:randomUUID(),title:'other synthetic session'}})).body.sessionId;
+  const send=async(id,index)=>{
+    const r=await f.local('POST',`/api/sessions/${id}/messages`,{body:{requestId:randomUUID(),body:'synthetic sample '+index}});
+    assert.equal(r.status,201);
+  };
+  for(let i=0;i<55;i++){await send(a,i);if(i%7===0)await send(b,i);}
+  const approval=(await f.local('POST',`/api/sessions/${a}/demo-approval`,{body:{requestId:randomUUID()}})).body;
+  const statePath=`/api/state?sessionId=${a}`,before=(await f.local('GET',statePath)).body;
+  const read=async(id,cursor,limit)=>{
+    const path=historyPath(id,cursor,limit);
+    const local=await f.local('GET',path),remote=await f.remote('GET',path,{token:phone.token,historyEnabled:true});
+    assert.equal(local.status,200);assert.equal(remote.status,200);
+    assert.deepEqual(remote.body,local.body);
+    assert.ok(remote.body.messages.every(m=>m.sessionId===id && m.seq<cursor));
+    return remote.body;
+  };
+  const recent=before.workbench.messages;
+  assert.equal(recent.length,100);
+  const max=await read(a,Number.MAX_SAFE_INTEGER,50);
+  assert.deepEqual(max.messages,recent.slice(-50));assert.equal(max.hasMore,true);assert.equal(max.messages.at(-1).actionId,approval.actionId);
+  const first=await read(a,recent[0].seq,5);
+  const second=await read(a,first.nextBeforeSeq,5);
+  const last=await read(a,second.nextBeforeSeq,5);
+  assert.equal(first.hasMore,true);assert.equal(second.hasMore,true);assert.equal(last.hasMore,false);assert.equal(last.nextBeforeSeq,null);
+  const ordered=[...last.messages,...second.messages,...first.messages,...recent];
+  assert.equal(ordered.length,112);
+  assert.equal(new Set(ordered.map(m=>m.seq)).size,112);
+  assert.ok(ordered.every((m,i)=>m.sessionId===a&&(i===0||ordered[i-1].seq<m.seq)));
+  const empty=await read(a,1,50);
+  assert.deepEqual(empty,{sessionId:a,messages:[],hasMore:false,nextBeforeSeq:null});
+  const other=await read(b,Number.MAX_SAFE_INTEGER,50);
+  assert.equal(other.hasMore,false);
+  const unknown=await f.remote('GET',historyPath('unknown',10,1),{token:phone.token,historyEnabled:true});
+  assert.equal(unknown.status,404);
+  const actualBefore=(await f.local('GET',statePath)).body;
+  assert.deepEqual(actualBefore,before); // no history-request event, message or session update.
+  const actualRemoteState=(await f.remote('GET',statePath,{token:phone.token})).body;
+  assert.deepEqual(actualRemoteState.workbench,before.workbench);assert.equal(actualRemoteState.device.id,phone.device.id);
+  await send(a,'later');
+  assert.deepEqual(await read(a,first.nextBeforeSeq,5),second); // concurrent append cannot shift older pages.
+});
+
+test('remote history rejects unbound actors, journal mismatch, revoked/expired and changed scope',async t=>{
+  const f=await fixture(t),phone=await f.pair(),other=await f.pair('expiring'),scope=f.scope();
+  const sid=(await f.local('GET','/api/state')).body.workbench.selectedSessionId,path=historyPath(sid,10,1);
+  const before=(await f.local('GET','/api/state')).body;
+  assert.equal((await f.raw('GET',path)).status,401);
+  assert.equal((await f.raw('GET',path,{token:f.admin})).status,403);
+  assert.equal((await f.raw('GET',path,{token:phone.token,journal:null})).status,409);
+  assert.equal((await f.raw('GET',path,{token:phone.token,journal:'f'.repeat(64)})).status,409);
+  assert.equal((await f.raw('GET',path,{token:phone.token,extra:{origin:'https://invalid.test'}})).status,403);
+  assert.equal((await f.raw('GET',path,{token:phone.token})).status,200);
+  assert.equal((await f.local('GET',path,{token:phone.token})).status,401);
+  assert.deepEqual((await f.local('GET','/api/state')).body,before);
+  const invitation=(await f.local('POST','/api/pair-codes',{body:{}})).body.code;
+  const legacy=(await f.local('POST','/api/pair',{token:null,body:{code:invitation,name:'synthetic legacy'}})).body;
+  assert.equal((await f.raw('GET',path,{token:legacy.token})).status,401);
+  const legacyOnly=(await f.local('POST','/api/demo',{body:{}})).body.sessionId;
+  assert.equal((await f.raw('GET',historyPath(legacyOnly,10,1),{token:phone.token})).status,404);
+  assert.equal((await f.local('POST',`/api/devices/${phone.device.id}/revoke`,{body:{}})).status,200);
+  const beforeRevoked=(await f.local('GET','/api/state')).body.sequence;
+  assert.equal((await f.raw('GET',path,{token:phone.token})).status,401);
+  f.advance(24*60*60*1000);
+  assert.equal((await f.raw('GET',path,{token:other.token})).status,401);
+  assert.equal((await f.local('GET','/api/state')).body.sequence,beforeRevoked);
+  const valid=await f.pair('new valid');
+  assert.equal((await f.raw('GET',path,{token:valid.token})).status,200);
+  // Even the same field values in a replacement frozen scope are forbidden.
+  f.changeScope(Object.freeze({...scope}));
+  assert.equal((await f.raw('GET',path,{token:valid.token})).status,503);
+  f.changeScope(scope);
+  assert.equal((await f.raw('GET',path,{token:valid.token})).status,503);
+});
+
+test('concrete bridge history route remains exact and does not widen unrelated routes',async t=>{
+  const f=await fixture(t),phone=await f.pair();
+  const before=(await f.local('GET','/api/state')).body;
+  const p=`/api/sessions/${before.workbench.selectedSessionId}/history`;
+  const bad=['','?beforeSeq=10','?limit=1','?beforeSeq=0&limit=1','?beforeSeq=-1&limit=1',
+    '?beforeSeq=01&limit=1','?beforeSeq=1.5&limit=1','?beforeSeq=1e2&limit=1','?beforeSeq=+1&limit=1',
+    '?beforeSeq=%31&limit=1','?beforeSeq=9007199254740992&limit=1','?beforeSeq=10&limit=0',
+    '?beforeSeq=10&limit=51','?beforeSeq=10&limit=01','?beforeSeq=10&limit=%31','?beforeSeq=10&limit=1&limit=1',
+    '?beforeSeq=10&beforeSeq=10&limit=1','?beforeSeq=10&limit=1&extra=1','?limit=1&beforeSeq=10',
+    '?beforeSeq=10&limit=1&','?beforeSeq=10&limit=1#fragment'];
+  for(const q of bad){
+    const result=await f.raw('GET',p+q,{token:phone.token});
+    assert.equal(result.status,403,q);assert.equal(result.body.error,'route_denied');
+  }
+  const valid='?beforeSeq=10&limit=1';
+  for(const path of [p.replace('/history','/./history'),p.replace('/history','/%2e/history'),p.replace('/history','/history/'),'https://127.0.0.1'+p])
+    assert.equal((await f.raw('GET',path+valid,{token:phone.token})).status,403,path);
+  assert.equal((await f.raw('GET',p+valid,{token:phone.token,body:{unexpected:true}})).status,400);
+  assert.equal((await f.raw('POST',p+valid,{token:phone.token,body:{}})).status,403);
+  assert.equal((await f.raw('GET','/api/devices',{token:phone.token})).status,403);
+  assert.equal((await f.raw('POST','/api/projects',{token:phone.token,body:{}})).status,403);
+  const success=await f.raw('GET',p+valid,{token:phone.token});
+  assert.equal(success.status,200);assert.equal(success.headers['cache-control'],'no-store');
+  assert.equal((await f.raw('GET','/api/state',{token:phone.token})).status,200);
+  assert.deepEqual((await f.local('GET','/api/state')).body,before);
 });

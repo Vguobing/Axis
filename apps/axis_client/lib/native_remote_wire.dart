@@ -30,6 +30,17 @@ final _handle = RegExp(
   r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}',
 );
 final _state = RegExp(r'/api/state(?:\?sessionId=[a-zA-Z0-9-]{1,128})?');
+final _history = RegExp(
+  r'/api/sessions/[a-zA-Z0-9-]{1,128}/history\?beforeSeq=([1-9][0-9]{0,15})&limit=(?:50|[1-4][0-9]|[1-9])',
+);
+bool _historyPath(String path) {
+  if (path.length > 256) return false;
+  final match = _history.matchAsPrefix(path);
+  if (match == null || match.end != path.length) return false;
+  final cursor = int.tryParse(match.group(1)!);
+  return cursor != null && cursor <= 9007199254740991;
+}
+
 final _message = RegExp(r'/api/sessions/[a-zA-Z0-9-]{1,128}/messages');
 final _decision = RegExp(r'/api/actions/[a-zA-Z0-9-]{1,128}/decisions');
 final _token = RegExp(r'[A-Za-z0-9_-]{43}');
@@ -123,7 +134,7 @@ final class NativeRemoteWire implements RemoteWire {
         (path == '/api/remote/identity' || path == '/api/health');
     final pair = method == 'POST' && path == '/api/remote/pair';
     final approver =
-        (method == 'GET' && _exact(_state, path)) ||
+        (method == 'GET' && (_exact(_state, path) || _historyPath(path))) ||
         (method == 'POST' &&
             (_exact(_message, path) ||
                 _exact(_decision, path) ||

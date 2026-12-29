@@ -18,6 +18,23 @@ private func axisExactMatch(_ pattern: String, _ value: String) -> Bool {
     return match.range == NSRange(value.startIndex..., in: value)
 }
 
+// Exact remote read-only history capability. Both the bridge and pinned
+// transport enforce this spelling before any I/O. No URI normalization,
+// percent-decoding, alternate queries, or integer coercion is allowed.
+func axisRemoteHistoryPath(_ path: String) -> Bool {
+    let full = NSRange(path.startIndex..., in: path)
+    let pattern = #"/api/sessions/[a-zA-Z0-9-]{1,128}/history\?beforeSeq=([1-9][0-9]{0,15})&limit=(?:50|[1-4][0-9]|[1-9])"#
+    guard path.utf8.count <= 256,
+          let expression = try? NSRegularExpression(pattern: pattern),
+          let match = expression.firstMatch(in: path, range: full),
+          match.range == full,
+          let cursorRange = Range(match.range(at: 1), in: path),
+          let cursor = Int64(path[cursorRange]),
+          cursor <= 9007199254740991
+    else { return false }
+    return true
+}
+
 private func axisIPv4(_ host: String) -> [UInt8]? {
     let parts = host.split(separator: ".", omittingEmptySubsequences: false)
     guard parts.count == 4 else { return nil }
@@ -240,7 +257,8 @@ final class AxisPinnedRemoteTransport: @unchecked Sendable {
     private func route(_ method: String, _ path: String) -> Route? {
         if method == "GET" && ["/api/health", "/api/remote/identity"].contains(path) { return .publicRead }
         if method == "POST" && path == "/api/remote/pair" { return .pair }
-        if method == "GET" && axisExactMatch(#"/api/state(?:\?sessionId=[a-zA-Z0-9-]{1,128})?"#, path) {
+        if method == "GET" && (axisExactMatch(#"/api/state(?:\?sessionId=[a-zA-Z0-9-]{1,128})?"#, path) ||
+            axisRemoteHistoryPath(path)) {
             return .approver
         }
         if method == "POST" && (path == "/api/recovery/lookup" ||

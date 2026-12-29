@@ -31,6 +31,12 @@ private func refused(_ operation: () async throws -> Void) async throws {
     do { try await operation() } catch { return }
     throw ProbeFailure.failed
 }
+private func invalidInput(_ operation: () async throws -> Void) async throws {
+    do { try await operation() }
+    catch AxisPinnedRemoteError.invalidInput { return }
+    catch { throw ProbeFailure.failed }
+    throw ProbeFailure.failed
+}
 private func emit(_ message: String) { FileHandle.standardOutput.write(Data((message + "\n").utf8)) }
 
 @main struct NativeRemoteTransportProbe {
@@ -103,6 +109,87 @@ private func emit(_ message: String) { FileHandle.standardOutput.write(Data((mes
                 try await refused { _ = try await send(transport, "POST", "/api/host/stop", body: [:], token: token) }
                 transport.close()
                 try await refused { _ = try await send(transport, "GET", "/api/state", token: token) }
+            } else if mode == "history" {
+                stage = "history identity"
+                try await verifyIdentity(transport, scope: scopeJSON)
+                guard let invitation = fixture["invitation"] as? JSON,
+                      let session = fixture["sessionId"] as? String else { throw ProbeFailure.failed }
+                stage = "history pair"
+                let (pairStatus, paired) = try await send(transport, "POST", "/api/remote/pair",
+                    body: ["invitation": invitation, "name": "Native synthetic history"], timeout: timeout)
+                guard pairStatus == 201, let token = paired["token"] as? String,
+                      let actor = paired["device"] as? JSON,
+                      let actorId = actor["id"] as? String else { throw ProbeFailure.failed }
+                stage = "history state"
+                let statePath = "/api/state?sessionId=\(session)"
+                let (stateStatus, before) = try await send(transport, "GET", statePath, token: token)
+                guard stateStatus == 200, (before["device"] as? JSON)?["id"] as? String == actorId,
+                      let workspace = before["workbench"] as? JSON,
+                      let latest = workspace["messages"] as? [JSON], latest.count == 100,
+                      let firstSeq = latest.first?["seq"] as? Int else { throw ProbeFailure.failed }
+                let base = "/api/sessions/\(session)/history"
+                stage = "history maximum boundary"
+                let (maxStatus, maxPage) = try await send(transport, "GET", base + "?beforeSeq=9007199254740991&limit=50", token: token)
+                guard maxStatus == 200, maxPage["sessionId"] as? String == session,
+                      let maxMessages = maxPage["messages"] as? [JSON], maxMessages.count == 50 else { throw ProbeFailure.failed }
+                try require(maxMessages.compactMap { $0["seq"] as? Int } == latest.suffix(50).compactMap { $0["seq"] as? Int })
+                stage = "history older pages"
+                var cursor = firstSeq
+                var older = [JSON]()
+                var pages = 0
+                while true {
+                    pages += 1
+                    try require(pages <= 3)
+                    let path = base + "?beforeSeq=\(cursor)&limit=5"
+                    let (status, page) = try await send(transport, "GET", path, token: token)
+                    guard status == 200, page["sessionId"] as? String == session,
+                          let messages = page["messages"] as? [JSON],
+                          let hasMore = page["hasMore"] as? Bool else { throw ProbeFailure.failed }
+                    try require(messages.count <= 5)
+                    var previous = 0
+                    for message in messages {
+                        guard let seq = message["seq"] as? Int else { throw ProbeFailure.failed }
+                        try require(message["sessionId"] as? String == session && seq > previous && seq < cursor)
+                        previous = seq
+                    }
+                    older.insert(contentsOf: messages, at: 0)
+                    if !hasMore {
+                        try require(page["nextBeforeSeq"] is NSNull)
+                        break
+                    }
+                    guard let next = page["nextBeforeSeq"] as? Int, let earliest = messages.first?["seq"] as? Int else { throw ProbeFailure.failed }
+                    try require(next == earliest && next < cursor)
+                    cursor = next
+                }
+                let complete = older + latest
+                let seqs = complete.compactMap { $0["seq"] as? Int }
+                try require(pages == 3 && complete.count == 113 && seqs.count == 113 &&
+                            Set(seqs).count == 113 && seqs.sorted() == seqs &&
+                            complete.allSatisfy { $0["sessionId"] as? String == session })
+                stage = "history minimum boundary"
+                let (minStatus, minPage) = try await send(transport, "GET", base + "?beforeSeq=1&limit=1", token: token)
+                try require(minStatus == 200 && (minPage["messages"] as? [JSON])?.isEmpty == true &&
+                            minPage["hasMore"] as? Bool == false && minPage["nextBeforeSeq"] is NSNull)
+                stage = "history missing session"
+                let (missing, _) = try await send(transport, "GET", "/api/sessions/not-existing/history?beforeSeq=1&limit=1", token: token)
+                try require(missing == 404)
+                stage = "history invalid input"
+                let good = base + "?beforeSeq=1&limit=1"
+                for path in [base, base + "?limit=1&beforeSeq=1",
+                             base + "?beforeSeq=0&limit=1", base + "?beforeSeq=01&limit=1",
+                             base + "?beforeSeq=9007199254740992&limit=1",
+                             base + "?beforeSeq=%31&limit=1", good + "&limit=2",
+                             good + "#fragment", base + "?beforeSeq=1&limit=51",
+                             "/api/sessions/%61/history?beforeSeq=1&limit=1"] {
+                    try await invalidInput { _ = try await send(transport, "GET", path, token: token) }
+                }
+                try await invalidInput { _ = try await send(transport, "GET", good) }
+                try await invalidInput { _ = try await send(transport, "GET", good, token: "invalid") }
+                try await invalidInput { _ = try await send(transport, "GET", good, body: [:], token: token) }
+                try await invalidInput { _ = try await send(transport, "POST", good, body: [:], token: token) }
+                stage = "history no mutation"
+                let (afterStatus, after) = try await send(transport, "GET", statePath, token: token)
+                try require(afterStatus == 200 && before["sequence"] as? Int == after["sequence"] as? Int)
             } else if mode == "good" {
                 stage = "verify identity"
                 try await verifyIdentity(transport, scope: scopeJSON)

@@ -15,10 +15,22 @@ const statePath = new RegExp(`^/api/state(?:\\?sessionId=${ID})?$`);
 const messagePath = new RegExp(`^/api/sessions/${ID}/messages$`);
 const decisionPath = new RegExp(`^/api/actions/${ID}/decisions$`);
 
-export function remoteRoute(method, path) {
+// Only a concrete bridge with a history handler may opt into this read.
+// Match the local route's raw canonical query and safe integer bounds.
+export function parseRemoteHistoryPath(path) {
+  if (typeof path !== 'string' || path.length > 256) return null;
+  const match = /^\/api\/sessions\/([a-zA-Z0-9-]{1,128})\/history\?beforeSeq=([1-9][0-9]{0,15})&limit=([1-9][0-9]?)$/.exec(path);
+  if (!match || match[0] !== path) return null;
+  const beforeSeq = Number(match[2]), limit = Number(match[3]);
+  if (!Number.isSafeInteger(beforeSeq) || limit > 50) return null;
+  return {sessionId:match[1],beforeSeq,limit};
+}
+
+export function remoteRoute(method, path, {historyEnabled = false} = {}) {
   if (typeof path !== 'string' || path.length > 256 || /[\x00-\x20\x7f]/.test(path)) return null;
   if (method === 'GET' && (path === '/api/health' || path === '/api/remote/identity')) return 'public';
   if (method === 'POST' && path === '/api/remote/pair') return 'pair';
+  if (historyEnabled === true && method === 'GET' && parseRemoteHistoryPath(path)) return 'approver';
   if ((method === 'GET' && statePath.test(path)) ||
       (method === 'POST' && (messagePath.test(path) || decisionPath.test(path) || path === '/api/recovery/lookup'))) return 'approver';
   return null;
@@ -210,7 +222,7 @@ export function closeRemoteTransport(server) {
 
 // Scope and invitation providers must be supplied by the authoritative owner,
 // never constructed from requests. This returns an UNBOUND server.
-export function createRemoteTransport({ key, certificate, getScope, getInvitations, authorize, onApproverRequest, onPairRequest, allowTestLoopback = false, limits }) {
+export function createRemoteTransport({ key, certificate, getScope, getInvitations, authorize, onApproverRequest, onPairRequest, allowTestLoopback = false, limits, historyEnabled = false }) {
   const capacity = limitsFor(limits, allowTestLoopback);
   const fingerprint = certificateFingerprint(certificate);
   const initial = performance.now();
@@ -273,12 +285,12 @@ export function createRemoteTransport({ key, certificate, getScope, getInvitatio
       const scope = getScope();
       if (!validScope(scope, allowTestLoopback) || !equivalentPin(fingerprint, scope.tlsFingerprint)) return respond(503, { error: 'scope_unavailable' });
       if (req.headers.host !== new URL(scope.endpoint).host || counts.has('origin') || counts.has('sec-fetch-site') || counts.has('proxy-authorization')) return respond(403, { error: 'origin_denied' });
-      const route = remoteRoute(req.method, req.url);
+      const route = remoteRoute(req.method, req.url, {historyEnabled});
       if (!route) return respond(403, { error: 'route_denied' });
       if (route !== 'approver' && counts.has('authorization')) return respond(403, { error: 'credential_denied' });
       const length = bodyLength(req,counts);
       if (route === 'public') {
-        return respond(200, req.url === '/api/health' ? { ok:true, transport:'synthetic-remote-tls-v1' } : {
+        return respond(200, req.url === '/api/health' ? { ok:true, transport:'synthetic-remote-tls-v1', ...(historyEnabled === true ? {capabilities:['history-v1']} : {}) } : {
           runtimeId:scope.runtimeId, journalId:scope.journalId, tlsFingerprint:fingerprint,
         });
       }
@@ -369,14 +381,15 @@ export function createRemoteTransport({ key, certificate, getScope, getInvitatio
 // IP SAN/CA and validity verification, AND exact SHA256 DER pin. The request
 // body is not written/end() until the new authenticated TLS socket emits
 // secureConnect. No pooling, redirect following, proxy or plaintext fallback.
-export function pinnedRemoteRequest(scope, { certificate, method, path, body, token, allowTestLoopback = false }) {
-  if (!validScope(scope, allowTestLoopback) || !remoteRoute(method, path)) return Promise.reject(new Error('Remote request rejected'));
+export function pinnedRemoteRequest(scope, { certificate, method, path, body, token, allowTestLoopback = false, historyEnabled = false }) {
+  const route = remoteRoute(method, path, {historyEnabled});
+  if (!validScope(scope, allowTestLoopback) || !route) return Promise.reject(new Error('Remote request rejected'));
   const url = new URL(scope.endpoint);
   const payload = body === undefined ? undefined : JSON.stringify(body);
   if (payload !== undefined && Buffer.byteLength(payload) > BODY_LIMIT) return Promise.reject(new Error('Remote body rejected'));
   const headers = {};
   if (token !== undefined) headers.authorization = `Bearer ${token}`;
-  if (remoteRoute(method, path) === 'approver') headers['x-axis-journal-id'] = scope.journalId;
+  if (route === 'approver') headers['x-axis-journal-id'] = scope.journalId;
   if (payload !== undefined) { headers['content-type'] = 'application/json'; headers['content-length'] = Buffer.byteLength(payload); }
   const expected = scope.tlsFingerprint;
   return new Promise((resolve, reject) => {

@@ -1,6 +1,6 @@
 import { Fault } from './store.mjs';
 import { RemotePairingInvitations, validateRemoteInvitation } from './remote_pairing.mjs';
-import { createRemoteTransport, certificateFingerprint, remoteRoute } from './remote_transport.mjs';
+import { createRemoteTransport, certificateFingerprint, remoteRoute, parseRemoteHistoryPath } from './remote_transport.mjs';
 
 // Isolated bridge; caller provides actual open AxisStore and an authoritative
 // scope provider (stable frozen object once the test listener is bound).
@@ -42,9 +42,13 @@ export function createRemoteStoreBridge({ store, key, certificate, getScope, all
     return store.issueRemoteDevice(data.name,current);
   }
   function onApproverRequest({actor,method,path,data}) {
-    if (!currentScope() || actor.role !== 'approver' || !actor.id.startsWith('remote-') || remoteRoute(method,path) !== 'approver')
+    if (!currentScope() || actor.role !== 'approver' || !actor.id.startsWith('remote-') || remoteRoute(method,path,{historyEnabled:true}) !== 'approver')
       throw new Fault(403,'route_denied','Remote actor or scope denied');
-    if (method === 'GET') return {status:200,body:store.snapshot(actor,new URL(path,'https://127.0.0.1').searchParams.get('sessionId'))};
+    if (method === 'GET') {
+      const history = parseRemoteHistoryPath(path);
+      if (history) return {status:200,body:store.workbench.history(history.sessionId,history.beforeSeq,history.limit)};
+      return {status:200,body:store.snapshot(actor,new URL(path,'https://127.0.0.1').searchParams.get('sessionId'))};
+    }
     if (path === '/api/recovery/lookup') return {status:200,body:store.recovery(actor,data)};
     const message = /^\/api\/sessions\/([a-zA-Z0-9-]+)\/messages$/.exec(path);
     if (message) return {status:201,body:store.workbench.send(actor,message[1],data)};
@@ -53,7 +57,7 @@ export function createRemoteStoreBridge({ store, key, certificate, getScope, all
     throw new Fault(403,'route_denied','Remote route denied');
   }
   const server = createRemoteTransport({key,certificate,getScope:currentScope,onPairRequest,
-    authorize: token => { const actual=currentScope(); if(!actual)throw new Fault(503,'scope_unavailable','Remote scope unavailable'); return store.auth(token,{remoteScope:actual}); }, onApproverRequest,allowTestLoopback});
+    authorize: token => { const actual=currentScope(); if(!actual)throw new Fault(503,'scope_unavailable','Remote scope unavailable'); return store.auth(token,{remoteScope:actual}); }, onApproverRequest,allowTestLoopback,historyEnabled:true});
   const closeEnrollment = () => { closed = true; invitations?.close(); };
   server.on('close',closeEnrollment);
   return Object.freeze({server,issueInvitation,closeEnrollment});

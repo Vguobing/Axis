@@ -117,3 +117,8 @@ Mac 发消息/创建审批、iPhone 模拟器实际读取、回复并批准、Ma
 ### M3g QR 配对入口（无实际相机/手机）
 - Mac CoreImage→Vision 对固定过期合成完整 JSON 解码逐字节相等、四 module 静区和大小边界；11 个常规 Flutter 设备面板用例（含新增5个）+2 个 opt-in 合成可视 fixture：默认隐藏、fresh 状态、scope/期限变化、复制失败兜底、退出/失活、旧回包不可见；FlutterMacOS 真 framework Swift typecheck。
 - iOS 新7 mock +9既有相关 widget，验证按用户点击扫码、邀请严格解析、可信 endpoint、禁止自动配对、拒绝/取消、失活权限通知与真实后台 epoch、迟到结果、超时取消有界、过期隐藏字段和手工输入替代。独立 Swift operation/文本/预览可见性 gate、PBX 与双语言 plist、实际 arm64 iOS15 Simulator SDK typecheck；相机权限、真实扫描与锁屏/切应用系统截图还未实测。独立 source review 未发现明确 P0，inactive 预览遮蔽 P1 建议已实现但仍须实际系统验。
+
+### M3h 手机历史只读链路（隔离）
+- Node 60 定向回归：实际合成 HTTPS 与本机回环同一临时 SQLite journal 的精确112条会话分页，跨会话 seq 空档、append不重叠、空页/未知 session、无状态变更；remote actor/journal/过期/撤销/旧凭据/管理/路径与浏览器拒绝，旧 generic route 默认关闭且旧 health 不改变。保持原 listener/证书/限流/包装回归。
+- Apple 原生 Swift schema + raw NativeRemoteWire 每个 limit=1..50、最大最小 cursor 与ID、无请求体/正确 bearer、拒绝14类歧义与非history route；实际 macOS Apple TLS CLI 对隔离 Node store 113条历史交错记录、分段分页、404空页、无 mutation；既有 A0B1 继续通过。实际 arm64 iOS15 Simulator SDK typecheck，非真机网络运行。
+- 高层 Dart 会话能力发现、旧主机、严格分页、选中 scope/actor、撤销/断线/迟到结果及界面99+消息滚动；测试里使用合成状态和 mock channel，实际手机权限/网络/速度/视觉与真实旧安装版本更新后验收。

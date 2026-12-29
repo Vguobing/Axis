@@ -94,6 +94,35 @@ test('actual native Swift TLS -> same AxisStore: actor enrollment, message, A0 B
   assert.equal(snapshot.actions.find(x=>x.id===b.id).decidedBy,devices[0].id);assert.equal(store.db.prepare('SELECT count(*) AS n FROM decisions').get().n,2);
 });
 
+test('actual native Swift TLS reads exact scoped history in the same AxisStore, rejects unsafe routes before I/O',gate,async t=>{
+  const dir=temp(t),cert=certificate(dir),admin=randomBytes(32).toString('base64url'),store=new AxisStore(join(dir,'test.sqlite'),admin);
+  let scope;const bridge=createRemoteStoreBridge({store,...cert,getScope:()=>scope,allowTestLoopback:true});
+  cleanups.get(t).push(()=>store.close());const endpoint=await listen(t,bridge.server);
+  scope=scopeFor(endpoint,cert.certificate,store.runtimeId,store.journalId);
+  const actor=store.auth(admin),project=store.workbench.createProject(actor,{requestId:randomUUID(),name:'synthetic history project'});
+  const a=store.workbench.createSession(actor,project.projectId,{requestId:randomUUID(),title:'synthetic history A'}).sessionId;
+  const b=store.workbench.createSession(actor,project.projectId,{requestId:randomUUID(),title:'synthetic history B'}).sessionId;
+  for(let i=0;i<56;i++){
+    store.workbench.send(actor,a,{requestId:randomUUID(),body:'synthetic A '+i});
+    if(i%3===0)store.workbench.send(actor,b,{requestId:randomUUID(),body:'synthetic B '+i});
+  }
+  const historyReads=[];
+  bridge.server.on('request',req=>{
+    if(req.url.includes('/history')){
+      historyReads.push({method:req.method,scope: req.headers['x-axis-journal-id']===scope.journalId,
+        auth: /^Bearer [A-Za-z0-9_-]{43}$/.test(req.headers.authorization??''),
+        noBody: (req.headers['content-length']===undefined||req.headers['content-length']==='0') &&
+          req.headers['transfer-encoding']===undefined});
+    }
+  });
+  const before=store.snapshot(actor,a).workbench;
+  await runProbe(dir,{mode:'history',scope,invitation:bridge.issueInvitation(admin),sessionId:a});
+  const after=store.snapshot(actor,a).workbench;
+  assert.deepEqual(after,before); // enrollment is an event, no workbench read mutation.
+  assert.equal(historyReads.length,6);
+  assert.ok(historyReads.every(r=>r.method==='GET'&&r.scope&&r.auth&&r.noBody));
+});
+
 test('wrong pin, wrong IP SAN, expired or missing EKU fail before secret HTTP request',gate,async t=>{
   const dir=temp(t),unexpected=certificate(dir),other=certificate(dir),wrongSan=certificate(dir,{ip:'127.0.0.2'}),expired=certificate(dir,{expired:true}),missingEku=certificate(dir,{serverAuth:false}),wrongEku=certificate(dir,{eku:'clientAuth'});
   for(const [cert,overridePin] of [[unexpected,certificateFingerprint(other.certificate)],[wrongSan,null],[expired,null],[missingEku,null],[wrongEku,null]]){

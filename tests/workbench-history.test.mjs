@@ -152,7 +152,8 @@ test('history rejects missing, malformed, duplicate, aliased and out-of-range qu
   }
   const q='?beforeSeq=5&limit=5';
   assert.ok((await f.api('GET','/api/health',{token:null})).body.capabilities.includes('history-v1'));
-  assert.equal(remoteRoute('GET',p+q),null); // no remote host authorization route.
+  assert.equal(remoteRoute('GET',p+q),null); // generic remote transport remains fail-closed.
+  assert.equal(remoteRoute('GET',p+q,{historyEnabled:true}),'approver');
   for(const alias of [p.replace('/history','/./history'),p.replace('/history','/%2e/history'),'http://127.0.0.1'+p]){
     const r=await f.api('GET',alias+q);
     assert.equal(r.status,400,alias);

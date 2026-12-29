@@ -314,4 +314,109 @@ void main() {
     }
     expect(calls, isEmpty);
   });
+
+  test('history wire accepts only canonical bounded authenticated GET', () async {
+    const first = '/api/sessions/a/history?beforeSeq=1&limit=1';
+    final last =
+        '/api/sessions/${'a' * 128}/history?beforeSeq=9007199254740991&limit=50';
+    final valid = [
+      first,
+      last,
+      for (var limit = 1; limit <= 50; limit++)
+        '/api/sessions/a/history?beforeSeq=1&limit=$limit',
+    ];
+    for (final path in valid) {
+      expect(
+        (await wire.request(
+          handle: handle,
+          method: 'GET',
+          path: path,
+          bearer: token,
+          timeoutMs: 1000,
+        )).status,
+        200,
+      );
+      expect(calls.last.arguments, {
+        'handle': handle,
+        'method': 'GET',
+        'path': path,
+        'body': null,
+        'bearer': token,
+        'timeoutMs': 1000,
+      });
+    }
+    final badPaths = [
+      '/api/sessions/a/history',
+      '/api/sessions/a/history?limit=1&beforeSeq=1',
+      '/api/sessions/a/history?beforeSeq=0&limit=1',
+      '/api/sessions/a/history?beforeSeq=01&limit=1',
+      '/api/sessions/a/history?beforeSeq=9007199254740992&limit=1',
+      '/api/sessions/a/history?beforeSeq=999999999999999999999&limit=1',
+      '/api/sessions/a/history?beforeSeq=-1&limit=1',
+      '/api/sessions/a/history?beforeSeq=1.0&limit=1',
+      '/api/sessions/a/history?beforeSeq=1e1&limit=1',
+      '/api/sessions/a/history?beforeSeq=%31&limit=1',
+      '/api/sessions/a/history?beforeSeq=1&limit=0',
+      '/api/sessions/a/history?beforeSeq=1&limit=01',
+      '/api/sessions/a/history?beforeSeq=1&limit=51',
+      '$first&limit=2',
+      '$first&beforeSeq=2',
+      '$first#x',
+      '$first\n',
+      '/api/sessions/%61/history?beforeSeq=1&limit=1',
+      '/api/sessions/a_a/history?beforeSeq=1&limit=1',
+      '/api/sessions//history?beforeSeq=1&limit=1',
+      '/api/sessions/${'a' * 129}/history?beforeSeq=1&limit=1',
+    ];
+    for (final path in badPaths) {
+      await expectLater(
+        wire.request(
+          handle: handle,
+          method: 'GET',
+          path: path,
+          bearer: token,
+          timeoutMs: 1000,
+        ),
+        throwsA(fixed('invalid_input')),
+      );
+    }
+    for (final bearer in [null, 'invalid']) {
+      await expectLater(
+        wire.request(
+          handle: handle,
+          method: 'GET',
+          path: first,
+          bearer: bearer,
+          timeoutMs: 1000,
+        ),
+        throwsA(fixed('invalid_input')),
+      );
+    }
+    await expectLater(
+      wire.request(
+        handle: handle,
+        method: 'GET',
+        path: first,
+        bearer: token,
+        body: bytes,
+        timeoutMs: 1000,
+      ),
+      throwsA(fixed('invalid_input')),
+    );
+    await expectLater(
+      wire.request(
+        handle: handle,
+        method: 'POST',
+        path: first,
+        bearer: token,
+        body: bytes,
+        timeoutMs: 1000,
+      ),
+      throwsA(fixed('invalid_input')),
+    );
+    expect(
+      calls.length,
+      valid.length,
+    ); // only valid inputs reached the channel.
+  });
 }
