@@ -52,3 +52,5 @@
 
 ## 2026-12-29 · 首次公开源码发布准备
 - 用户明确批准公开 Axis 仓库和 v0.0.0001 命名。首版以当前 M2.3a 为基础，内部 Flutter/Node 源码版本规范为 0.0.1+1 / 0.0.1。保留本地原始历史及资料，公开首版以独立脱敏快照为根。只发布源码，不包含真实运行数据、令牌、独立参考项目或未签名安装包。后续路线见 ROADMAP，发布规则见 RELEASE-PROCESS。
+
+- 公开源码仓库已核验： https://github.com/Vguobing/Axis （PUBLIC，main）；首个开发预览 https://github.com/Vguobing/Axis/releases/tag/v0.0.0001 ，标签指向 f1eeee6。仅公开独立脱敏根及该标签，原本地历史分支/旧里程碑仍仅本地；发布未附安装包，当前打开的 Mac 应用未替换。下一步 M2.3b。
