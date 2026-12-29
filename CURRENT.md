@@ -85,3 +85,4 @@
 - `scripts/verify.sh` 最终 28 Node/Dart + 70 Flutter（98/98），analyze 无问题，4个原生隔离脚本 PASS；7张真实 Flutter 组件离屏合成图完成视觉复核。UI 实际窗口与实体手机仍须验收。详见当日 work-log。用户原有程序坞版与已确认令牌书签不动，升级可能引发 macOS 一次性重新授权；准备构建候选后请用户正常退出并明确同意更新。未 push/打 tag，公开 v0.0.0001 不变。
 - Gravitas 主程序无完整公开源代码；PCAK 插件配置声明 ISC，含代码与测试，许可正文/归属待核实；Tabula UI 官方 MIT 源码可作为未来 Web 侧栏/设计系统候选。复用策略及证据见 [docs/research/GRAVITAS-PCAK.md](docs/research/GRAVITAS-PCAK.md)。不复制或执行参考代码，不改变主机安全路线；下一步 M3 实际手机安全链路与 M4 单引擎只读接口按既定门槛。
 - 最终 Mac Debug（生成包增量签名重新密封，原 entitlements 完全一致、strict verify PASS）及 iOS Simulator Debug 构建 PASS。现有安装、真实 host/书签不变；实际客户端试用和正式发版仍未完成。
+- 19:49 CST：用户明确同意升级 M2.5，已确认 Axis 正常退出；通过 install-macos.sh 更新原程序坞路径 dist/Axis.app，上一生成包保留；helper 独立打包，app sandbox 权限保持、strict 签名复验及 bundle ID 通过。没有打开 App、停止既有 host、读写正式凭据或数据库。请求用户实际体验、如需重新授权按原明确选项。用户指出设置仍不够简洁，要求持续优化并充分合法复用 Orca/Gravitas 等开源组件，中国用户默认中文。M2.6 优先设置和工作台减法、可用性/视觉复审；不换 Flutter 或增加未实现模块，不提前发布。
