@@ -113,3 +113,8 @@
 ## 2026-12-29 20:40 CST · M3d-2 原生 Apple TLS 取消技术门（独立合成已验证）
 - 旧 Dart 底层 stalled TLS 取消阻断保留严格 opt-in FAIL 与默认2 SKIP，不使用旧实现做正式网络。新 `AxisPinnedRemoteTransport.swift` 仅独立 primitive（未注册 Flutter、未进 Xcode target）：单操作 ephemeral URLSession，固定私有 HTTPS / leaf DER pin + 显式 IP SAN/EKU/有效期 + 私有 anchor/正常 SSL policy/关闭 networkfetch+exceptions，禁 fallback/redirect/非信任challenge、无 cookie/cache/credential store、one-use body stream无替换、大小/超时有界，deadline/close 正常 task.cancel+invalidateAndCancel。真实合成 Mac native 11/11、无跳过，通过错 pin/SAN/证书/过期/错误EKU zero HTTP、同SQLite消息/审批/回执、丢失完整 POST响应不重复请求、环境代理trap、四个初始/身份后停滞 TLS deadline/cancel 均 1–8ms peer关闭且 probe随后仍活1.65–1.70s。独立复审无未处理P0/P1；原生 Mac技术门解决之前资源泄漏阻断，不等同 iOS runtime 或完整 session安全。
 - 最终 `./scripts/verify.sh` 64/64普通 Node及真实Dart/Swift +80/80 Flutter 共144普通 PASS、旧 Dart2 SKIP（已知缺陷严格测试仍留）、analyze 0、7个独立原生脚本PASS；arm64 iOS15 Simulator SDK typecheck PASS（未启动模拟器或真实设备）。M2.7 生成 Mac包仍 strict可验，用户已安装旧客户端仍运行，未关闭/覆盖或修改正式 host；等待正常退出后按原授权更新。同一日志/证书 scope/actor 还需在正式 iOS client 实现安全通道、Keychain和outbox，实际系统代理/手机证书/取消/权限真实测试独立关卡。详 ADR0008 及工作日志。
+
+## 2026-12-29 · M2.7a 防误触及候选更新
+- 20:44 用户再次截图确认仍显示旧双层顶栏，根核实实际 Dock 安装包 20:00、合并标题栏候选 20:19，未把候选编译误当安装。用户要求必须连续两次 Cmd+Q 防误触。原生团队实现首次短提示、Q 释放后 2 秒内第二次才终止，自动重复、不同修饰、其他键、失焦和超时均不确认；显式点击退出菜单保留，独立后台不停止。设置说明同步。
+- 隔离 Swift 双按/XIB、AppDelegate 对实际 FlutterMacOS framework 类型检查、原生一体式窗口及深浅色、Flutter 设置4项、静态分析均通过。实际物理键盘与窗口仍须用户验收。安装脚本增加运行进程双重检查，安装前需确认无客户端进程，上一生成包保留。
+- 20:47 新 Mac Debug 构建成功；确认应用未运行后，安装至原 Dock 路径并保留前一生成包。安装包 strict 验签和 bundle ID 验证通过；重签后 Mach-O 的 __TEXT/__text 代码段与生成候选一致，App.framework 主文件 SHA-256 一致。未启动/关闭正式应用、未访问实际运行数据。已告知用户开启并体验顶部和双按操作。

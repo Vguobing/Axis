@@ -371,7 +371,9 @@ class _AxisPreferencesState extends State<AxisPreferences> {
       _shortcut(tr('在输入框发送消息', 'Send from composer'), ['Cmd+Enter']),
       _shortcut(tr('打开设置', 'Open settings'), ['Cmd+,']),
       _shortcut(tr('关闭对话框', 'Close dialog'), ['Esc']),
-      _shortcut(tr('退出客户端（主机继续运行）', 'Quit client (host continues)'), ['Cmd+Q']),
+      _shortcut(tr('连续按两次退出（主机继续运行）', 'Press twice to quit (host continues)'), [
+        'Cmd+Q',
+      ]),
     ]);
   }
 
