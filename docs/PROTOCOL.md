@@ -58,3 +58,6 @@ body 最多2000字符，允许正常换行、不允许空消息或非文本类�
 
 ### M3d-1 隔离 Dart 客户端限制
 `remote_transport.dart`/`remote_der.dart` 目前未被正式客户端引用。精确 RemoteScope/RemoteInvitation、public identity、远端 actor+same token 与已确认 state、冻结 payload 的模型与 TLS 白名单经过实际 Mac Dart/Node fixture 验证；错误 pin/SAN/expiry/换证行为 fail closed。但底层停滞 TCP/TLS 的连接取消尚存在可重现缺陷：默认测试两项明确 SKIP，启用 `AXIS_VERIFY_STALLED_TLS=1` 严格重现失败。禁用正式 iOS 远端传输/真实监听，直到原生取消、信任与 iOS实际验收全部通过。见 ADR0008。
+
+### M3d-2 原生 Apple 传输技术门（仅隔离证明）
+独立 `AxisPinnedRemoteTransport.swift` 在实际 Mac native URLSession fixture 中通过11项真实 TLS、同日志角色/消息/审批、拒绝换证与代理、无重放；四个停滞 TLS 握手取消时对端在1–8ms内实际释放连接且测试进程继续存活。旧 Dart SecureSocket 取消用例保持真实 FAIL/默认 SKIP。该原生 primitive未注册 Flutter bridge/未加入正式 target：高层仍需强制 identity/actor/token gate、原始请求键及 payload 绑定、安全存储/epoch、真实 iOS运行验收，禁止把本次 Mac 原生技术证明当成 iPhone已连接或允许实际 LAN 监听。
