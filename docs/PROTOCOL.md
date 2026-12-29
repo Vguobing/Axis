@@ -46,3 +46,7 @@ body 最多2000字符，允许正常换行、不允许空消息或非文本类�
 - 身份由当前认证的 actor 决定；不接受客户端 actor 字段。外人 ID 或无记录均为 `{state:"not_recorded"}`，不能证明晚到请求必未提交，也不是许可生成新 key。本人绑定不符为 `{state:"conflict"}`，不能改绑定或盲重试。精确匹配返回 `{state:"committed",result:{…}}`，仅根据事务中已保存的原始结果。
 - 真实收到确切回执后，不再发送该变更；即使随后同步失败，仍需明确显示提交已确认而非未知。第一尝试已知拒绝允许改正，若先前结果未知，后一次拒绝不消除先前不确定性。
 - 审批回执与 SQLite 终态/执行次数核对；旧快照仍显示待审批不能重新打开反向按钮。后台查询也必须保证同一连接、代次和会话；不自动发送操作。当前仅模拟数据库操作，真实引擎须有独立 claim/receipt/unknown 规则。
+
+## M2.3b-2 日志身份与 outbox
+- 正常 managed host health 声明 `journal-proof-v1`；原挑战响应额外 `journalId`（64hex）与 `journalProof`（HMAC SHA256，域和顺序见 ADR0007），旧字段与 stop 协议不变。可信客户端每次验证已固定的 runtime/journal；在 authenticated 业务请求上携带 `X-Axis-Journal-Id`，不匹配在业务读写前响应 409 `journal_mismatch`。旧客户端不带头仍演练兼容，禁止宣称其持久恢复能力。
+- 前端私有 outbox 仅保存固定 schema v1：runtimeId/journalId/actorId(kind scope)/kind/target/digest/requestId/createdAt；decision 另 revision/choice。持久写入后才发；重启只查凭据验证后的原 scope，缺记录不自动发。UI 恢复面板在已查证 not_recorded、目标可核实且用户主动确认原内容/原决定后才同键重试。

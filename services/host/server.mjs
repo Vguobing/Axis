@@ -27,7 +27,10 @@ export function createServer(storeOrProvider,{identity:identityProvider=()=>null
       if(!/^127\.0\.0\.1(?::\d{1,5})?$/.test(req.headers.host??''))throw new Fault(403,'bad_host','Loopback host required');
       const url=new URL(req.url,'http://127.0.0.1'),p=url.pathname,m=req.method;
       const identity=identityProvider();
-      if(m==='GET'&&p==='/api/health')return reply(res,200,{ok:true,protocol:1,mode:'local-demo-marker',host:'127.0.0.1',capabilities:['workbench-v1','request-recovery-v1',...(identity?['host-proof-v1']:[])]});
+      // Never sign an identity for a journal other than the actual open store.
+      if(identity?.journalId!=null&&identity.journalId!==store.journalId)
+        throw new Fault(503,'journal_identity_mismatch','Host journal identity could not be confirmed');
+      if(m==='GET'&&p==='/api/health')return reply(res,200,{ok:true,protocol:1,mode:'local-demo-marker',host:'127.0.0.1',capabilities:['workbench-v1','request-recovery-v1',...(identity?['host-proof-v1']:[]),...(identity?.journalId?['journal-proof-v1']:[])]});
       if(m==='GET'&&p==='/api/host/identity'){
         if(!identity)throw new Fault(404,'not_found','Managed host identity unavailable');
         const nonce=url.searchParams.get('challenge');
@@ -50,6 +53,13 @@ export function createServer(storeOrProvider,{identity:identityProvider=()=>null
       // POST data read before auth: re-evaluate expiry/revocation after an async request body.
       const data=m==='POST'?await body(req):null;
       const actor=store.auth(header.startsWith('Bearer ')?header.slice(7):null);
+      // Legacy clients may omit the field. A new managed client pins its
+      // authenticated request to the exact verified SQLite journal. Reject
+      // malformed/other-journal claims before any authorized read or mutation.
+      const expectedJournal=req.headers['x-axis-journal-id'];
+      if(expectedJournal!==undefined&&
+        (typeof expectedJournal!=='string'||!/^[0-9a-f]{64}$/.test(expectedJournal)||expectedJournal!==store.journalId))
+        throw new Fault(409,'journal_mismatch','The requested journal is not the current host journal; reconnect and review');
       if(m==='GET'&&p==='/api/state')return reply(res,200,store.snapshot(actor,url.searchParams.get("sessionId")));
       if(m==='POST'&&p==='/api/recovery/lookup')return reply(res,200,store.recovery(actor,data));
       if(m==='POST'&&p==='/api/pair-codes')return reply(res,201,store.pairCode(actor));
@@ -97,7 +107,7 @@ export function start({runtimeDir,port=8788,instanceId}){
       const token=fs.readFileSync(tokenPath,'utf8').trim();
       if(!/^[A-Za-z0-9_-]{43}$/.test(token))throw Object.assign(Error('Invalid private token file'),{code:'INVALID_RUNTIME_TOKEN'});
       store=new AxisStore(path.join(dir,'axis.sqlite'),token);
-      identity=makeHostIdentity(token,server.address().port,instanceId);
+      identity=makeHostIdentity(token,server.address().port,instanceId,store.journalId);
       console.log('Axis local demo host: http://127.0.0.1:'+server.address().port+' (admin token stored privately in runtime directory)');
       server.emit('axis-ready');
     }catch(err){server.close();server.emit('error',err);}

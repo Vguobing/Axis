@@ -29,6 +29,9 @@ class AxisApi {
   final HttpClient _client;
   String? _token;
   bool _managedProofRequired = false;
+  String? _verifiedRuntimeId, _verifiedJournalId;
+  String? get verifiedRuntimeId => _verifiedRuntimeId;
+  String? get verifiedJournalId => _verifiedJournalId;
   AxisApi(String address, {HttpClient? client})
     : base = _validated(address),
       _client = client ?? HttpClient() {
@@ -54,7 +57,13 @@ class AxisApi {
 
   void setToken(String token) {
     if (token.trim().isEmpty) throw const FormatException('Token required');
-    _token = token.trim();
+    final normalized = token.trim();
+    if (_managedProofRequired && _token != null && _token != normalized) {
+      throw const FormatException(
+        'Verified connection credential cannot be replaced',
+      );
+    }
+    _token = normalized;
   }
 
   Future<Json> request(
@@ -74,8 +83,11 @@ class AxisApi {
     // themselves are unauthenticated and therefore do not recurse.
     final tokenAtStart = _token;
     if (auth && tokenAtStart != null && _managedProofRequired) {
-      await verifyAdminHost(tokenAtStart, const {
-        'capabilities': ['host-proof-v1'],
+      await verifyAdminHost(tokenAtStart, {
+        'capabilities': [
+          'host-proof-v1',
+          if (_verifiedJournalId != null) 'journal-proof-v1',
+        ],
       });
       if (_token != tokenAtStart) {
         throw const FormatException('Connection changed');
@@ -87,6 +99,9 @@ class AxisApi {
     req.followRedirects = false;
     if (auth && _token != null) {
       req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $_token');
+      if (_verifiedJournalId != null) {
+        req.headers.set('X-Axis-Journal-Id', _verifiedJournalId!);
+      }
     }
     if (data != null) {
       req.headers.contentType = ContentType.json;
@@ -180,6 +195,51 @@ class AxisApi {
         'Host identity could not be verified; credential was not sent.',
       );
     }
+    if (_verifiedRuntimeId != null && _verifiedRuntimeId != expectedRuntime) {
+      throw const AxisApiError(
+        409,
+        'journal_mismatch',
+        'Verified runtime changed. No credential was sent.',
+      );
+    }
+    final expectsJournal =
+        _verifiedJournalId != null ||
+        (health['capabilities'] as List? ?? []).contains('journal-proof-v1') ||
+        reply.containsKey('journalId') ||
+        reply.containsKey('journalProof');
+    if (expectsJournal) {
+      final journalId = reply['journalId'];
+      if (journalId is! String ||
+          !RegExp(r'^[0-9a-f]{64}$').hasMatch(journalId) ||
+          !sameHex(
+            sign(
+              [
+                'axis/journal-proof/v1',
+                expectedRuntime,
+                instance,
+                base.port.toString(),
+                nonce,
+                journalId,
+              ].join('\n'),
+            ),
+            reply['journalProof'],
+          )) {
+        throw const AxisApiError(
+          403,
+          'unverified_host',
+          'Journal identity could not be verified; credential was not sent.',
+        );
+      }
+      if (_verifiedJournalId != null && _verifiedJournalId != journalId) {
+        throw const AxisApiError(
+          409,
+          'journal_mismatch',
+          'The verified journal changed. No credential was sent.',
+        );
+      }
+      _verifiedJournalId = journalId;
+    }
+    _verifiedRuntimeId = expectedRuntime;
     _managedProofRequired = true;
   }
 
@@ -214,11 +274,23 @@ class AxisApi {
     String target,
     String payload,
     String requestId,
+  ) => workspaceReceiptDigest(
+    kind,
+    target,
+    sha256.convert(utf8.encode(jsonEncode(payload))).toString(),
+    requestId,
+  );
+
+  Future<Json?> workspaceReceiptDigest(
+    String kind,
+    String target,
+    String digest,
+    String requestId,
   ) => _receipt({
     'type': 'workspace',
     'kind': kind,
     'target': target,
-    'digest': sha256.convert(utf8.encode(jsonEncode(payload))).toString(),
+    'digest': digest,
     'requestId': requestId,
   });
 
@@ -299,6 +371,8 @@ class AxisApi {
   void close() {
     _token = null;
     _managedProofRequired = false;
+    _verifiedRuntimeId = null;
+    _verifiedJournalId = null;
     _client.close(force: true);
   }
 }

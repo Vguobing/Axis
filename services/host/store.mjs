@@ -1,5 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { openSync, closeSync, fsyncSync } from 'node:fs';
 import { WorkbenchStore } from './workbench.mjs';
 
 export class Fault extends Error {
@@ -16,14 +17,40 @@ const str=(v,name,max=128)=> {
 };
 const publicDevice = d=>({id:d.id,name:d.name,role:d.role,createdAt:d.created_at,expiresAt:d.expires_at,revokedAt:d.revoked_at});
 const actionOut = a=>({id:a.id,sessionId:a.session_id,kind:a.kind,title:a.title,description:a.description,revision:a.revision,digest:a.digest,status:a.status,createdAt:a.created_at,decidedAt:a.decided_at,decidedBy:a.decided_by});
+// A journal's persisted identity belongs to its SQLite contents, not its
+// address, process or administrator credential. Keep the existing v2 schema
+// version for older clients and hosts: the additional table is compatible.
+const validJournal=v=>typeof v==='string'&&/^[0-9a-f]{64}$/.test(v);
+function preJournalBackup(db,path){
+  if(path===':memory:')return;
+  const file=path+'.pre-journal-backup-'+randomUUID()+'.sqlite';
+  // Pre-create a unique private empty file. VACUUM INTO accepts an empty file
+  // and creates a consistent SQLite snapshot, including committed WAL data.
+  closeSync(openSync(file,'wx',0o600));
+  db.prepare('VACUUM INTO ?').run(file);
+  const fd=openSync(file,'r+');
+  try{fsyncSync(fd);}finally{closeSync(fd);}
+}
 export class AxisStore {
   constructor(path,adminToken,{clock=now}={}){
     if(typeof adminToken!=='string'||adminToken.length<32)throw Error('admin token too short');
     this.adminHash=hash(adminToken);this.clock=clock;
     this.db=new DatabaseSync(path);
+    try{
     this.db.exec('PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=2000;');
     const version=this.db.prepare('PRAGMA user_version').get().user_version;
     if(![0,1,2].includes(version))throw Error('Unsupported database version');
+    const metadata=this.db.prepare("SELECT type FROM sqlite_schema WHERE name='axis_metadata'").get();
+    let journalId;
+    if(metadata){
+      // A damaged prior identity is not a fresh journal. Never overwrite it.
+      if(version!==2||metadata.type!=='table')throw Error('Invalid journal metadata');
+      journalId=this.db.prepare("SELECT value FROM axis_metadata WHERE key='journal_id'").get()?.value;
+      if(!validJournal(journalId))throw Error('Invalid journal identity');
+    }else if(version===2){
+      // Existing v2 content: take the backup before any logical schema change.
+      preJournalBackup(this.db,path);
+    }
     this.db.exec(`CREATE TABLE IF NOT EXISTS devices(
        id TEXT PRIMARY KEY,name TEXT NOT NULL,role TEXT NOT NULL CHECK(role='approver'),
        token_hash TEXT UNIQUE NOT NULL,created_at INTEGER NOT NULL,expires_at INTEGER NOT NULL,revoked_at INTEGER
@@ -54,6 +81,19 @@ export class AxisStore {
     );
     `);
     this.workbench=new WorkbenchStore(this,path,version);
+    if(!metadata){
+      journalId=randomBytes(32).toString('hex');
+      this.transaction(()=>{
+        this.db.exec('CREATE TABLE axis_metadata(key TEXT PRIMARY KEY,value TEXT NOT NULL)');
+        this.db.prepare("INSERT INTO axis_metadata(key,value) VALUES('journal_id',?)").run(journalId);
+      });
+    }
+    // Bind this in-memory store to the identity of the journal actually opened.
+    Object.defineProperty(this,'journalId',{value:journalId,enumerable:true});
+    }catch(err){
+      try{this.db.close();}catch{}
+      throw err;
+    }
   }
   close(){this.db.close();}
   transaction(fn){

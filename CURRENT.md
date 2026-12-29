@@ -60,3 +60,8 @@
 - Mac 用户主动选择本安装的令牌文件且自愿勾选记住时，仅保存沙箱只读 app-scoped 书签；连接真实 host proof、authenticated state 成功后才保存可恢复授权。未读取任何真实 token 或正式 DB，选择/书签真实重启及签名升级尚未验收。用户当前已安装版本保持原状；未安装、未关闭正式应用。
 - 最终 scripts/verify.sh：22/22 Node/Dart 实际主机与传输测试、26/26 Flutter 组件与单元、静态分析无问题；独立 Swift 安全文件/书签存储合成脚本 PASS；Mac Debug 编译+严格签名验证、iOS Simulator 编译 PASS。修正了首次回归中 fake 不完整审批回执、lint 以及测试夹具单次陈旧快照被后台轮询提前消费的三个问题；最终全量复验通过。
 - 此批仅可恢复进程内原意图，退出后持久 outbox 尚未完成；普通未提交草稿跨开发者工具整个工作台卸载仍需改善。物理手机、用户 PowerBox、一键重开实际授权、跨签名持久性、真实 AI 未实测。下一步 M2.3b-2 先构建经验证的 runtime/journal/actor 绑定及安全最小持久 outbox，完成真实本机授权验收，才创建新发布序号。Git 本地提交，不推送/不打新 tag，公开仍 v0.0.0001。详见 ADR0006 及工作日志。
+
+## 2026-12-29 · M2.3b-2 持久请求恢复 / 本地测试候选版
+- 真实主机 SQLite v2 additive journalId、旧v2首次变更前一致备份（原v1迁移保留）、新增 journal proof/请求头、同 token 换新库拒绝旧连接。客户端 scope 绑定经验证 runtime/journal/host-admin。私有本机原子 outbox 仅保存严格校验的绑定/摘要/原 key，不写原文或凭据；写入成功后才发出工作台/决定请求。退出重开查询已提交回执，缺失只允许用户明确核对同一原内容/原键重试；不同 scope、未知或损坏 fail closed，无自动重发；陈旧待审批卡不启用相反动作。详见 ADR0007。
+- `scripts/verify.sh` 最终 28/28 Node及实际 Dart 通信、41/41 Flutter（包括拆应用重建、缺失显式原键恢复、同token异库、旧审批卡、小屏键盘），静态检查无问题；Swift 安全凭据及文件 outbox 测试脚本全部 PASS（跨独立进程竞争/原子写、权限、损坏保留、上限）。Mac Debug 严格 codesign、iOS Simulator 构建 PASS。独立真实 Mac QA 程序启动→退出不停止后台→重开复用→签名停止四项 PASS；没有触碰正式运行库。实际断电、精准回滚同ID、真实手机、真实AI尚未验证。
+- 已确认正式客户端未运行且8788无监听，使用可回滚 install-macos.sh 在稳定程序坞 `dist/Axis.app` 安装**本地测试候选版**，备份上一生成包；新安装 bundle ID/内嵌helper/strict signature核实。未自动启动、未读取实际令牌或 DB，用户首次启动时才自动一致备份与兼容新增 identity。已请用户主动选令牌文件、勾选记住、进工作台后 Cmd+Q 再重开点连接，反馈无需重选令牌是否成功（尚待用户验收）。公开仍 v0.0.0001；不推送、不提前打新标签。下一步根据实机反馈验证/修复后再进入发布门，继而 M3 安全真实手机和 M4 只读引擎并行准备。

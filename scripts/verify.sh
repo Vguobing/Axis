@@ -10,4 +10,5 @@ node --test tests/*.test.mjs
 # Native credential file tests are isolated and run only on macOS.
 if [[ "$(uname -s)" == Darwin ]]; then
   bash scripts/macos-credential-scope-test.sh
+  bash scripts/macos-outbox-test.sh
 fi

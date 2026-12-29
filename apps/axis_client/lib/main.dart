@@ -8,6 +8,9 @@ import 'package:material_ui/material_ui.dart';
 import 'axis_api.dart';
 import 'axis_theme.dart';
 import 'mutation_recovery.dart';
+import 'outbox.dart';
+import 'outbox_session.dart';
+import 'outbox_recovery_panel.dart';
 import 'preferences.dart';
 import 'workbench.dart';
 
@@ -21,6 +24,7 @@ class AxisApp extends StatefulWidget {
     this.apiFactory = AxisApi.new,
     this.useNativeCredential,
     this.credentialProvider,
+    this.outboxStore,
     this.initialAddress = const String.fromEnvironment(
       'AXIS_LOCAL_ENDPOINT',
       defaultValue: 'http://127.0.0.1:8788',
@@ -32,6 +36,7 @@ class AxisApp extends StatefulWidget {
   final bool requireManagedHostProof, autoLaunchLocalHost;
   final bool? useNativeCredential;
   final CredentialProvider? credentialProvider;
+  final OutboxStore? outboxStore;
   final ApiFactory apiFactory;
   @override
   State<AxisApp> createState() => _AxisAppState();
@@ -55,6 +60,7 @@ class _AxisAppState extends State<AxisApp> {
       apiFactory: widget.apiFactory,
       useNativeCredential: widget.useNativeCredential ?? Platform.isMacOS,
       credentialProvider: widget.credentialProvider,
+      outboxStore: widget.outboxStore,
       initialAddress: widget.initialAddress,
       requireManagedHostProof: widget.requireManagedHostProof,
       autoLaunchLocalHost: widget.autoLaunchLocalHost,
@@ -72,6 +78,7 @@ class AxisHome extends StatefulWidget {
     required this.apiFactory,
     required this.useNativeCredential,
     this.credentialProvider,
+    this.outboxStore,
     required this.initialAddress,
     required this.requireManagedHostProof,
     required this.autoLaunchLocalHost,
@@ -80,6 +87,7 @@ class AxisHome extends StatefulWidget {
   final bool requireManagedHostProof, autoLaunchLocalHost;
   final bool useNativeCredential;
   final CredentialProvider? credentialProvider;
+  final OutboxStore? outboxStore;
   final bool english;
   final VoidCallback onLanguage;
   final ThemeMode mode;
@@ -119,6 +127,352 @@ class _AxisHomeState extends State<AxisHome> {
   static const credentialChannel = MethodChannel('axis/credential');
   bool rememberedCredential = false;
   bool recoverySupported = false;
+  bool get durableRequired =>
+      widget.requireManagedHostProof || widget.outboxStore != null;
+  late final OutboxSession outbox = OutboxSession(
+    widget.outboxStore ??
+        (Platform.isMacOS && widget.requireManagedHostProof
+            ? NativeOutboxStore()
+            : null),
+  );
+  String outboxNotice = '';
+  bool get durableBaseAllowed =>
+      !durableRequired || (outbox.ready && outbox.restored.isEmpty);
+  bool get newWorkspaceAllowed =>
+      durableBaseAllowed &&
+      (!durableRequired ||
+          !outbox.entries.any((entry) => entry.kind == OutboxKind.decision));
+  bool get recoveryVisible =>
+      durableRequired &&
+      (!outbox.ready ||
+          outbox.restored.isNotEmpty ||
+          outbox.foreignCount > 0 ||
+          outboxNotice.isNotEmpty);
+
+  OutboxScope? verifiedScope(AxisApi target) {
+    final runtime = target.verifiedRuntimeId,
+        journal = target.verifiedJournalId;
+    if (!recoverySupported ||
+        runtime == null ||
+        journal == null ||
+        snapshot?['device']?['id'] != 'host-admin' ||
+        !admin) {
+      return null;
+    }
+    return OutboxScope(runtimeId: runtime, journalId: journal);
+  }
+
+  bool outboxCurrent(AxisApi target, OutboxScope scope) =>
+      mounted &&
+      api == target &&
+      verifiedScope(target) == scope &&
+      outbox.scope == scope;
+
+  void outboxIssue(String zh, String en) {
+    if (mounted) setState(() => outboxNotice = tr(zh, en));
+  }
+
+  // A receipt lookup cannot dispatch: it carries only the stored digest and
+  // stable binding, so it also works after the original text is gone.
+  Future<Json?> lookupOutbox(AxisApi target, OutboxEntry entry) =>
+      entry.kind == OutboxKind.decision
+      ? target.decisionReceipt(
+          decisionBinding(entry),
+          entry.choice!,
+          entry.requestId,
+        )
+      : target.workspaceReceiptDigest(
+          entry.kind.wireName,
+          entry.target,
+          entry.digest,
+          entry.requestId,
+        );
+
+  Json decisionBinding(OutboxEntry entry) => {
+    'id': entry.target,
+    'revision': entry.revision,
+    'digest': entry.digest,
+  };
+
+  bool receiptMatches(OutboxEntry entry, Json result) {
+    try {
+      switch (entry.kind) {
+        case OutboxKind.project:
+          receiptId(result['projectId']);
+          break;
+        case OutboxKind.session:
+          receiptId(result['sessionId']);
+          break;
+        case OutboxKind.message:
+          if (result['sessionId'] != entry.target) return false;
+          receiptId(result['messageId']);
+          receiptId(result['replyId']);
+          break;
+        case OutboxKind.demoApproval:
+          if (result['sessionId'] != entry.target) return false;
+          receiptId(result['actionId']);
+          break;
+        case OutboxKind.decision:
+          return decisionMatches(result, decisionBinding(entry), entry.choice!);
+      }
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Json? visibleAction(OutboxEntry entry) {
+    for (final action in [
+      ...actions,
+      ...((workbench?['actions'] as List?) ?? []).cast<Json>(),
+    ]) {
+      if (action['id'] == entry.target &&
+          action['revision'] == entry.revision &&
+          action['digest'] == entry.digest) {
+        return action;
+      }
+    }
+    return null;
+  }
+
+  bool retryTargetExists(OutboxEntry entry) => switch (entry.kind) {
+    OutboxKind.project => true,
+    OutboxKind.session =>
+      ((workbench?['projects'] as List?) ?? []).cast<Json>().any(
+        (p) => p['id'] == entry.target,
+      ),
+    OutboxKind.message || OutboxKind.demoApproval =>
+      ((workbench?['sessions'] as List?) ?? []).cast<Json>().any(
+        (s) => s['id'] == entry.target,
+      ),
+    OutboxKind.decision => visibleAction(entry)?['status'] == 'pending',
+  };
+
+  Future<void> finishOutbox(OutboxEntry? entry) async {
+    if (entry == null) return;
+    final target = api;
+    try {
+      await outbox.confirm(entry);
+    } catch (_) {
+      if (!mounted || api != target || outbox.scope != entry.scope) return;
+      outboxIssue(
+        '主机结果已确认，但本机恢复记录暂时无法清理；请刷新查证，不要重发。',
+        'Host result confirmed, but local recovery storage could not be cleared. Refresh; do not resend.',
+      );
+    }
+  }
+
+  Future<void> loadAndReconcileOutbox(AxisApi target) async {
+    if (!durableRequired) return;
+    final scope = verifiedScope(target);
+    if (scope == null || outbox.store == null) {
+      outbox.reset();
+      outboxIssue(
+        '此主机或设备未提供已验证的持久恢复能力，当前仅可查看演练记录。请使用新版本机主机。',
+        'Verified durable recovery is unavailable on this host or device. View demo records only; use the updated local host.',
+      );
+      return;
+    }
+    try {
+      await outbox.load(scope);
+    } catch (_) {
+      outboxIssue(
+        '本机恢复记录无法安全读取，已暂停所有新请求。请刷新；不要删除未知记录。',
+        'Local recovery records could not be read safely. New requests paused. Refresh; do not delete unknown records.',
+      );
+      return;
+    }
+    if (!outboxCurrent(target, scope)) return;
+    var commits = 0, terminal = 0, staleDecision = false;
+    // Only restored records are checked here. In-process drafts keep their
+    // original callback key and can recover via the existing Retry control.
+    for (final entry in outbox.restored) {
+      if (!outboxCurrent(target, scope) || !outbox.ready) break;
+      try {
+        final receipt = await lookupOutbox(target, entry);
+        if (!outboxCurrent(target, scope)) return;
+        if (receipt != null) {
+          if (!receiptMatches(entry, receipt)) continue;
+          if (entry.kind == OutboxKind.decision &&
+              visibleAction(entry)?['status'] == 'pending') {
+            // A snapshot that predates this valid receipt cannot reopen the
+            // opposite choice. Wait for a new authoritative terminal card.
+            staleDecision = true;
+            continue;
+          }
+          await finishOutbox(entry);
+          commits++;
+        } else if (entry.kind == OutboxKind.decision &&
+            [
+              'succeeded',
+              'rejected',
+            ].contains(visibleAction(entry)?['status'])) {
+          // Snapshot read before the lookup; this exact action is terminal.
+          // The original key was not recorded, so never claim our choice won.
+          await finishOutbox(entry);
+          terminal++;
+        } else if (retryTargetExists(entry)) {
+          outbox.retryable.add(entry.requestId);
+        }
+      } catch (_) {
+        /* No write or auto-retry on conflict/unknown. */
+      }
+    }
+    if (!outboxCurrent(target, scope)) return;
+    if (outbox.ready) {
+      setState(() {
+        outboxNotice = outbox.restored.isNotEmpty
+            ? staleDecision
+                  ? tr(
+                      '原审批已有确认回执，等待新状态同步；不允许再次或反向审批。',
+                      'Original approval has a receipt; waiting for current state. No repeat or opposite decision.',
+                    )
+                  : tr(
+                      '恢复记录尚未全部核实，先查证或明确按原请求重试。',
+                      'Recovery pending. Verify or explicitly retry only the original request.',
+                    )
+            : outbox.foreignCount > 0
+            ? tr(
+                '有其他已绑定主机的恢复记录，必须连接原主机查证。',
+                'Other journals have recovery records; connect to their original host.',
+              )
+            : '';
+        if (commits + terminal > 0) {
+          message = tr(
+            '已查证上次请求结果（已确认 $commits，其他决定已结束 $terminal）；未自动发送。',
+            'Prior requests reconciled ($commits confirmed, $terminal terminal by other decision); nothing resent.',
+          );
+        }
+      });
+    }
+  }
+
+  Future<OutboxEntry?> beforeMutation(
+    AxisApi target,
+    OutboxKind kind,
+    String targetId,
+    String digest,
+    String key, {
+    int? revision,
+    String? choice,
+  }) async {
+    if (!durableRequired) {
+      return null; // explicit isolated legacy demo/test route only
+    }
+    final scope = verifiedScope(target);
+    if (scope == null ||
+        !outboxCurrent(target, scope) ||
+        !durableBaseAllowed ||
+        !outbox.ready) {
+      outboxIssue(
+        '未能核实持久恢复身份或存在其他待恢复请求，本次未发送。',
+        'Verified durable scope is unavailable or another recovery is pending; nothing sent.',
+      );
+      throw StateError('Outbox unavailable');
+    }
+    try {
+      final entry = OutboxEntry(
+        scope: scope,
+        kind: kind,
+        target: targetId,
+        digest: digest,
+        requestId: key,
+        createdAt: DateTime.now().millisecondsSinceEpoch,
+        revision: revision,
+        choice: choice,
+      );
+      final stable = await outbox.prepare(entry);
+      if (!outboxCurrent(target, scope)) {
+        throw StateError('Scope changed before dispatch');
+      }
+      return stable;
+    } catch (_) {
+      outboxIssue(
+        '不能可靠保存原请求记录，本次未发送。请刷新并查证。',
+        'Could not securely save the original request; nothing sent. Refresh and verify.',
+      );
+      rethrow;
+    }
+  }
+
+  Future<void> retryRestored(OutboxEntry entry, String? payload) async {
+    if (busy ||
+        !fresh ||
+        api == null ||
+        !outbox.ready ||
+        !outbox.retryable.contains(entry.requestId)) {
+      return;
+    }
+    final target = api!;
+    if (!outboxCurrent(target, entry.scope) ||
+        outbox.entry(entry.requestId) != entry ||
+        outbox.liveKeys.contains(entry.requestId)) {
+      return;
+    }
+    final value = entry.kind == OutboxKind.demoApproval
+        ? 'demo_marker'
+        : payload?.trim();
+    if (entry.kind != OutboxKind.decision && !entry.matchesPayload(value)) {
+      return;
+    }
+    await guarded(() async {
+      final receipt = await lookupOutbox(target, entry);
+      if (!outboxCurrent(target, entry.scope)) return;
+      if (receipt != null) {
+        if (!receiptMatches(entry, receipt)) {
+          throw const FormatException('Invalid recovery receipt');
+        }
+        outbox.retryable.remove(entry.requestId);
+        if (entry.kind != OutboxKind.decision) await finishOutbox(entry);
+      } else {
+        if (!retryTargetExists(entry)) {
+          throw StateError('Target cannot be verified');
+        }
+        // User expressly confirmed the exact original payload/choice; re-sync
+        // its durable metadata before dispatch, never generate a new key.
+        await outbox.prepare(entry, live: false);
+        if (!outboxCurrent(target, entry.scope)) return;
+        final result = switch (entry.kind) {
+          OutboxKind.project => await target.createProject(
+            value!,
+            entry.requestId,
+          ),
+          OutboxKind.session => await target.createSession(
+            entry.target,
+            value!,
+            entry.requestId,
+          ),
+          OutboxKind.message => await target.sendMessage(
+            entry.target,
+            value!,
+            entry.requestId,
+          ),
+          OutboxKind.demoApproval => await target.requestDemoApproval(
+            entry.target,
+            entry.requestId,
+          ),
+          OutboxKind.decision => await target.decide(
+            decisionBinding(entry),
+            entry.choice!,
+            entry.requestId,
+          ),
+        };
+        if (!outboxCurrent(target, entry.scope) ||
+            !receiptMatches(entry, result)) {
+          throw const FormatException('Invalid recovery receipt');
+        }
+        if (entry.kind != OutboxKind.decision) await finishOutbox(entry);
+      }
+      await sync(target);
+      await loadAndReconcileOutbox(target);
+      if (mounted && outbox.ready) {
+        setState(
+          () => message = tr('已核实原请求结果。', 'Original request confirmed.'),
+        );
+      }
+    });
+  }
+
   bool get nativeRemember =>
       Platform.isMacOS &&
       widget.useNativeCredential &&
@@ -306,7 +660,12 @@ class _AxisHomeState extends State<AxisHome> {
         setState(() {
           fresh = false;
           message = e is AxisApiError
-              ? (e.code == 'unverified_host'
+              ? (e.code == 'journal_mismatch'
+                    ? tr(
+                        '主机日志身份已改变，暂停操作。仅连接原日志才可恢复。',
+                        'Journal identity changed. Actions paused; reconnect to original journal.',
+                      )
+                    : e.code == 'unverified_host'
                     ? tr(
                         '主机身份未通过验证。没有发送令牌，请启动新版天枢主机后重试。',
                         'Host identity could not be verified. No token was sent. Start the updated host and retry.',
@@ -344,7 +703,7 @@ class _AxisHomeState extends State<AxisHome> {
       final resolved = await reconcileDecisions(target, next, current);
       if (!current()) return;
       applySnapshot(next, clearNotice: !fresh);
-      applyDecisionReconciliation(resolved);
+      await applyDecisionReconciliation(resolved, current);
     } catch (_) {
       if (mounted && api == target && generation == syncGeneration && !busy) {
         setState(() {
@@ -418,11 +777,29 @@ class _AxisHomeState extends State<AxisHome> {
       receipt['status'] == (choice == 'approve' ? 'succeeded' : 'rejected') &&
       receipt['effectCount'] == (choice == 'approve' ? 1 : 0);
 
-  void applyDecisionReconciliation(Map<String, String> resolved) {
-    if (resolved.isEmpty || !mounted) return;
+  Future<void> applyDecisionReconciliation(
+    Map<String, String> resolved,
+    bool Function() current,
+  ) async {
+    if (resolved.isEmpty || !current()) return;
+    final target = api;
+    final keys = <String, String>{};
+    for (final id in resolved.keys) {
+      if (!current()) return;
+      final request = pending[id];
+      if (request == null) continue;
+      keys[id] = request.id;
+      final saved = outbox.entry(request.id);
+      if (saved != null &&
+          target != null &&
+          outboxCurrent(target, saved.scope)) {
+        await finishOutbox(saved);
+      }
+    }
+    if (!current() || api != target) return;
     setState(() {
       for (final id in resolved.keys) {
-        pending.remove(id);
+        if (pending[id]?.id == keys[id]) pending.remove(id);
       }
       message = resolved.containsValue('terminal_other')
           ? tr(
@@ -446,7 +823,7 @@ class _AxisHomeState extends State<AxisHome> {
     final resolved = await reconcileDecisions(target, next, current);
     if (!current()) return;
     applySnapshot(next, nextDevices: nextDevices.cast<Json>());
-    applyDecisionReconciliation(resolved);
+    await applyDecisionReconciliation(resolved, current);
   }
 
   void applySnapshot(
@@ -474,7 +851,10 @@ class _AxisHomeState extends State<AxisHome> {
 
   Future<void> refresh() => guarded(() async {
     final a = api;
-    if (a != null) await sync(a);
+    if (a != null) {
+      await sync(a);
+      await loadAndReconcileOutbox(a);
+    }
   });
   Future<void> connect() async {
     if (busy || api != null) return;
@@ -563,6 +943,7 @@ class _AxisHomeState extends State<AxisHome> {
         selectedSessionId = null;
         pending.clear();
         await sync(target);
+        await loadAndReconcileOutbox(target);
         if (nativeRemember && !usePairing) {
           // Persistence is optional and cannot turn a successful login into a
           // failure. Commit only after authenticated state has been obtained.
@@ -601,6 +982,7 @@ class _AxisHomeState extends State<AxisHome> {
           snapshot = null;
           devices = [];
           recoverySupported = false;
+          outbox.reset();
         }
         rethrow;
       } finally {
@@ -624,6 +1006,8 @@ class _AxisHomeState extends State<AxisHome> {
       devices = [];
       fresh = false;
       recoverySupported = false;
+      outbox.reset();
+      outboxNotice = '';
       pending.clear();
       invitation = null;
       expiry = null;
@@ -631,9 +1015,24 @@ class _AxisHomeState extends State<AxisHome> {
     });
   }
 
+  bool decisionAllowed(String id) {
+    if (!durableRequired) return true;
+    if (!durableBaseAllowed) return false;
+    final previous = pending[id];
+    return outbox.entries.isEmpty ||
+        (previous != null &&
+            outbox.entries.every((e) => e.requestId == previous.id));
+  }
+
   Future<void> perform(Json action, String choice) async {
     final id = action['id'] as String;
-    if (!fresh || busy || api == null || action['status'] != 'pending') return;
+    if (!fresh ||
+        busy ||
+        api == null ||
+        action['status'] != 'pending' ||
+        !decisionAllowed(id)) {
+      return;
+    }
     final already = pending[id];
     if (already == null) {
       final ok = await showDialog<bool>(
@@ -676,7 +1075,14 @@ class _AxisHomeState extends State<AxisHome> {
           ],
         ),
       );
-      if (ok != true || !mounted || !fresh || busy || api == null) return;
+      if (ok != true ||
+          !mounted ||
+          !fresh ||
+          busy ||
+          api == null ||
+          !decisionAllowed(id)) {
+        return;
+      }
       // Retain exact binding and retry key. Never reinterpret a lost response.
       pending[id] = (
         action: Map<String, dynamic>.from(action),
@@ -691,6 +1097,22 @@ class _AxisHomeState extends State<AxisHome> {
     await guarded(() async {
       final target = api!;
       final req = pending[id]!;
+      OutboxEntry? durable;
+      final alreadyPersisted = outbox.entry(req.id) != null;
+      try {
+        durable = await beforeMutation(
+          target,
+          OutboxKind.decision,
+          id,
+          req.action['digest'] as String,
+          req.id,
+          revision: req.action['revision'] as int,
+          choice: req.choice,
+        );
+      } catch (_) {
+        if (!req.wasUncertain && !alreadyPersisted) pending.remove(id);
+        rethrow;
+      }
       try {
         final stored = recoverySupported
             ? await target.decisionReceipt(req.action, req.choice, req.id)
@@ -702,6 +1124,7 @@ class _AxisHomeState extends State<AxisHome> {
           throw const FormatException('Unexpected decision response');
         }
         decisionConfirmed = true;
+        await finishOutbox(durable);
         // Keep exact binding until a fresh terminal card/receipt reconciles.
         if (!recoverySupported) pending.remove(id);
         await sync(target);
@@ -717,6 +1140,7 @@ class _AxisHomeState extends State<AxisHome> {
               !decisionConfirmed &&
               error is AxisApiError &&
               definiteRejection(error)) {
+            if (!alreadyPersisted) await finishOutbox(durable);
             pending.remove(id);
           } else {
             pending[id] = (
@@ -771,10 +1195,24 @@ class _AxisHomeState extends State<AxisHome> {
     required T Function(Json) confirmed,
   }) async {
     MutationOutcome<T> outcome = const MutationOutcome.unknown();
-    if (busy || !fresh || api == null) return outcome;
+    if (busy || !fresh || api == null || !newWorkspaceAllowed) return outcome;
     var receiptConfirmed = false;
     await guarded(() async {
       final target = api!;
+      OutboxEntry? durable;
+      final alreadyPersisted = outbox.entry(key) != null;
+      try {
+        durable = await beforeMutation(
+          target,
+          OutboxKind.fromWire(kind),
+          targetId,
+          outboxPayloadDigest(payload),
+          key,
+        );
+      } catch (_) {
+        outcome = const MutationOutcome.rejected();
+        rethrow;
+      }
       // An authoritative lookup does not mutate. On retry after a lost reply,
       // use the stored result rather than another write if it exists.
       Json result;
@@ -786,6 +1224,7 @@ class _AxisHomeState extends State<AxisHome> {
       } on AxisApiError catch (error) {
         if (definiteRejection(error)) {
           outcome = const MutationOutcome.rejected();
+          if (!alreadyPersisted) await finishOutbox(durable);
         }
         rethrow;
       }
@@ -793,6 +1232,7 @@ class _AxisHomeState extends State<AxisHome> {
       final value = confirmed(result);
       outcome = MutationOutcome.confirmed(value);
       receiptConfirmed = true;
+      await finishOutbox(durable);
       await sync(target);
     });
     if (receiptConfirmed && !fresh && mounted) {
@@ -880,12 +1320,16 @@ class _AxisHomeState extends State<AxisHome> {
     },
   );
 
+  bool get devMutationAllowed =>
+      !durableRequired || (outbox.ready && outbox.entries.isEmpty);
   Future<void> createDemo() => guarded(() async {
+    if (!devMutationAllowed) return;
     final a = api!;
     await a.createDemo();
     await sync(a);
   });
   Future<void> createInvite() => guarded(() async {
+    if (!devMutationAllowed) return;
     final r = await api!.createPairCode();
     if (mounted) {
       setState(() {
@@ -895,6 +1339,7 @@ class _AxisHomeState extends State<AxisHome> {
     }
   });
   Future<void> revokeDevice(Json device) => guarded(() async {
+    if (!devMutationAllowed) return;
     final a = api!;
     await a.revoke(device['id'] as String);
     await sync(a);
@@ -1223,14 +1668,14 @@ class _AxisHomeState extends State<AxisHome> {
               children: [
                 if (uncertain == null || uncertain.choice == 'reject')
                   OutlinedButton(
-                    onPressed: busy || !fresh
+                    onPressed: busy || !fresh || !decisionAllowed(id)
                         ? null
                         : () => perform(a, 'reject'),
                     child: Text(tr('拒绝', 'Reject')),
                   ),
                 if (uncertain == null || uncertain.choice == 'approve')
                   FilledButton(
-                    onPressed: busy || !fresh
+                    onPressed: busy || !fresh || !decisionAllowed(id)
                         ? null
                         : () => perform(a, 'approve'),
                     child: Text(tr('批准', 'Approve')),
@@ -1398,32 +1843,63 @@ class _AxisHomeState extends State<AxisHome> {
                   ),
                 )
               : workbench != null && !developer
-              ? AxisWorkbench(
-                  data: workbench!,
-                  english: widget.english,
-                  fresh: fresh,
-                  busy: busy,
-                  admin: admin,
-                  deviceName: (snapshot?['device']?['name'] ?? '').toString(),
-                  host: address.text,
-                  sequence: (snapshot?['sequence'] as int?) ?? 0,
-                  notice: message,
-                  onSelect: selectSession,
-                  onCreateProject: createProject,
-                  onCreateSession: createSession,
-                  onSend: sendWorkspaceMessage,
-                  onRequestApproval: createWorkspaceApproval,
-                  onRefresh: () => unawaited(refresh()),
-                  onRecoverHost:
-                      Platform.isMacOS &&
-                          widget.autoLaunchLocalHost &&
-                          widget.useNativeCredential &&
-                          localHostState == 'requested'
-                      ? () => unawaited(launchLocalHost())
-                      : null,
-                  onDeveloper: () => setState(() => developer = true),
-                  onPreferences: openPreferences,
-                  approvalTile: actionTile,
+              ? LayoutBuilder(
+                  builder: (context, limits) => Column(
+                    children: [
+                      if (recoveryVisible)
+                        ConstrainedBox(
+                          constraints: BoxConstraints(
+                            maxHeight: limits.maxHeight * .42 < 270
+                                ? limits.maxHeight * .42
+                                : 270,
+                          ),
+                          child: OutboxRecoveryPanel(
+                            entries: outbox.restored,
+                            english: widget.english,
+                            busy: busy,
+                            scope: outbox.scope,
+                            retryableRequestIds: fresh && outbox.ready
+                                ? Set.of(outbox.retryable)
+                                : const {},
+                            notice: outboxNotice,
+                            onRefresh: () => unawaited(refresh()),
+                            onRetry: retryRestored,
+                          ),
+                        ),
+                      Expanded(
+                        key: const ValueKey('workbench-content'),
+                        child: AxisWorkbench(
+                          data: workbench!,
+                          mutationsAllowed: newWorkspaceAllowed,
+                          english: widget.english,
+                          fresh: fresh,
+                          busy: busy,
+                          admin: admin,
+                          deviceName: (snapshot?['device']?['name'] ?? '')
+                              .toString(),
+                          host: address.text,
+                          sequence: (snapshot?['sequence'] as int?) ?? 0,
+                          notice: message,
+                          onSelect: selectSession,
+                          onCreateProject: createProject,
+                          onCreateSession: createSession,
+                          onSend: sendWorkspaceMessage,
+                          onRequestApproval: createWorkspaceApproval,
+                          onRefresh: () => unawaited(refresh()),
+                          onRecoverHost:
+                              Platform.isMacOS &&
+                                  widget.autoLaunchLocalHost &&
+                                  widget.useNativeCredential &&
+                                  localHostState == 'requested'
+                              ? () => unawaited(launchLocalHost())
+                              : null,
+                          onDeveloper: () => setState(() => developer = true),
+                          onPreferences: openPreferences,
+                          approvalTile: actionTile,
+                        ),
+                      ),
+                    ],
+                  ),
                 )
               : LayoutBuilder(
                   builder: (ctx, constraints) {

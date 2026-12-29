@@ -90,16 +90,22 @@ function proofText(runtimeId, instanceId, port, nonce) {
 function stopText(runtimeId, instanceId, port, nonce) {
   return ['axis/host-stop/v1',runtimeId,instanceId,String(port),nonce].join('\n');
 }
+function journalProofText(runtimeId, instanceId, port, nonce, journalId) {
+  return ['axis/journal-proof/v1',runtimeId,instanceId,String(port),nonce,journalId].join('\n');
+}
 
-export function makeHostIdentity(token, port, instanceId = challenge()) {
+export function makeHostIdentity(token, port, instanceId = challenge(), journalId = null) {
   if(!validHex(instanceId))throw lifecycleError('BAD_INSTANCE','Invalid host instance');
+  if(journalId!==null&&!validHex(journalId))throw lifecycleError('BAD_JOURNAL','Invalid journal identity');
   const runtimeId = runtimeIdentity(token);
   let stopping = false;
   return {
-    runtimeId, instanceId, port,
+    runtimeId, instanceId, port, journalId,
     proof(nonce) {
       if (!validHex(nonce)) throw lifecycleError('BAD_CHALLENGE','Invalid host challenge');
-      return {runtimeId,instanceId,port,nonce,proof:mac(token,proofText(runtimeId,instanceId,port,nonce))};
+      const v1={runtimeId,instanceId,port,nonce,proof:mac(token,proofText(runtimeId,instanceId,port,nonce))};
+      if(journalId===null)return v1;
+      return {...v1,journalId,journalProof:mac(token,journalProofText(runtimeId,instanceId,port,nonce,journalId))};
     },
     authorizeStop(request) {
       if (stopping || request?.runtimeId !== runtimeId || request?.instanceId !== instanceId ||
@@ -116,6 +122,11 @@ export function verifyHostProof(token, port, nonce, reply) {
   return validHex(nonce) && reply?.runtimeId === expectedId && validHex(reply?.instanceId) &&
     reply?.port === port && reply?.nonce === nonce &&
     equal(reply?.proof,mac(token,proofText(expectedId,reply.instanceId,port,nonce)));
+}
+
+export function verifyJournalProof(token,port,nonce,reply) {
+  return verifyHostProof(token,port,nonce,reply) && validHex(reply?.journalId) &&
+    equal(reply?.journalProof,mac(token,journalProofText(reply.runtimeId,reply.instanceId,port,nonce,reply.journalId)));
 }
 
 export function makeStopProof(token, identity, nonce = challenge()) {

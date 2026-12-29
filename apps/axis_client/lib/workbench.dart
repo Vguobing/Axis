@@ -42,6 +42,7 @@ class AxisWorkbench extends StatefulWidget {
     required this.fresh,
     required this.busy,
     required this.admin,
+    this.mutationsAllowed = true,
     required this.deviceName,
     required this.host,
     required this.sequence,
@@ -58,7 +59,7 @@ class AxisWorkbench extends StatefulWidget {
     required this.approvalTile,
   });
   final Json data;
-  final bool english, fresh, busy, admin;
+  final bool english, fresh, busy, admin, mutationsAllowed;
   final String deviceName, host, notice;
   final int sequence;
   final ValueChanged<String> onSelect;
@@ -163,6 +164,7 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
   bool localBusy = false;
   String tr(String zh, String en) => widget.english ? en : zh;
   bool get can => widget.fresh && !widget.busy && !localBusy;
+  bool get canMutate => can && widget.mutationsAllowed;
   List<Json> get projects =>
       (widget.data['projects'] as List? ?? []).cast<Json>();
   List<Json> get sessions =>
@@ -288,7 +290,10 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
       );
 
   Future<void> create(String kind) async {
-    if (!can || !widget.admin || unsent != null || pendingApproval != null) {
+    if (!canMutate ||
+        !widget.admin ||
+        unsent != null ||
+        pendingApproval != null) {
       return;
     }
     var pending = pendingCreate;
@@ -310,7 +315,7 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
       // Preserve the submitted draft on a transient or definitive failure.
       // It belongs to the original kind/parent even if that selection moved.
       nameDrafts[draftKey] = value;
-      if (!can) return;
+      if (!canMutate) return;
       pending = PendingMutation((
         kind: kind,
         parent: parent,
@@ -363,7 +368,7 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
   }
 
   Future<void> send() async {
-    if (!can ||
+    if (!canMutate ||
         !showConversation ||
         !sessionBindingMatches ||
         pendingApproval != null ||
@@ -423,7 +428,7 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
   }
 
   Future<void> createApproval() async {
-    if (!can ||
+    if (!canMutate ||
         !showConversation ||
         !sessionBindingMatches ||
         !widget.admin ||
@@ -634,7 +639,7 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
                     padding: const EdgeInsets.fromLTRB(3, 0, 3, 6),
                     child: OutlinedButton.icon(
                       onPressed:
-                          can &&
+                          canMutate &&
                               unsent == null &&
                               pendingApproval == null &&
                               (pendingCreate == null ||
@@ -687,7 +692,7 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
                     padding: const EdgeInsets.fromLTRB(3, 0, 3, 6),
                     child: OutlinedButton.icon(
                       onPressed:
-                          can &&
+                          canMutate &&
                               (chosenProject != null ||
                                   pendingCreate != null) &&
                               unsent == null &&
@@ -954,7 +959,7 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
               const SizedBox(height: 18),
               if (widget.admin)
                 FilledButton(
-                  onPressed: can && chosenProject != null && !locked
+                  onPressed: canMutate && chosenProject != null && !locked
                       ? () => create('session')
                       : null,
                   child: Text(tr('新建会话', 'New conversation')),
@@ -1139,7 +1144,7 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
                             if (widget.admin && !compact)
                               TextButton.icon(
                                 onPressed:
-                                    can &&
+                                    canMutate &&
                                         sessionBindingMatches &&
                                         unsent == null &&
                                         pendingCreate == null
@@ -1157,7 +1162,7 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
                               builder: (context, value, _) => FilledButton.icon(
                                 key: const ValueKey('send'),
                                 onPressed:
-                                    can &&
+                                    canMutate &&
                                         sessionBindingMatches &&
                                         pendingApproval == null &&
                                         pendingCreate == null &&

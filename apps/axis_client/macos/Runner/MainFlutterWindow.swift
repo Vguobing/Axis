@@ -199,10 +199,347 @@ struct AxisCredentialBookmarkStore {
   }
 }
 
+
+/// Durable metadata-only outbox. This is not an authorization mechanism: a
+/// recovery receipt from the authenticated host is still authoritative.
+enum AxisOutboxError: Error {
+  case invalid, storage, conflict, full
+}
+
+struct AxisOutboxEntry {
+  let requestId: String
+  let canonical: Data
+  static let maxBytes = 4096
+
+  private enum Value {
+    case text(String), integer(Int64)
+    var text: String? { if case let .text(s) = self { return s }; return nil }
+    var integer: Int64? { if case let .integer(n) = self { return n }; return nil }
+    var object: Any {
+      switch self { case let .text(s): return s; case let .integer(n): return n }
+    }
+  }
+
+  // Narrow flat ASCII JSON grammar: no duplicate keys, escapes, nested
+  // values, Booleans, floating-point numbers, arbitrary data or unknown keys.
+  // Canonical output is stable regardless of harmless whitespace/key order.
+  private struct Parser {
+    let bytes: [UInt8]
+    var i = 0
+    mutating func skipSpace() {
+      while i < bytes.count && [UInt8(9), 10, 13, 32].contains(bytes[i]) { i += 1 }
+    }
+    mutating func take(_ byte: UInt8) -> Bool {
+      skipSpace()
+      guard i < bytes.count && bytes[i] == byte else { return false }
+      i += 1
+      return true
+    }
+    mutating func string() throws -> String {
+      guard take(34) else { throw AxisOutboxError.invalid }
+      let start = i
+      while i < bytes.count && bytes[i] != 34 {
+        let b = bytes[i]
+        guard b >= 32, b <= 126, b != 92 else { throw AxisOutboxError.invalid }
+        i += 1
+      }
+      guard i < bytes.count else { throw AxisOutboxError.invalid }
+      let value = String(decoding: bytes[start..<i], as: UTF8.self)
+      i += 1
+      return value
+    }
+    mutating func value() throws -> Value {
+      skipSpace()
+      if i < bytes.count && bytes[i] == 34 { return .text(try string()) }
+      let start = i
+      while i < bytes.count && (48...57).contains(bytes[i]) { i += 1 }
+      guard i > start, i - start <= 16,
+            i - start == 1 || bytes[start] != 48,
+            let n = Int64(String(decoding: bytes[start..<i], as: UTF8.self)),
+            n > 0, n <= 9_007_199_254_740_991 else { throw AxisOutboxError.invalid }
+      return .integer(n)
+    }
+    mutating func parse() throws -> [String: Value] {
+      guard take(123) else { throw AxisOutboxError.invalid }
+      var fields: [String: Value] = [:]
+      if !take(125) {
+        while true {
+          let key = try string()
+          guard fields[key] == nil, fields.count < 12, take(58) else { throw AxisOutboxError.invalid }
+          fields[key] = try value()
+          if take(125) { break }
+          guard take(44) else { throw AxisOutboxError.invalid }
+        }
+      }
+      skipSpace()
+      guard i == bytes.count else { throw AxisOutboxError.invalid }
+      return fields
+    }
+  }
+
+  static func lowerHex(_ value: String, count: Int) -> Bool {
+    value.utf8.count == count &&
+      value.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+  }
+
+  static func parse(_ string: String) throws -> AxisOutboxEntry {
+    let bytes = Array(string.utf8)
+    guard !bytes.isEmpty, bytes.count <= maxBytes else { throw AxisOutboxError.invalid }
+    var parser = Parser(bytes: bytes)
+    let fields = try parser.parse()
+    guard fields["version"]?.integer == 1,
+          let runtime = fields["runtimeId"]?.text, lowerHex(runtime, count: 64),
+          let journal = fields["journalId"]?.text, lowerHex(journal, count: 64),
+          fields["actorId"]?.text == "host-admin",
+          let kind = fields["kind"]?.text,
+          ["project", "session", "message", "demo_approval", "decision"].contains(kind),
+          let target = fields["target"]?.text,
+          let digest = fields["digest"]?.text, lowerHex(digest, count: 64),
+          let request = fields["requestId"]?.text, lowerHex(request, count: 48),
+          fields["createdAt"]?.integer != nil else { throw AxisOutboxError.invalid }
+    if kind == "project" {
+      guard target.isEmpty else { throw AxisOutboxError.invalid }
+    } else {
+      guard (1...128).contains(target.utf8.count),
+            target.utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0) ||
+                                    (97...122).contains($0) || $0 == 45 }) else { throw AxisOutboxError.invalid }
+    }
+    var keys: Set<String> = ["version", "runtimeId", "journalId", "actorId", "kind",
+                             "target", "digest", "requestId", "createdAt"]
+    if kind == "decision" {
+      keys.formUnion(["revision", "choice"])
+      guard fields["revision"]?.integer != nil,
+            let choice = fields["choice"]?.text,
+            ["approve", "reject"].contains(choice) else { throw AxisOutboxError.invalid }
+    }
+    guard Set(fields.keys) == keys else { throw AxisOutboxError.invalid }
+    let data = try JSONSerialization.data(withJSONObject: fields.mapValues { $0.object }, options: [.sortedKeys])
+    guard data.count <= maxBytes else { throw AxisOutboxError.invalid }
+    return AxisOutboxEntry(requestId: request, canonical: data)
+  }
+
+  var fileName: String { requestId + ".json" }
+  var json: String { String(decoding: canonical, as: UTF8.self) }
+}
+
+struct AxisMetadataOutboxStore {
+  static let maxEntries = 128
+  private let directory: URL
+
+  init(directory: URL? = nil) {
+    self.directory = directory ?? FileManager.default.urls(for: .applicationSupportDirectory,
+                                                           in: .userDomainMask)[0]
+      .appendingPathComponent("Axis-Outbox-v1", isDirectory: true)
+  }
+
+  /// Open a private, owned directory and verify the actual descriptor path.
+  /// All subsequent operations are relative to this descriptor, not paths
+  /// supplied by Dart. No symlink at the final storage directory is allowed.
+  private func openDirectory() throws -> Int32 {
+    let fm = FileManager.default
+    let parent = directory.deletingLastPathComponent()
+    if !fm.fileExists(atPath: parent.path) {
+      // The sandbox's Application Support may not exist on first run.
+      // Sync the newly-created parent entry before using it.
+      try fm.createDirectory(at: parent, withIntermediateDirectories: true,
+                             attributes: [.posixPermissions: 0o700])
+      guard let grand = AxisCredentialBookmarkStore.canonicalDirectory(parent.deletingLastPathComponent())
+      else { throw AxisOutboxError.storage }
+      let holder = Darwin.open(grand.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+      guard holder >= 0 else { throw AxisOutboxError.storage }
+      defer { _ = Darwin.close(holder) }
+      guard Darwin.fsync(holder) == 0 else { throw AxisOutboxError.storage }
+    }
+    guard let canonicalParent = AxisCredentialBookmarkStore.canonicalDirectory(parent)
+    else { throw AxisOutboxError.storage }
+    let parentFD = Darwin.open(canonicalParent.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+    guard parentFD >= 0 else { throw AxisOutboxError.storage }
+    defer { _ = Darwin.close(parentFD) }
+    let leaf = directory.lastPathComponent
+    guard Darwin.mkdirat(parentFD, leaf, 0o700) == 0 || errno == EEXIST
+    else { throw AxisOutboxError.storage }
+    let fd = Darwin.openat(parentFD, leaf, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+    guard fd >= 0 else { throw AxisOutboxError.storage }
+    do {
+      var info = stat()
+      guard Darwin.fstat(fd, &info) == 0,
+            (info.st_mode & S_IFMT) == S_IFDIR,
+            (info.st_mode & 0o777) == 0o700, info.st_uid == geteuid(),
+            try descriptorPath(fd) == canonicalParent.appendingPathComponent(leaf).path,
+            Darwin.fsync(parentFD) == 0 else { throw AxisOutboxError.storage }
+      return fd
+    } catch {
+      _ = Darwin.close(fd)
+      throw error
+    }
+  }
+
+  private func descriptorPath(_ fd: Int32) throws -> String {
+    var bytes = [CChar](repeating: 0, count: Int(PATH_MAX))
+    guard Darwin.fcntl(fd, F_GETPATH, &bytes) == 0 else { throw AxisOutboxError.storage }
+    return bytes.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
+  }
+
+  /// A directory flock is a cooperative cross-process lock, with a bounded
+  /// wait. It needs no separately replaceable lock/PID file. All methods use
+  /// independent directory descriptors and lock before scanning/mutating.
+  /// It is not protection from an already-compromised same-UID process.
+  private func locked<T>(_ operation: (Int32) throws -> T) throws -> T {
+    let fd = try openDirectory()
+    defer { _ = Darwin.close(fd) }
+    for attempt in 0..<200 {
+      if flock(fd, LOCK_EX | LOCK_NB) == 0 {
+        defer { _ = flock(fd, LOCK_UN) }
+        return try operation(fd)
+      }
+      guard errno == EWOULDBLOCK || errno == EINTR, attempt < 199 else {
+        throw AxisOutboxError.storage
+      }
+      usleep(10_000)
+    }
+    throw AxisOutboxError.storage
+  }
+
+  private func read(_ fd: Int32, name: String) throws -> Data {
+    let file = Darwin.openat(fd, name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+    guard file >= 0 else { throw AxisOutboxError.storage }
+    defer { _ = Darwin.close(file) }
+    var info = stat()
+    guard Darwin.fstat(file, &info) == 0,
+          (info.st_mode & S_IFMT) == S_IFREG,
+          (info.st_mode & 0o777) == 0o600, info.st_uid == geteuid(), info.st_nlink == 1,
+          info.st_size > 0, info.st_size <= AxisOutboxEntry.maxBytes,
+          try descriptorPath(file) == (try descriptorPath(fd)) + "/" + name
+    else { throw AxisOutboxError.storage }
+    var data = Data()
+    var bytes = [UInt8](repeating: 0, count: AxisOutboxEntry.maxBytes+1)
+    while true {
+      let limit = bytes.count - data.count
+      guard limit > 0 else { throw AxisOutboxError.storage }
+      let n = bytes.withUnsafeMutableBytes { Darwin.read(file, $0.baseAddress, limit) }
+      if n < 0 && errno == EINTR { continue }
+      guard n >= 0 else { throw AxisOutboxError.storage }
+      if n == 0 { break }
+      data.append(contentsOf: bytes.prefix(n))
+    }
+    guard !data.isEmpty, data.count <= AxisOutboxEntry.maxBytes else { throw AxisOutboxError.storage }
+    return data
+  }
+
+  private func scan(_ fd: Int32) throws -> [String: AxisOutboxEntry] {
+    let listing = Darwin.openat(fd, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+    guard listing >= 0 else { throw AxisOutboxError.storage }
+    guard let stream = fdopendir(listing) else { _ = Darwin.close(listing); throw AxisOutboxError.storage }
+    defer { _ = closedir(stream) }
+    // Unexpected names, crash-staged files, malformed JSON and excess
+    // entries always block operations. No auto-delete, prune or quarantine.
+    var found: [String: AxisOutboxEntry] = [:]
+    while true {
+      errno = 0
+      guard let item = readdir(stream) else {
+        guard errno == 0 else { throw AxisOutboxError.storage }
+        break
+      }
+      let name = withUnsafePointer(to: &item.pointee.d_name) {
+        $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXNAMLEN)+1) { String(validatingUTF8: $0) }
+      }
+      guard let name = name else { throw AxisOutboxError.storage }
+      if name == "." || name == ".." { continue }
+      guard name.hasSuffix(".json") else { throw AxisOutboxError.storage }
+      let request = String(name.dropLast(5))
+      guard AxisOutboxEntry.lowerHex(request, count: 48), found.count < Self.maxEntries
+      else { throw AxisOutboxError.storage }
+      let data = try read(fd, name: name)
+      guard let string = String(data: data, encoding: .utf8),
+            let entry = try? AxisOutboxEntry.parse(string),
+            entry.fileName == name, found[request] == nil
+      else { throw AxisOutboxError.storage }
+      found[request] = entry
+    }
+    return found
+  }
+
+  func list() throws -> [String] {
+    try locked { fd in
+      let found = try scan(fd)
+      return found.values.sorted { $0.requestId < $1.requestId }.map { $0.json }
+    }
+  }
+
+  func put(_ raw: String) throws -> Bool {
+    let entry = try AxisOutboxEntry.parse(raw)
+    return try locked { fd in
+      let found = try scan(fd)
+      if let previous = found[entry.requestId] {
+        guard previous.canonical == entry.canonical else { throw AxisOutboxError.conflict }
+        guard Darwin.fsync(fd) == 0 else { throw AxisOutboxError.storage }
+        return true
+      }
+      guard found.count < Self.maxEntries else { throw AxisOutboxError.full }
+      let stage = ".stage-" + UUID().uuidString.lowercased()
+      let file = Darwin.openat(fd, stage, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+      guard file >= 0 else { throw AxisOutboxError.storage }
+      var published = false
+      defer {
+        if !published {
+          // Remove only our own unpublished stage (by inode), not any
+          // unexpected object occupying this filename. A crash leaves the
+          // stage untouched and blocks future operations for review.
+          var live = stat(), original = stat()
+          if Darwin.fstat(file, &original) == 0,
+             Darwin.fstatat(fd, stage, &live, AT_SYMLINK_NOFOLLOW) == 0,
+             live.st_dev == original.st_dev, live.st_ino == original.st_ino {
+            _ = Darwin.unlinkat(fd, stage, 0)
+            _ = Darwin.fsync(fd)
+          }
+        }
+        _ = Darwin.close(file)
+      }
+      var offset = 0
+      while offset < entry.canonical.count {
+        let n = entry.canonical.withUnsafeBytes {
+          Darwin.write(file, $0.baseAddress!.advanced(by: offset), entry.canonical.count-offset)
+        }
+        if n < 0 && errno == EINTR { continue }
+        guard n > 0 else { throw AxisOutboxError.storage }
+        offset += n
+      }
+      guard Darwin.fsync(file) == 0,
+            try read(fd, name: stage) == entry.canonical else { throw AxisOutboxError.storage }
+      // No overwrite even if a non-cooperating writer races this process.
+      guard Darwin.renameatx_np(fd, stage, fd, entry.fileName, UInt32(RENAME_EXCL)) == 0
+      else { throw AxisOutboxError.storage }
+      published = true
+      // Failure at this point is unknown durability: keep the published
+      // entry, report failure to Dart, never signal that the POST may start.
+      guard Darwin.fsync(fd) == 0 else { throw AxisOutboxError.storage }
+      return true
+    }
+  }
+
+  func remove(_ raw: String) throws -> Bool {
+    let entry = try AxisOutboxEntry.parse(raw)
+    return try locked { fd in
+      let found = try scan(fd)
+      if let stored = found[entry.requestId] {
+        guard stored.canonical == entry.canonical else { throw AxisOutboxError.conflict }
+        guard Darwin.unlinkat(fd, entry.fileName, 0) == 0 else { throw AxisOutboxError.storage }
+      }
+      // Also sync idempotent absent removes: a prior unlink may have
+      // completed before its directory sync was acknowledged.
+      guard Darwin.fsync(fd) == 0 else { throw AxisOutboxError.storage }
+      return true
+    }
+  }
+}
+
 #if !AXIS_CREDENTIAL_TEST
 class MainFlutterWindow: NSWindow {
   private var credentialChannel: FlutterMethodChannel?
   private var hostChannel: FlutterMethodChannel?
+  private var outboxChannel: FlutterMethodChannel?
+  private let outboxStore = AxisMetadataOutboxStore()
+  private let outboxQueue = DispatchQueue(label: "axis.outbox.private", qos: .utility)
   private let rememberedCredential = AxisCredentialBookmarkStore()
   private var pendingBookmark: (data: Data, expected: URL)?
   private var pendingRememberRequested = false
@@ -298,6 +635,52 @@ class MainFlutterWindow: NSWindow {
         }
       }
     }
+    // Dedicated sandbox-private metadata store. All filesystem work runs
+    // off the UI thread; errors never expose paths, JSON, or file contents.
+    let outbox = FlutterMethodChannel(name: "axis/outbox",
+                                      binaryMessenger: flutterViewController.engine.binaryMessenger)
+    outboxChannel = outbox
+    outbox.setMethodCallHandler { [weak self] call, result in
+      guard let self = self else {
+        result(FlutterError(code: "outbox_storage", message: "Local request recovery is unavailable.", details: nil))
+        return
+      }
+      guard ["list", "put", "remove"].contains(call.method) else { result(FlutterMethodNotImplemented); return }
+      let args = call.arguments as? [String: Any]
+      if call.method == "list" {
+        guard call.arguments == nil || call.arguments is NSNull || args?.isEmpty == true else {
+          result(FlutterError(code: "outbox_invalid", message: "Invalid request metadata.", details: nil)); return
+        }
+      } else {
+        guard args?.count == 1, let entry = args?["entry"] as? String,
+              entry.utf8.count <= AxisOutboxEntry.maxBytes else {
+          result(FlutterError(code: "outbox_invalid", message: "Invalid request metadata.", details: nil)); return
+        }
+      }
+      self.outboxQueue.async {
+        do {
+          let output: Any
+          switch call.method {
+          case "list": output = try self.outboxStore.list()
+          case "put": output = try self.outboxStore.put(args!["entry"] as! String)
+          default: output = try self.outboxStore.remove(args!["entry"] as! String)
+          }
+          DispatchQueue.main.async { result(output) }
+        } catch {
+          let code: String
+          switch error as? AxisOutboxError {
+          case .invalid: code = "outbox_invalid"
+          case .conflict: code = "outbox_conflict"
+          case .full: code = "outbox_full"
+          default: code = "outbox_storage"
+          }
+          DispatchQueue.main.async {
+            result(FlutterError(code: code, message: "Local request recovery needs attention; no automatic clearing.", details: nil))
+          }
+        }
+      }
+    }
+
     // The sandboxed GUI requests launch of a separately packaged, fixed
     // local host app. It never runs node/shell itself or reads project tokens.
     let host = FlutterMethodChannel(name: "axis/local-host",

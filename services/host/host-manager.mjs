@@ -7,7 +7,7 @@ import net from 'node:net';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { privateDirectory,privateFile,challenge,verifyHostProof,makeStopProof } from './lifecycle.mjs';
+import { privateDirectory,privateFile,challenge,verifyHostProof,verifyJournalProof,makeStopProof } from './lifecycle.mjs';
 
 const ROOT=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../..');
 const serverFile=fileURLToPath(new URL('./server.mjs',import.meta.url));
@@ -60,9 +60,13 @@ async function verify({runtimeDir,port}){
   const nonce=challenge();
   const answer=await requestJSON(port,'/api/host/identity?challenge='+nonce);
   if(!verifyHostProof(token,port,nonce,answer))throw err('UNKNOWN_HOST','Host identity mismatch');
-  return {token,identity:{runtimeId:answer.runtimeId,instanceId:answer.instanceId,port}};
+  // Preserve supervision of installed legacy hosts. If either new proof
+  // field is present, it must be complete and authenticate this exact journal.
+  const journalClaimed=Object.hasOwn(answer,'journalId')||Object.hasOwn(answer,'journalProof');
+  if(journalClaimed&&!verifyJournalProof(token,port,nonce,answer))throw err('UNKNOWN_HOST','Host journal identity mismatch');
+  return {token,identity:{runtimeId:answer.runtimeId,instanceId:answer.instanceId,port,...(journalClaimed?{journalId:answer.journalId}:{})}};
 }
-function publicState(identity,extra={}){return {state:'ready',port:identity.port,instanceId:identity.instanceId,...extra};}
+function publicState(identity,extra={}){return {state:'ready',port:identity.port,instanceId:identity.instanceId,...(identity.journalId?{journalId:identity.journalId}:{}),...extra};}
 export async function status({runtimeDir,port=8788}){
   const p=await portState(port);
   if(p==='free')return {state:'stopped',port};
