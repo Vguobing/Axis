@@ -71,6 +71,10 @@ class RemoteAxisHome extends StatefulWidget {
 class _RemoteAxisHomeState extends State<RemoteAxisHome>
     with WidgetsBindingObserver {
   final _invite = TextEditingController();
+  static const _qrChannel = MethodChannel('axis/remote-qr-scan');
+  bool _scanning = false, _scanned = false;
+  int _scanGeneration = 0;
+  Timer? _scanExpiry;
   final _name = TextEditingController(text: 'iPhone');
   late final RemoteCredentialsStore _credentials =
       widget.credentialStore ?? NativeRemoteCredentials(now: _clock);
@@ -98,7 +102,7 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
   bool _informational = false;
   String tr(String zh, String en) => widget.english ? en : zh;
   int _clock() => widget.now?.call() ?? DateTime.now().millisecondsSinceEpoch;
-  bool get _busy => _inFlight || _closing || !_foreground;
+  bool get _busy => _inFlight || _closing || _scanning || !_foreground;
   bool get _connected => _snapshot != null && _session?.isClosed == false;
   bool get _canWrite =>
       !_busy && _connected && _fresh && _storageReady && _pending.isEmpty;
@@ -153,6 +157,7 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _timer?.cancel();
+    _cancelScan();
     _epoch++;
     _temporary = null;
     unawaited(_session?.close() ?? Future<void>.value());
@@ -215,6 +220,7 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
 
   Future<void> _disconnect({String? notice}) async {
     if (_closing) return;
+    _cancelScan();
     final old = _session;
     final epoch = ++_epoch;
     _temporary = null;
@@ -256,8 +262,137 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
     );
   }
 
+  // Never read the camera, pasteboard, or network automatically. The native
+  // channel presents a camera only for this explicit action. Its result is
+  // merely a candidate invitation; pairing remains a separate user action.
+  Future<void> _cancelNativeScan() async {
+    try {
+      await _qrChannel
+          .invokeMethod<void>('cancel')
+          .timeout(const Duration(seconds: 2));
+    } catch (_) {
+      // Native also stops on scene background/engine disposal/timeout.
+    }
+  }
+
+  void _forgetScanned() {
+    _scanExpiry?.cancel();
+    _scanExpiry = null;
+    _scanned = false;
+  }
+
+  void _cancelScan() {
+    _scanGeneration++;
+    if (_scanning) {
+      _scanning = false;
+      unawaited(_cancelNativeScan());
+    }
+    _forgetScanned();
+  }
+
+  String? get _scannedEndpoint {
+    if (!_scanned || _invite.text.isEmpty) return null;
+    try {
+      return parseRemoteInvitation(_invite.text, now: _clock()).scope.endpoint;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _scanInvite() async {
+    if (_busy || _connected || !mounted) return;
+    final generation = ++_scanGeneration, epoch = _epoch;
+    bool current() =>
+        mounted &&
+        generation == _scanGeneration &&
+        epoch == _epoch &&
+        _scanning;
+    FocusManager.instance.primaryFocus?.unfocus();
+    _invite.clear();
+    setState(() {
+      _scanning = true;
+      _forgetScanned();
+      _notice = '';
+    });
+    try {
+      final text = await _qrChannel
+          .invokeMethod<String>('scan', {'english': widget.english})
+          .timeout(const Duration(seconds: 95));
+      if (!current() || text == null) return;
+      final invitation = parseRemoteInvitation(text, now: _clock());
+      // Reuse the same exact parser/format as pasted invitations. Store only
+      // in the existing obscured controller, never in a notice or log.
+      _invite.text = jsonEncode(invitation.toJson());
+      setState(() => _scanned = true);
+      // Never leave an expired scanned secret staged in the login field.
+      // A manual edit cancels this timer, so it cannot erase a pasted code.
+      _scanExpiry = Timer(
+        Duration(milliseconds: invitation.expiresAt - _clock()),
+        () {
+          if (!mounted || !_scanned || generation != _scanGeneration) return;
+          _forgetScanned();
+          _invite.clear();
+          _say(
+            tr(
+              '扫描的邀请已过期，请生成新的邀请。',
+              'The scanned invitation expired. Generate a new one.',
+            ),
+          );
+        },
+      );
+    } on TimeoutException {
+      if (current()) {
+        await _cancelNativeScan();
+        if (current()) {
+          _say(
+            tr(
+              '扫码超时，请重试或粘贴邀请。',
+              'Scan timed out. Try again or paste the invitation.',
+            ),
+          );
+        }
+      }
+    } on PlatformException catch (error) {
+      if (current()) {
+        _say(
+          error.code == 'camera_denied'
+              ? tr(
+                  '相机权限未获允许。可在系统设置中允许，或粘贴邀请。',
+                  'Camera permission is not allowed. Enable it in Settings, or paste the invitation.',
+                )
+              : tr(
+                  '无法扫码。请重试或粘贴邀请。',
+                  'Could not scan. Try again or paste the invitation.',
+                ),
+        );
+      }
+    } on MissingPluginException {
+      if (current()) {
+        _say(
+          tr(
+            '此版本无法扫码，请粘贴邀请。',
+            'Scanning is unavailable in this version. Paste the invitation.',
+          ),
+        );
+      }
+    } catch (_) {
+      if (current()) {
+        _invite.clear();
+        _say(
+          tr(
+            '二维码不是有效的一次性邀请，或邀请已过期。',
+            'This QR is not a valid one-time invitation, or it has expired.',
+          ),
+        );
+      }
+    } finally {
+      if (current()) setState(() => _scanning = false);
+    }
+  }
+
   Future<void> _pair() async {
     if (_busy) return;
+    _forgetScanned();
     final RemoteInvitation invite;
     try {
       invite = parseRemoteInvitation(_invite.text, now: _clock());
@@ -344,6 +479,11 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
   }
 
   Future<void> _restore({required bool temporary}) async {
+    if (_busy) return;
+    if (_scanned) {
+      _forgetScanned();
+      _invite.clear();
+    }
     await _serial<void>((epoch) async {
       final record = temporary
           ? _temporary
@@ -907,11 +1047,26 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
                 'Enable local-network access in Axis on Mac and create a one-time invitation. Keep both devices on the same private network.',
               ),
             ),
-            const SizedBox(height: 22),
+            const SizedBox(height: 16),
+            OutlinedButton.icon(
+              key: const ValueKey('remote-scan-qr'),
+              onPressed: _busy ? null : _scanInvite,
+              icon: const Icon(Icons.qr_code_scanner),
+              label: Text(tr('扫描配对二维码', 'Scan pairing QR')),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              tr(
+                '只扫描你自己信任的 Mac 上 Axis 显示的二维码。',
+                'Only scan the QR shown by Axis on your own trusted Mac.',
+              ),
+              style: theme.textTheme.bodySmall,
+            ),
+            const SizedBox(height: 16),
             TextField(
               key: const ValueKey('remote-invitation'),
               controller: _invite,
-              onChanged: (_) => setState(() {}),
+              onChanged: (_) => setState(_forgetScanned),
               enabled: !_busy,
               obscureText: true,
               autocorrect: false,
@@ -931,6 +1086,18 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
                 prefixIcon: const Icon(Icons.key_outlined),
               ),
             ),
+            if (_scannedEndpoint case final endpoint?)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Text(
+                  tr(
+                    '已扫描：$endpoint。确认是你的 Mac 后再配对。',
+                    'Scanned: $endpoint. Confirm this is your Mac before pairing.',
+                  ),
+                  key: const ValueKey('remote-scanned-endpoint'),
+                  style: theme.textTheme.bodySmall,
+                ),
+              ),
             const SizedBox(height: 12),
             TextField(
               key: const ValueKey('remote-device-name'),

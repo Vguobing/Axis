@@ -6,6 +6,7 @@ import UIKit
   private var remoteTransportChannel: AxisRemoteTransportChannel?
   private var remoteCredentialsChannel: AxisRemoteCredentialsChannel?
   private var remoteOutboxChannel: AxisRemoteOutboxChannel?
+  private var remoteQRScanChannel: AxisRemoteQRScanChannel?
   override func application(
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
@@ -18,9 +19,11 @@ import UIKit
     remoteTransportChannel?.dispose()
     remoteCredentialsChannel?.dispose()
     remoteOutboxChannel?.dispose()
+    remoteQRScanChannel?.dispose()
     let messenger = engineBridge.applicationRegistrar.messenger()
     remoteTransportChannel = AxisRemoteTransportChannel(messenger: messenger)
     remoteCredentialsChannel = AxisRemoteCredentialsChannel(messenger: messenger)
     remoteOutboxChannel = AxisRemoteOutboxChannel(messenger: messenger)
+    remoteQRScanChannel = AxisRemoteQRScanChannel(messenger: messenger)
   }
 }

@@ -1110,55 +1110,62 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
           Padding(
             padding: const EdgeInsets.fromLTRB(13, 11, 13, 8),
             child: Text(
-              tr('项目与会话', 'Projects & conversations'),
+              tr('项目与会话', 'Projects & chats'),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: type.titleMedium?.copyWith(fontWeight: FontWeight.w600),
             ),
           ),
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 10),
-            child: TextField(
-              key: const ValueKey('workspace-search'),
-              controller: searchController,
-              focusNode: searchFocus,
-              onChanged: (_) => setState(() {}),
-              decoration: InputDecoration(
-                hintText: tr('搜索项目或会话', 'Search projects or chats'),
-                prefixIcon: const Icon(Icons.search, size: 16),
-                prefixIconConstraints: const BoxConstraints(
-                  minWidth: 30,
-                  minHeight: 30,
-                ),
-                suffixIcon: query.isEmpty
-                    ? null
-                    : compactIcon(
-                        key: const ValueKey('clear-workspace-search'),
-                        tooltip: tr('清除搜索', 'Clear search'),
-                        icon: Icons.close,
-                        iconSize: 15,
-                        desktop: desktop,
-                        color: colors.onSurfaceVariant,
-                        action: () {
-                          searchController.clear();
-                          setState(() {});
-                        },
-                      ),
-                suffixIconConstraints: const BoxConstraints(minWidth: 30),
-                isDense: true,
-                contentPadding: EdgeInsets.symmetric(
-                  horizontal: 7,
-                  vertical: desktop ? 7 : 10,
-                ),
-                filled: true,
-                fillColor: colors.surfaceContainer,
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(7),
-                  borderSide: BorderSide.none,
-                ),
-                enabledBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(7),
-                  borderSide: BorderSide.none,
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            child: Semantics(
+              label: tr('搜索项目或会话', 'Search projects or conversations'),
+              child: Tooltip(
+                message: tr('搜索项目或会话', 'Search projects or conversations'),
+                excludeFromSemantics: true,
+                child: TextField(
+                  key: const ValueKey('workspace-search'),
+                  controller: searchController,
+                  focusNode: searchFocus,
+                  onChanged: (_) => setState(() {}),
+                  decoration: InputDecoration(
+                    hintText: tr('搜索', 'Search'),
+                    prefixIcon: const Icon(Icons.search, size: 16),
+                    prefixIconConstraints: const BoxConstraints(
+                      minWidth: 30,
+                      minHeight: 30,
+                    ),
+                    suffixIcon: query.isEmpty
+                        ? null
+                        : compactIcon(
+                            key: const ValueKey('clear-workspace-search'),
+                            tooltip: tr('清除搜索', 'Clear search'),
+                            icon: Icons.close,
+                            iconSize: 15,
+                            desktop: desktop,
+                            color: colors.onSurfaceVariant,
+                            action: () {
+                              searchController.clear();
+                              setState(() {});
+                            },
+                          ),
+                    suffixIconConstraints: const BoxConstraints(minWidth: 30),
+                    isDense: true,
+                    contentPadding: EdgeInsets.symmetric(
+                      horizontal: 7,
+                      vertical: desktop ? 7 : 10,
+                    ),
+                    filled: true,
+                    fillColor: colors.surfaceContainer,
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(7),
+                      borderSide: BorderSide.none,
+                    ),
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(7),
+                      borderSide: BorderSide.none,
+                    ),
+                  ),
                 ),
               ),
             ),
@@ -1488,30 +1495,30 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
       );
     }
     return tr(
-      '已显示 ${messages.length} / $messageCount 条，向上滚动阅读。',
-      'Showing ${messages.length} / $messageCount messages. Scroll up to read.',
+      '${messages.length} / $messageCount 条消息 · 向上滚动',
+      '${messages.length} / $messageCount messages · Scroll up',
     );
   }
 
-  Widget _historyHeader() => Padding(
-    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-    child: Row(
-      children: [
-        Expanded(
-          child: Text(
+  Widget _historyHeader({required bool desktop}) => Padding(
+    padding: EdgeInsets.symmetric(horizontal: desktop ? 22 : 16, vertical: 4),
+    child: centeredContent(
+      LayoutBuilder(
+        builder: (context, limits) {
+          final label = Text(
             _historyLabel(),
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
             style: type.labelSmall?.copyWith(
               color: _historyError == null
                   ? colors.onSurfaceVariant
                   : colors.error,
             ),
-          ),
-        ),
-        if (olderAvailable)
-          TextButton(
+          );
+          if (!olderAvailable) {
+            return Align(alignment: Alignment.centerLeft, child: label);
+          }
+          final action = TextButton(
             key: const ValueKey('load-older-history'),
+            style: compactTextStyle(desktop: desktop),
             onPressed: !_historyLoading && widget.fresh && !widget.busy
                 ? () => unawaited(_loadOlder())
                 : null,
@@ -1520,8 +1527,28 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
                   ? tr('读取中…', 'Loading…')
                   : tr('加载更早消息', 'Load older'),
             ),
-          ),
-      ],
+          );
+          // Keep the complete status readable even when the inspector and
+          // project list reduce the available conversation width.
+          if (limits.maxWidth < 340 ||
+              MediaQuery.textScalerOf(context).scale(14) > 19) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                label,
+                Align(alignment: Alignment.centerRight, child: action),
+              ],
+            );
+          }
+          return Row(
+            children: [
+              Expanded(child: label),
+              const SizedBox(width: 8),
+              action,
+            ],
+          );
+        },
+      ),
     ),
   );
 
@@ -1701,7 +1728,7 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
                 (messageCount > messages.length ||
                     _historyCache != null ||
                     _historyError != null))
-              _historyHeader(),
+              _historyHeader(desktop: desktop),
             Expanded(
               child: messages.isEmpty
                   ? Center(

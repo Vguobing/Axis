@@ -1,10 +1,15 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:axis_client/axis_api.dart';
 import 'package:axis_client/axis_theme.dart';
 import 'package:axis_client/remote_devices_dialog.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/foundation.dart'
+    show debugDefaultTargetPlatformOverride, TargetPlatform;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -136,27 +141,35 @@ Future<void> _open(
   bool english = false,
   Size size = const Size(1100, 800),
   bool Function()? isCurrent,
+  GlobalKey? captureKey,
+  ThemeData? qaTheme,
 }) async {
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.resetPhysicalSize);
   addTearDown(tester.view.resetDevicePixelRatio);
   await tester.pumpWidget(
-    MaterialApp(
-      theme: AxisTheme.create(english ? Brightness.light : Brightness.dark),
-      home: Scaffold(
-        body: Builder(
-          builder: (context) => TextButton(
-            onPressed: () => showDialog<void>(
-              context: context,
-              builder: (_) => AxisRemoteDevicesDialog(
-                api: api,
-                english: english,
-                nowMillis: () => api.now,
-                isCurrent: isCurrent,
+    RepaintBoundary(
+      key: captureKey,
+      child: MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme:
+            qaTheme ??
+            AxisTheme.create(english ? Brightness.light : Brightness.dark),
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => TextButton(
+              onPressed: () => showDialog<void>(
+                context: context,
+                builder: (_) => AxisRemoteDevicesDialog(
+                  api: api,
+                  english: english,
+                  nowMillis: () => api.now,
+                  isCurrent: isCurrent,
+                ),
               ),
+              child: const Text('Open device control'),
             ),
-            child: const Text('Open device control'),
           ),
         ),
       ),
@@ -181,8 +194,305 @@ Future<void> _selectAndPort(WidgetTester tester) async {
   await tester.pumpAndSettle();
 }
 
+// White, 64×64 synthetic placeholder PNG. Widget tests verify presentation,
+// not barcode rendering. The isolated native Vision test checks QR contents.
+final _testQrPng = base64Decode(
+  'iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAAAAACPAi4CAAAAKUlEQVR4nO3MQREAAAwCIPuX1hD77SAA6VEEAoFAIBAIBAKBQCAQfA8Gpwvw4pr3blgAAAAASUVORK5CYII=',
+);
+const _qrChannel = MethodChannel('axis/remote-qr-render');
+
+void _macQrFixture() {
+  debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+  addTearDown(() {
+    debugDefaultTargetPlatformOverride = null;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(_qrChannel, null);
+  });
+}
+
+Future<void> _revealQr(WidgetTester tester) async {
+  final finder = _key('remote-show-qr');
+  await tester.ensureVisible(finder);
+  // The actual image codec is an engine asynchronous operation; keep this
+  // local synthetic fixture decode out of the fake clock.
+  await tester.runAsync(() async {
+    await tester.tap(finder);
+    await Future<void>.delayed(const Duration(milliseconds: 150));
+  });
+  await tester.pumpAndSettle();
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  final visualDir = Platform.environment['AXIS_QA_PAIRING_QR_DIR'];
+  if (visualDir != null) {
+    for (final english in [false, true]) {
+      testWidgets('synthetic QR visual fixture $english', (tester) async {
+        _macQrFixture();
+        final key = GlobalKey();
+        var theme = AxisTheme.create(
+          english ? Brightness.light : Brightness.dark,
+        );
+        final bytes = await tester.runAsync(() async {
+          final fixture = File('$visualDir/expired-fixture.png');
+          final fontFile = File('/System/Library/Fonts/STHeiti Medium.ttc');
+          if (fontFile.existsSync()) {
+            final font = FontLoader('AxisPairingQA')
+              ..addFont(fontFile.readAsBytes().then(ByteData.sublistView));
+            await font.load();
+            theme = theme.copyWith(
+              textTheme: theme.textTheme.apply(fontFamily: 'AxisPairingQA'),
+              primaryTextTheme: theme.primaryTextTheme.apply(
+                fontFamily: 'AxisPairingQA',
+              ),
+            );
+          }
+          final icons = File(
+            'build/macos/Build/Products/Debug/App.framework/Versions/A/Resources/flutter_assets/fonts/MaterialIcons-Regular.otf',
+          );
+          if (icons.existsSync()) {
+            final font = FontLoader('MaterialIcons')
+              ..addFont(icons.readAsBytes().then(ByteData.sublistView));
+            await font.load();
+          }
+          return fixture.readAsBytes();
+        });
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(_qrChannel, (_) async => bytes!);
+        await _open(
+          tester,
+          _FakeRemoteApi()..active = true,
+          english: english,
+          size: english ? const Size(390, 560) : const Size(1000, 800),
+          captureKey: key,
+          qaTheme: theme,
+        );
+        await _tap(tester, 'remote-invite');
+        await _revealQr(tester);
+        await tester.ensureVisible(_key('remote-qr-image'));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        await tester.runAsync(() async {
+          final boundary =
+              key.currentContext!.findRenderObject()! as RenderRepaintBoundary;
+          final image = await boundary.toImage(pixelRatio: 1);
+          try {
+            final png = await image.toByteData(format: ui.ImageByteFormat.png);
+            await File(
+              '$visualDir/qr-${english ? 'light-narrow' : 'dark-wide'}.png',
+            ).writeAsBytes(png!.buffer.asUint8List());
+          } finally {
+            image.dispose();
+          }
+        });
+        await _tap(tester, 'remote-done');
+      });
+    }
+  }
+
+  testWidgets(
+    'QR only explicitly revealed, exact full JSON and status, hide/refresh/expiry',
+    (tester) async {
+      _macQrFixture();
+      final api = _FakeRemoteApi()..active = true;
+      final payloads = <String>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(_qrChannel, (call) async {
+            expect(call.method, 'render');
+            payloads.add(call.arguments as String);
+            return _testQrPng;
+          });
+      await _open(tester, api);
+      expect(_key('remote-show-qr'), findsNothing);
+      await _tap(tester, 'remote-invite');
+      expect(_key('remote-show-qr'), findsOneWidget);
+      expect(_key('remote-qr-image'), findsNothing);
+      expect(payloads, isEmpty);
+      final reads = api.statuses;
+      await _revealQr(tester);
+      expect(
+        api.statuses,
+        reads + 1,
+        reason: 'verify current scope before revealing',
+      );
+      expect(
+        payloads.single,
+        jsonEncode({
+          'v': 1,
+          ...api.scope,
+          'code': _syntheticCode,
+          'expiresAt': api.now + 300000,
+        }),
+      );
+      expect(api.invites, 1, reason: 'reveal does not issue an invitation');
+      expect(_key('remote-qr-image'), findsOneWidget);
+      expect(find.textContaining(_syntheticCode), findsNothing);
+      expect(find.textContaining('请勿截图'), findsOneWidget);
+      await _tap(tester, 'remote-hide-qr');
+      expect(_key('remote-qr-image'), findsNothing);
+      expect(_key('remote-show-qr'), findsOneWidget);
+      await _revealQr(tester);
+      expect(_key('remote-qr-image'), findsOneWidget);
+      await _tap(tester, 'remote-refresh');
+      expect(_key('remote-qr-image'), findsNothing);
+      expect(_key('remote-copy'), findsOneWidget);
+      await _revealQr(tester);
+      expect(_key('remote-qr-image'), findsOneWidget);
+      api.now += 300000;
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+      expect(_key('remote-qr-image'), findsNothing);
+      expect(_key('remote-show-qr'), findsNothing);
+      expect(_key('remote-copy'), findsNothing);
+      expect(api.invites, 1);
+      await _tap(tester, 'remote-done');
+    },
+  );
+
+  testWidgets(
+    'QR failed rendering keeps copy fallback, scope mismatch blocks rendering',
+    (tester) async {
+      _macQrFixture();
+      final api = _FakeRemoteApi()..active = true;
+      var renders = 0;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(_qrChannel, (call) async {
+            renders++;
+            throw PlatformException(
+              code: 'qr_unavailable',
+              details: _syntheticCode,
+            );
+          });
+      await _open(tester, api, english: true);
+      await _tap(tester, 'remote-invite');
+      await _tap(tester, 'remote-show-qr');
+      expect(renders, 1);
+      expect(find.textContaining('QR code unavailable'), findsOneWidget);
+      expect(_key('remote-copy'), findsOneWidget);
+      expect(_key('remote-qr-image'), findsNothing);
+      expect(find.textContaining(_syntheticCode), findsNothing);
+      api.active = false;
+      await _tap(tester, 'remote-show-qr');
+      expect(renders, 1);
+      expect(_key('remote-copy'), findsNothing);
+      expect(_key('remote-qr-image'), findsNothing);
+      await _tap(tester, 'remote-done');
+    },
+  );
+
+  testWidgets(
+    'visible QR hides on loss of active scope, inactivity and close',
+    (tester) async {
+      _macQrFixture();
+      final api = _FakeRemoteApi()..active = true;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(_qrChannel, (_) async => _testQrPng);
+      await _open(tester, api, size: const Size(390, 500));
+      await _tap(tester, 'remote-invite');
+      await _revealQr(tester);
+      expect(_key('remote-qr-image'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pumpAndSettle();
+      expect(_key('remote-qr-image'), findsNothing);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(
+        _key('remote-qr-image'),
+        findsNothing,
+        reason: 'no auto reveal on resume',
+      );
+      await _revealQr(tester);
+      expect(_key('remote-qr-image'), findsOneWidget);
+      final reads = api.statuses;
+      api.active = false;
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+      expect(api.statuses, greaterThan(reads));
+      expect(_key('remote-qr-image'), findsNothing);
+      expect(_key('remote-copy'), findsNothing);
+      api.active = true;
+      await _tap(tester, 'remote-refresh');
+      await _tap(tester, 'remote-invite');
+      await _revealQr(tester);
+      expect(_key('remote-qr-image'), findsOneWidget);
+      await _tap(tester, 'remote-done');
+      expect(_key('remote-qr-image'), findsNothing);
+      await tester.tap(find.text('Open device control'));
+      await tester.pumpAndSettle();
+      expect(_key('remote-qr-image'), findsNothing);
+      expect(
+        _key('remote-copy'),
+        findsNothing,
+        reason: 'code not retained between dialogs',
+      );
+      await _tap(tester, 'remote-done');
+    },
+  );
+
+  testWidgets(
+    'new invitation, stop confirmation and cancel all hide prior QR',
+    (tester) async {
+      _macQrFixture();
+      final api = _FakeRemoteApi()..active = true;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(_qrChannel, (_) async => _testQrPng);
+      await _open(tester, api);
+      await _tap(tester, 'remote-invite');
+      await _revealQr(tester);
+      expect(_key('remote-qr-image'), findsOneWidget);
+      await _tap(tester, 'remote-invite');
+      expect(api.invites, 2);
+      expect(_key('remote-qr-image'), findsNothing);
+      await _revealQr(tester);
+      await _tap(tester, 'remote-stop');
+      expect(_key('remote-qr-image'), findsNothing);
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+      expect(_key('remote-qr-image'), findsNothing);
+      expect(api.stops, 0);
+      await _revealQr(tester);
+      await _tap(tester, 'remote-stop');
+      await _tap(tester, 'remote-confirm');
+      expect(api.stops, 1);
+      expect(_key('remote-qr-image'), findsNothing);
+      expect(_key('remote-show-qr'), findsNothing);
+      await _tap(tester, 'remote-done');
+    },
+  );
+
+  testWidgets('late native QR after inactive/resume cannot reveal old image', (
+    tester,
+  ) async {
+    _macQrFixture();
+    final api = _FakeRemoteApi()..active = true;
+    final pending = Completer<Uint8List>();
+    var renders = 0;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(_qrChannel, (_) {
+          renders++;
+          return pending.future;
+        });
+    await _open(tester, api);
+    await _tap(tester, 'remote-invite');
+    await tester.ensureVisible(_key('remote-show-qr'));
+    await tester.tap(_key('remote-show-qr'));
+    await tester.pump();
+    expect(renders, 1);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pump();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();
+    await tester.runAsync(() async {
+      pending.complete(_testQrPng);
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+    });
+    await tester.pumpAndSettle();
+    expect(_key('remote-qr-image'), findsNothing);
+    expect(_key('remote-copy'), findsOneWidget);
+    await _tap(tester, 'remote-done');
+  });
 
   testWidgets(
     'closed defaults require exact selected interface and port plus explicit confirmation',

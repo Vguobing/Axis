@@ -66,6 +66,8 @@
 		<string>UIInterfaceOrientationLandscapeLeft</string>
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
+	<key>NSCameraUsageDescription</key>
+	<string>Axis uses the camera only when you choose Scan pairing QR, to connect to your trusted Mac. No images are saved.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>天枢仅在你明确连接时，通过局域网和指定 Mac 建立加密连接，用于同步会话与审批。</string>
 	<key>NSAppTransportSecurity</key>

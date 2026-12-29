@@ -7,7 +7,7 @@ export DART_BIN="${DART_BIN:-dart}"
 node --test tests/*.test.mjs
 (cd apps/axis_client && flutter --no-version-check analyze --no-pub && flutter --no-version-check test --no-pub --reporter expanded)
 
-# Native credential file tests are isolated and run only on macOS.
+# Native Apple platform tests are isolated; QR fixtures never open the camera or real app.
 if [[ "$(uname -s)" == Darwin ]]; then
   bash scripts/macos-credential-scope-test.sh
   bash scripts/macos-outbox-test.sh
@@ -19,4 +19,6 @@ if [[ "$(uname -s)" == Darwin ]]; then
   bash scripts/native-remote-channel-test.sh
   bash scripts/native-remote-credentials-test.sh
   bash scripts/ios-remote-outbox-test.sh
+  bash scripts/macos-pairing-qr-test.sh
+  bash scripts/native-remote-qr-scan-test.sh
 fi

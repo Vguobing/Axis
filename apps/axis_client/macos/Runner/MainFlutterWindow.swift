@@ -1,9 +1,47 @@
 import Cocoa
+import CoreImage
 import Darwin
 #if !AXIS_CREDENTIAL_TEST
 import FlutterMacOS
 #endif
 import Security
+
+// Local-only presentation of an already verified, short-lived invitation.
+// The caller owns authorization and expiry. This encoder accepts only bounded
+// UTF-8 input, never performs I/O or logging and returns an in-memory PNG.
+enum AxisPairingQR {
+  static func render(_ text: String) -> Data? {
+    let payload = Data(text.utf8)
+    guard !payload.isEmpty, payload.count <= 2048,
+          !payload.contains(0),
+          let filter = CIFilter(name: "CIQRCodeGenerator") else { return nil }
+    filter.setValue(payload, forKey: "inputMessage")
+    filter.setValue("M", forKey: "inputCorrectionLevel")
+    guard let output = filter.outputImage, output.extent == output.extent.integral,
+          output.extent.width == output.extent.height,
+          output.extent.width >= 21, output.extent.width <= 177 else { return nil }
+    let modules = Int(output.extent.width)
+    // Four integral white modules on every edge; nearest-neighbor 8x raster.
+    let scale = 8, border = 4
+    let side = (modules + border * 2) * scale
+    let context = CIContext(options: [.cacheIntermediates: false, .useSoftwareRenderer: true])
+    guard let source = context.createCGImage(output, from: output.extent),
+          let bitmap = CGContext(data: nil, width: side, height: side,
+                                 bitsPerComponent: 8, bytesPerRow: side * 4,
+                                 space: CGColorSpaceCreateDeviceRGB(),
+                                 bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+    bitmap.setFillColor(CGColor(gray: 1, alpha: 1))
+    bitmap.fill(CGRect(x: 0, y: 0, width: side, height: side))
+    bitmap.interpolationQuality = .none
+    bitmap.setShouldAntialias(false)
+    bitmap.draw(source, in: CGRect(x: border * scale, y: border * scale,
+                                  width: modules * scale, height: modules * scale))
+    guard let raster = bitmap.makeImage(),
+          let png = NSBitmapImageRep(cgImage: raster).representation(using: .png, properties: [:]),
+          !png.isEmpty, png.count <= 1024 * 1024 else { return nil }
+    return png
+  }
+}
 
 /// Owns only a read-only, app-scoped bookmark chosen by the user. Never
 /// persists token text, never touches a runtime during launch, nor logs URLs.
@@ -709,6 +747,7 @@ struct AxisAppearancePreferences {
 
 #if !AXIS_CREDENTIAL_TEST
 class MainFlutterWindow: NSWindow {
+  private var pairingQRChannel: FlutterMethodChannel?
   private var credentialChannel: FlutterMethodChannel?
   private var workspaceLayoutChannel: FlutterMethodChannel?
   private var appearanceChannel: FlutterMethodChannel?
@@ -788,6 +827,21 @@ class MainFlutterWindow: NSWindow {
     // viewport, instead of allowing unusable zero-sized native windows.
     self.contentMinSize = NSSize(width: 390, height: 500)
     RegisterGeneratedPlugins(registry: flutterViewController)
+
+    // Explicit invocation only; no clipboard, files, network, cache or
+    // diagnostics that could persist an invitation. Flutter owns visibility.
+    let pairingQR = FlutterMethodChannel(name: "axis/remote-qr-render",
+                                         binaryMessenger: flutterViewController.engine.binaryMessenger)
+    pairingQRChannel = pairingQR
+    pairingQR.setMethodCallHandler { call, result in
+      guard call.method == "render" else { result(FlutterMethodNotImplemented); return }
+      guard let payload = call.arguments as? String,
+            let png = AxisPairingQR.render(payload) else {
+        result(FlutterError(code: "qr_unavailable", message: nil, details: nil))
+        return
+      }
+      result(FlutterStandardTypedData(bytes: png))
+    }
 
     // Isolated channel: only validated, non-sensitive layout geometry can
     // reach this fixed app-sandbox preference. No user file/path access.

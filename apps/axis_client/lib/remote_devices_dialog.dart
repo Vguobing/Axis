@@ -1,9 +1,13 @@
 // Mac administrator's explicit private-LAN device controls. Opening this
 // dialog only reads host state. Never starts a listener or issues an invite
-// automatically, nor displays the invitation secret anywhere in the UI.
+// automatically. The invite stays hidden unless the administrator explicitly
+// shows a short-lived local QR for their trusted phone.
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart'
+    show defaultTargetPlatform, TargetPlatform;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -113,7 +117,8 @@ final class _ListenerStatus {
   }
 }
 
-class _AxisRemoteDevicesDialogState extends State<AxisRemoteDevicesDialog> {
+class _AxisRemoteDevicesDialogState extends State<AxisRemoteDevicesDialog>
+    with WidgetsBindingObserver {
   final _port = TextEditingController(text: '8799');
   final _portFocus = FocusNode(debugLabel: 'Remote listener port');
   _ListenerStatus? _status;
@@ -122,7 +127,24 @@ class _AxisRemoteDevicesDialogState extends State<AxisRemoteDevicesDialog> {
   List<_DeviceRow> _devices = const [];
   String? _chosen;
   RemoteInvitation? _invitation;
-  Timer? _tick;
+  Timer? _tick, _qrExpiry;
+  static const _qrRenderer = MethodChannel('axis/remote-qr-render');
+  ui.Image? _qrImage;
+  ModalRoute<dynamic>? _route;
+  int _qrGeneration = 0, _qrCheckTicks = 0;
+  bool _foreground = true, _qrChecking = false;
+  bool get _qrSupported => defaultTargetPlatform == TargetPlatform.macOS;
+  bool get _qrVisibleContext =>
+      mounted && _foreground && (_route?.isCurrent ?? true);
+  bool _qrBindingCurrent(RemoteInvitation invite, int generation) =>
+      _qrGeneration == generation &&
+      _qrVisibleContext &&
+      _current &&
+      _fresh &&
+      _status?.state == 'active' &&
+      _status?.scope == invite.scope &&
+      identical(_invitation, invite) &&
+      invite.isLiveAt(_now);
   bool _busy = false, _fresh = false, _confirming = false;
   String _notice = '';
 
@@ -133,7 +155,8 @@ class _AxisRemoteDevicesDialogState extends State<AxisRemoteDevicesDialog> {
       mounted &&
       widget.api.remoteAvailable &&
       (widget.isCurrent?.call() ?? true);
-  bool get _canMutate => _current && _fresh && !_busy && !_confirming;
+  bool get _canMutate =>
+      _current && _fresh && !_busy && !_confirming && !_qrChecking;
   _InterfaceChoice? get _selection {
     for (final i in _interfaces) {
       if (i.id == _chosen) return i;
@@ -149,6 +172,9 @@ class _AxisRemoteDevicesDialogState extends State<AxisRemoteDevicesDialog> {
   @override
   void initState() {
     super.initState();
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    _foreground = lifecycle == null || lifecycle == AppLifecycleState.resumed;
+    WidgetsBinding.instance.addObserver(this);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) unawaited(_refresh());
     });
@@ -161,15 +187,62 @@ class _AxisRemoteDevicesDialogState extends State<AxisRemoteDevicesDialog> {
       } else if (_invitation != null) {
         // Do not retain a credential beyond expiry or a moved clock.
         setState(() {
-          if (!_invitation!.isLiveAt(_now)) _invitation = null;
+          if (!_invitation!.isLiveAt(_now)) {
+            _invitation = null;
+            _hideQr();
+          } else if (_qrImage != null && !_qrVisibleContext) {
+            _hideQr();
+          }
         });
+        // A listener may be closed or re-bound outside this dialog. While
+        // the code is shown only, recheck the exact authenticated scope.
+        if (_qrImage != null && ++_qrCheckTicks >= 5 && !_qrChecking) {
+          _qrCheckTicks = 0;
+          unawaited(_checkVisibleQr());
+        }
       }
     });
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _route = ModalRoute.of(context);
+    if (!_qrVisibleContext) _hideQr();
+  }
+
+  @override
+  void didUpdateWidget(covariant AxisRemoteDevicesDialog oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.api, widget.api)) _connectionChanged();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (!mounted) return;
+    setState(() {
+      _foreground = state == AppLifecycleState.resumed;
+      // Re-enable the explicit Show action on resume, never reveal itself.
+      if (!_foreground) _hideQr();
+    });
+  }
+
+  // RawImage clones the render handle; this releases our single retained
+  // handle, with no ImageProvider/global ImageCache entry or file output.
+  void _hideQr() {
+    _qrGeneration++;
+    _qrCheckTicks = 0;
+    _qrExpiry?.cancel();
+    _qrExpiry = null;
+    _qrImage?.dispose();
+    _qrImage = null;
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _tick?.cancel();
+    _hideQr();
     _invitation = null;
     _port.dispose();
     _portFocus.dispose();
@@ -177,6 +250,7 @@ class _AxisRemoteDevicesDialogState extends State<AxisRemoteDevicesDialog> {
   }
 
   void _connectionChanged() {
+    _hideQr();
     _fresh = false;
     _status = null;
     _checkedAt = null;
@@ -259,6 +333,7 @@ class _AxisRemoteDevicesDialogState extends State<AxisRemoteDevicesDialog> {
     _checkedAt = _now;
     _fresh = true;
     if (status.state != 'active' || _invitation?.scope != status.scope) {
+      _hideQr();
       _invitation = null;
     }
   }
@@ -267,13 +342,15 @@ class _AxisRemoteDevicesDialogState extends State<AxisRemoteDevicesDialog> {
     Future<void> Function() action, {
     bool mutation = false,
   }) async {
-    if (_busy || _confirming) return;
+    if (_busy || _confirming || _qrChecking) return;
     if (!_current) {
       if (mounted) setState(_connectionChanged);
       return;
     }
     if (mutation && !_fresh) return;
     setState(() {
+      // Every explicit refresh/action hides a previously revealed code.
+      _hideQr();
       _busy = true;
       _notice = '';
     });
@@ -346,7 +423,10 @@ class _AxisRemoteDevicesDialogState extends State<AxisRemoteDevicesDialog> {
 
   Future<bool> _confirm(String title, String explanation, String label) async {
     if (!_canMutate) return false;
-    setState(() => _confirming = true);
+    setState(() {
+      _hideQr();
+      _confirming = true;
+    });
     try {
       final confirmed = await showDialog<bool>(
         context: context,
@@ -501,6 +581,156 @@ class _AxisRemoteDevicesDialogState extends State<AxisRemoteDevicesDialog> {
     });
   }
 
+  Future<ui.Image> _renderQr(String payload) async {
+    final bytes = await _qrRenderer
+        .invokeMethod<Uint8List>('render', payload)
+        .timeout(const Duration(seconds: 3));
+    // The bounded local native encoder returns a PNG with square integral
+    // dimensions. Reject malformed or enormous data before image allocation.
+    if (bytes == null ||
+        bytes.length < 24 ||
+        bytes.length > 1024 * 1024 ||
+        const [
+          137,
+          80,
+          78,
+          71,
+          13,
+          10,
+          26,
+          10,
+        ].asMap().entries.any((e) => bytes[e.key] != e.value)) {
+      throw const FormatException('qr image');
+    }
+    final header = ByteData.sublistView(bytes);
+    if (header.getUint32(8) != 13 || header.getUint32(12) != 0x49484452) {
+      throw const FormatException('qr image');
+    }
+    final width = header.getUint32(16), height = header.getUint32(20);
+    if (width != height || width < 64 || width > 1536) {
+      throw const FormatException('qr image');
+    }
+    final codec = await ui.instantiateImageCodec(bytes);
+    try {
+      if (codec.frameCount != 1) throw const FormatException('qr image');
+      final frame = await codec.getNextFrame();
+      return frame.image;
+    } finally {
+      codec.dispose();
+    }
+  }
+
+  Future<void> _showQr() async {
+    final invitation = _invitation;
+    if (!_qrSupported ||
+        !_canMutate ||
+        !_qrVisibleContext ||
+        invitation == null ||
+        !invitation.isLiveAt(_now)) {
+      return;
+    }
+    await _run(() async {
+      final generation = _qrGeneration;
+      final status = _ListenerStatus.parse(await widget.api.remoteStatus());
+      _guard();
+      if (status.state != 'active' ||
+          status.scope != invitation.scope ||
+          !identical(_invitation, invitation) ||
+          !invitation.isLiveAt(_now)) {
+        setState(() {
+          _applyStatus(status);
+          _invitation = null;
+          _fresh = false;
+          _notice = tr(
+            '连接状态或邀请已变化，请刷新后再决定。',
+            'Connection or invitation changed. Refresh before deciding.',
+          );
+        });
+        return;
+      }
+      if (!_qrBindingCurrent(invitation, generation)) return;
+      setState(() => _applyStatus(status));
+      ui.Image? image;
+      try {
+        // Exactly the same complete JSON as the explicit clipboard fallback.
+        // No text label, persistence, clipboard operation or logging.
+        image = await _renderQr(jsonEncode(invitation.toJson()));
+        if (!_qrBindingCurrent(invitation, generation)) return;
+        setState(() {
+          _qrImage = image;
+          image = null;
+          _qrCheckTicks = 0;
+          _qrExpiry = Timer(
+            Duration(milliseconds: invitation.expiresAt - _now),
+            () {
+              if (!mounted || _qrGeneration != generation) return;
+              setState(() {
+                _hideQr();
+                if (!invitation.isLiveAt(_now)) _invitation = null;
+              });
+            },
+          );
+        });
+      } catch (_) {
+        // Rendering failure is not a host mutation or an invalid invitation.
+        // Keep the independently verified copy fallback.
+        if (_qrBindingCurrent(invitation, generation)) {
+          setState(() {
+            _notice = tr(
+              '暂时无法显示二维码，仍可复制邀请。',
+              'QR code unavailable. You can still copy the invitation.',
+            );
+          });
+        }
+      } finally {
+        image?.dispose();
+      }
+    });
+  }
+
+  Future<void> _checkVisibleQr() async {
+    final invite = _invitation, generation = _qrGeneration;
+    if (_qrImage == null ||
+        invite == null ||
+        !_canMutate ||
+        !_qrBindingCurrent(invite, generation)) {
+      return;
+    }
+    setState(() => _qrChecking = true);
+    try {
+      final status = _ListenerStatus.parse(await widget.api.remoteStatus());
+      if (!_qrBindingCurrent(invite, generation)) return;
+      if (status.state != 'active' || status.scope != invite.scope) {
+        setState(() {
+          _hideQr();
+          _applyStatus(status);
+          _invitation = null;
+          _fresh = false;
+          _notice = tr(
+            '连接状态或邀请已变化，请刷新后再决定。',
+            'Connection or invitation changed. Refresh before deciding.',
+          );
+        });
+      } else {
+        setState(() => _applyStatus(status));
+      }
+    } catch (_) {
+      if (_qrBindingCurrent(invite, generation)) {
+        setState(() {
+          _hideQr();
+          _invitation = null;
+          _fresh = false;
+          _notice = tr(
+            '暂时无法核实状态，请刷新。',
+            'Status could not be verified. Refresh to try again.',
+          );
+        });
+      }
+    } finally {
+      if (mounted) setState(() => _qrChecking = false);
+    }
+  }
+
   Future<void> _revoke(_DeviceRow device) async {
     if (!_canMutate || device.revoked) return;
     final ok = await _confirm(
@@ -608,7 +838,9 @@ class _AxisRemoteDevicesDialogState extends State<AxisRemoteDevicesDialog> {
             const SizedBox(width: 8),
             TextButton.icon(
               key: const ValueKey('remote-refresh'),
-              onPressed: _busy || _confirming || !_current ? null : _refresh,
+              onPressed: _busy || _confirming || _qrChecking || !_current
+                  ? null
+                  : _refresh,
               icon: const Icon(Icons.refresh, size: 16),
               label: Text(tr('刷新', 'Refresh')),
             ),
@@ -746,6 +978,12 @@ class _AxisRemoteDevicesDialogState extends State<AxisRemoteDevicesDialog> {
 
   Widget _invites() {
     final invitation = _invitation;
+    final qr =
+        _qrImage != null &&
+            invitation != null &&
+            _qrBindingCurrent(invitation, _qrGeneration)
+        ? _qrImage
+        : null;
     final seconds = invitation == null
         ? 0
         : ((invitation.expiresAt - _now + 999) ~/ 1000).clamp(0, 300);
@@ -778,11 +1016,25 @@ class _AxisRemoteDevicesDialogState extends State<AxisRemoteDevicesDialog> {
               ),
             ),
             if (invitation != null) ...[
-              const Icon(Icons.lock_outline, size: 16),
-              Text(
-                tr('已隐藏 · $countdown', 'Hidden · $countdown'),
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
+              if (qr == null) ...[
+                const Icon(Icons.lock_outline, size: 16),
+                Text(
+                  tr('已隐藏 · $countdown', 'Hidden · $countdown'),
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+                if (_qrSupported)
+                  OutlinedButton.icon(
+                    key: const ValueKey('remote-show-qr'),
+                    onPressed:
+                        _canMutate &&
+                            _qrVisibleContext &&
+                            invitation.isLiveAt(_now)
+                        ? _showQr
+                        : null,
+                    icon: const Icon(Icons.qr_code_2, size: 16),
+                    label: Text(tr('显示二维码', 'Show QR')),
+                  ),
+              ],
               OutlinedButton.icon(
                 key: const ValueKey('remote-copy'),
                 onPressed: _canMutate && invitation.isLiveAt(_now)
@@ -797,11 +1049,54 @@ class _AxisRemoteDevicesDialogState extends State<AxisRemoteDevicesDialog> {
         if (invitation != null) ...[
           const SizedBox(height: 6),
           _small(
-            tr(
-              '邀请不显示在屏幕上。仅粘贴到你信任的手机 Axis；不要分享。',
-              'The invite is not displayed. Paste only into Axis on your trusted phone; do not share.',
-            ),
+            qr == null
+                ? tr(
+                    '邀请默认隐藏。仅向你信任的手机 Axis 出示或粘贴；不要分享。',
+                    'Hidden by default. Show or paste only into Axis on your trusted phone; do not share.',
+                  )
+                : tr(
+                    '仅在你信任的 iPhone Axis 中选择扫码。请勿截图、录屏或分享此邀请码。',
+                    'Choose Scan only in Axis on your trusted iPhone. Do not capture, record or share this invitation.',
+                  ),
           ),
+          if (qr != null) ...[
+            const SizedBox(height: 12),
+            Center(
+              child: LayoutBuilder(
+                builder: (context, box) => Semantics(
+                  label: tr('一次性配对二维码', 'Single-use pairing QR code'),
+                  image: true,
+                  child: RawImage(
+                    key: const ValueKey('remote-qr-image'),
+                    image: qr,
+                    width: box.maxWidth.clamp(0.0, 264.0),
+                    height: box.maxWidth.clamp(0.0, 264.0),
+                    fit: BoxFit.contain,
+                    filterQuality: ui.FilterQuality.none,
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 4),
+            // Keep expiration and the immediate hide action next to the
+            // image, even when the dialog scrolls at narrow window sizes.
+            Center(
+              child: Wrap(
+                spacing: 12,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  _small(tr('剩余 $countdown', 'Expires in $countdown')),
+                  TextButton.icon(
+                    key: const ValueKey('remote-hide-qr'),
+                    onPressed: () => setState(_hideQr),
+                    icon: const Icon(Icons.visibility_off_outlined, size: 16),
+                    label: Text(tr('隐藏二维码', 'Hide QR')),
+                  ),
+                ],
+              ),
+            ),
+          ],
         ],
       ],
     );
@@ -875,6 +1170,9 @@ class _AxisRemoteDevicesDialogState extends State<AxisRemoteDevicesDialog> {
     // action. The native app lifecycle (including Command-Q) is untouched.
     return PopScope(
       canPop: !_busy && !_confirming,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop && mounted) setState(_hideQr);
+      },
       child: Dialog(
         key: const ValueKey('remote-devices-dialog'),
         insetPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 18),
@@ -901,7 +1199,10 @@ class _AxisRemoteDevicesDialogState extends State<AxisRemoteDevicesDialog> {
                         key: const ValueKey('remote-done'),
                         onPressed: _busy || _confirming
                             ? null
-                            : () => Navigator.of(context).pop(),
+                            : () {
+                                setState(_hideQr);
+                                Navigator.of(context).pop();
+                              },
                         child: Text(tr('完成', 'Done')),
                       ),
                     ],

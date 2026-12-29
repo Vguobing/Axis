@@ -100,3 +100,14 @@ body 最多2000字符，允许正常换行、不允许空消息或非文本类�
 - 本机 health 新增 `history-v1`；远端 health/白名单不新增该能力。经既有本机 admin/approver 鉴权与 journal 绑定规则，`GET /api/sessions/{sessionId}/history?beforeSeq=123&limit=50`，参数严格顺序/ASCII 十进制，beforeSeq=1…Number.MAX_SAFE_INTEGER，limit=1…50。不接受重复/额外/编码别名/小数/负数，未知或仅遗留 M1 session 返回404而非默认选择其它会话。旧主机缺能力时仍可看最近100条。
 - 返回固定 `{sessionId,messages,hasMore,nextBeforeSeq}`；message 同已有工作台快照字段，按 seq 升序、严格小于 cursor 且仅属于指定会话。跨会话全局 seq 可有空档；按主键 seek，fetch limit+1 确认是否还有更早的消息。hasMore=true 时 nextBeforeSeq=本页最早 seq，否则 null；空页不伪造 cursor。只读不添加消息/事件/审批、不改变会话时间，不使用真实引擎或正文外传。R0 本机演练角色边界保持现状，不能冒充真实项目前的逐项目 ACL。
 - 正式远端设备无该路由；未来接手机前需单独扩展严格 HTTPS、原生 MethodChannel/path contract、客户端状态 gate、容量、权限和重连回归。真实工程的 project ACL 同样独立验收。
+
+### M4 第二层：只读授权范围核验（独立合成门，未连生产）
+- `createSyntheticEngineReadGate({resolveActor, approveGrant, isGrantAllowed, now})` 为内部同步 fixture。由受信 host 注入 opaque context 的实际主体解析器、明确发行政策及当前权限复核；请求里声明 actor、scope、grant ID 或 cursor 均不能代替真实身份和授权。只接受 synthetic-engine，对 actor/project/session/engine 完全绑定。
+- 每个 grant 独立随机 ID、不可变 scope、最多 5 分钟、最多 128 活跃项；只读 session/events，独立事件 cursor。每次读及撤销重查当前授权、身份和时间；观察到权限拒绝/异常永久删除该 grant，恢复政策不能使它复活；旧主体认证失效直接拒绝，时钟回退保护使该门全部失效。异步 policy 不是此实现支持的契约；不让迟到 Promise 成为 grant。
+- 这不是可部署真实 ACL，也不是 HTTP API。尚未接实际 host-auth/runtime/journal、真实项目路径/用户授权流程、管理员设备撤销、持久策略或真实引擎；凭据、使用费与实际模型状态仍未知。M4 先把这些真实绑定设计/验收清楚才开放入口，不能用合成 grant 访问用户历史。
+
+### M3g QR 安全传递（仅替代输入方式，不改变协议）
+- Mac 管理弹窗生成邀请仍为显式管理员操作。默认隐藏 QR，用户主动点「显示二维码」才经 fresh verified remote status 确认同 active scope、原邀请对象与 5 分钟时效。通过 `axis/remote-qr-render` 方法 render 发送原先 clipboard 使用的 **同一紧凑完整 JSON**，Swift CoreImage 仅进行有界本机内存 PNG 生成（修正级别 M、4 module 白色静区），Dart 像素尺寸/响应上限、RawImage 不走全局 ImageCache；不新增网络/配对/令牌/剪贴板操作。刷新、失焦/离开、关闭、新邀请、状态变化、过期隐藏，显示期间约5秒核验同 scope；不自动重新揭示。管理状态只能验证 scope，不证明邀请码在其他管理员并发操作下尚未消费；主机一次性校验仍为最终权威。
+- iOS `axis/remote-qr-scan` 的 scan 参数仅 english 布尔；仅显式点击扫码进入 UIKit/AVFoundation QR metadata 视图，并由系统请求相机权限（中文英语 localizations）；无相册/麦克风、无存储帧/网络/日志。一次 operation，最多90秒，Dart等待95秒、best-effort cancel 2秒；多码不猜、过长或错误文本拒绝，后台、取消、engine 更换、超时及不再持有的 callback 均拒。失去活动状态遮蔽 preview，恢复只限 active app+scene+有效操作；真正后台停止。权限弹窗 inactive 不误把本人操作当离开。原生启动与取消交错时 AVFoundation 可能短暂返回启动完成，串行队列立即停止，物理运行时序仍需验。
+- 扫到的候选字符串走与手动粘贴相同的严格 `parseRemoteInvitation`，显示可信 Mac 私网 endpoint 供本人比对，秘密只存在原隐藏输入框，过期、手动更改/退出及迟到结果处理；**没有自动配对/发网络请求**，用户仍必须按「配对并连接」，既有 TLS pin、scope、单次邀请、actor、Keychain/outbox 全不变。保留复制/粘贴兜底；不将邀请码发给聊天或第三方。
+- 本轮仅源码、合成 Mac QR 编码→Vision 解码/静区、Dart mock 及原生 iOS gate、SDK/构建验证。不能称真实相机权限/镜头取景、App Switcher/锁屏隐私或实体 LAN A0/B1 已验证。实际用户邀请不要截图、录屏、公开共享。
