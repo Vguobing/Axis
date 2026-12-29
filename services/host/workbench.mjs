@@ -72,6 +72,19 @@ export class WorkbenchStore {
       return {...result,replayed:false};
     });
   }
+  recovery(actor,{requestId,kind,target,digest:payloadDigest}){
+    if(typeof requestId!=='string'||!/^[a-zA-Z0-9_-]{16,128}$/.test(requestId)||
+      !['project','session','message','demo_approval'].includes(kind)||
+      typeof target!=='string'||(kind==='project'?target!=='':!/^[a-zA-Z0-9-]{1,128}$/.test(target))||
+      typeof payloadDigest!=='string'||!/^[0-9a-f]{64}$/.test(payloadDigest))
+      fail(400,'invalid_recovery','Invalid workspace recovery binding');
+    const prior=this.db.prepare('SELECT * FROM workspace_requests WHERE id=? AND actor=?').get(requestId,actor.id);
+    // An absent or foreign key says only that this actor has no commit visible
+    // at lookup time, never that an in-flight original POST cannot still arrive.
+    if(!prior)return {state:'not_recorded'};
+    if(prior.kind!==kind||prior.target!==target||prior.digest!==payloadDigest)return {state:'conflict'};
+    return {state:'committed',result:{...JSON.parse(prior.result),replayed:true}};
+  }
   createProject(actor,{requestId,name}){
     this.core.admin(actor);name=text(name,'name',80);
     return this.once(actor,requestId,'project','',name,()=>{

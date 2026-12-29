@@ -183,6 +183,58 @@ class AxisApi {
     _managedProofRequired = true;
   }
 
+  // A lookup is read-only even though POST keeps opaque intent fields out of
+  // URLs. A missing result is not proof a delayed request will not commit.
+  Future<Json?> _receipt(Json binding) async {
+    final response = await request(
+      'POST',
+      '/api/recovery/lookup',
+      data: binding,
+    );
+    switch (response['state']) {
+      case 'committed':
+        final result = response['result'];
+        if (result is Json) return result;
+        throw const FormatException('Invalid recovery receipt');
+      case 'not_recorded':
+        return null;
+      case 'conflict':
+        throw const AxisApiError(
+          409,
+          'recovery_conflict',
+          'The stored request does not match this exact intent. Refresh; do not use a new key.',
+        );
+      default:
+        throw const FormatException('Invalid recovery state');
+    }
+  }
+
+  Future<Json?> workspaceReceipt(
+    String kind,
+    String target,
+    String payload,
+    String requestId,
+  ) => _receipt({
+    'type': 'workspace',
+    'kind': kind,
+    'target': target,
+    'digest': sha256.convert(utf8.encode(jsonEncode(payload))).toString(),
+    'requestId': requestId,
+  });
+
+  Future<Json?> decisionReceipt(
+    Json action,
+    String choice,
+    String decisionId,
+  ) => _receipt({
+    'type': 'decision',
+    'decisionId': decisionId,
+    'actionId': action['id'],
+    'revision': action['revision'],
+    'digest': action['digest'],
+    'choice': choice,
+  });
+
   Future<Json> health() => request('GET', '/api/health', auth: false);
   Future<Json> state() => request('GET', '/api/state');
   Future<Json> stateFor(String? sessionId) => sessionId == null

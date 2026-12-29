@@ -1,4 +1,5 @@
 import 'package:axis_client/workbench.dart';
+import 'package:axis_client/mutation_recovery.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -6,7 +7,12 @@ import 'package:material_ui/material_ui.dart';
 Future<void> fixture(
   WidgetTester tester,
   Size size, {
-  Future<bool> Function(String, String, String)? send,
+  SendMessage? send,
+  CreateProject? createProject,
+  CreateSession? createSession,
+  DemoApproval? approve,
+  ValueChanged<String>? select,
+  ValueNotifier<String>? selectedSession,
 }) async {
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
@@ -15,59 +21,70 @@ Future<void> fixture(
   await tester.pumpWidget(
     MaterialApp(
       home: Scaffold(
-        body: AxisWorkbench(
-          data: {
-            'projects': [
-              {'id': 'p1', 'name': '产品练习'},
-              {'id': 'p2', 'name': '知识整理'},
-            ],
-            'sessions': [
-              {
-                'id': 's1',
-                'projectId': 'p1',
-                'title': '第一条演练会话',
-                'messageCount': 1,
-                'pendingCount': 1,
-              },
-              {
-                'id': 's2',
-                'projectId': 'p1',
-                'title': '验证小任务',
-                'messageCount': 0,
-                'pendingCount': 0,
-              },
-              {
-                'id': 's3',
-                'projectId': 'p2',
-                'title': '文档计划',
-                'messageCount': 0,
-                'pendingCount': 0,
-              },
-            ],
-            'selectedSessionId': 's1',
-            'messages': [
-              {'id': 'msg', 'body': '演练消息内容', 'role': 'assistant'},
-            ],
-            'actions': [
-              {'id': 'a1', 'status': 'pending'},
-            ],
-          },
-          english: false,
-          fresh: true,
-          busy: false,
-          admin: true,
-          deviceName: 'QA',
-          host: 'http://127.0.0.1:9001',
-          sequence: 1,
-          notice: '',
-          onSelect: (_) {},
-          onCreateProject: (_, _) async => null,
-          onCreateSession: (_, _, _) async => null,
-          onSend: send ?? (_, _, _) async => true,
-          onRequestApproval: (_, _) async => true,
-          onRefresh: () {},
-          onDeveloper: () {},
-          approvalTile: (_) => const Text('演练审批证据'),
+        body: ListenableBuilder(
+          listenable: selectedSession ?? ValueNotifier<String>('s1'),
+          builder: (context, _) => AxisWorkbench(
+            data: {
+              'projects': [
+                {'id': 'p1', 'name': '产品练习'},
+                {'id': 'p2', 'name': '知识整理'},
+              ],
+              'sessions': [
+                {
+                  'id': 's1',
+                  'projectId': 'p1',
+                  'title': '第一条演练会话',
+                  'messageCount': 1,
+                  'pendingCount': 1,
+                },
+                {
+                  'id': 's2',
+                  'projectId': 'p1',
+                  'title': '验证小任务',
+                  'messageCount': 0,
+                  'pendingCount': 0,
+                },
+                {
+                  'id': 's3',
+                  'projectId': 'p2',
+                  'title': '文档计划',
+                  'messageCount': 0,
+                  'pendingCount': 0,
+                },
+              ],
+              'selectedSessionId': selectedSession?.value ?? 's1',
+              'messages': [
+                {'id': 'msg', 'body': '演练消息内容', 'role': 'assistant'},
+              ],
+              'actions': [
+                {'id': 'a1', 'status': 'pending'},
+              ],
+            },
+            english: false,
+            fresh: true,
+            busy: false,
+            admin: true,
+            deviceName: 'QA',
+            host: 'http://127.0.0.1:9001',
+            sequence: 1,
+            notice: '',
+            onSelect: select ?? (_) {},
+            onCreateProject:
+                createProject ??
+                (_, _) async => const MutationOutcome.unknown(),
+            onCreateSession:
+                createSession ??
+                (_, _, _) async => const MutationOutcome.unknown(),
+            onSend:
+                send ??
+                (_, _, _) async => const MutationOutcome.confirmed(true),
+            onRequestApproval:
+                approve ??
+                (_, _) async => const MutationOutcome.confirmed(true),
+            onRefresh: () {},
+            onDeveloper: () {},
+            approvalTile: (_) => const Text('演练审批证据'),
+          ),
         ),
       ),
     ),
@@ -133,7 +150,7 @@ void main() {
         const Size(1250, 850),
         send: (sid, text, key) async {
           sent.add('$sid:$text');
-          return true;
+          return const MutationOutcome.confirmed(true);
         },
       );
       await tester.tap(find.byTooltip('复制消息'));
@@ -167,6 +184,155 @@ void main() {
       expect(find.byKey(const ValueKey('composer')), findsOneWidget);
       expect(find.byKey(const ValueKey('send')), findsOneWidget);
       expect(tester.takeException(), isNull);
+    },
+  );
+  testWidgets(
+    'known first rejection unlocks the original draft for editing and a new attempt',
+    (tester) async {
+      final submitted = <({String session, String text, String key})>[];
+      await fixture(
+        tester,
+        const Size(1250, 850),
+        send: (sid, text, key) async {
+          submitted.add((session: sid, text: text, key: key));
+          return submitted.length == 1
+              ? const MutationOutcome.rejected()
+              : const MutationOutcome.confirmed(true);
+        },
+      );
+      final field = find.byKey(const ValueKey('composer'));
+      final button = find.byKey(const ValueKey('send'));
+      await tester.enterText(field, '留存草稿');
+      await tester.pump();
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+      expect(submitted, hasLength(1));
+      expect(tester.widget<TextField>(field).readOnly, isFalse);
+      expect(tester.widget<TextField>(field).controller!.text, '留存草稿');
+      expect(find.text('重试原消息'), findsNothing);
+      await tester.enterText(field, '修改草稿');
+      await tester.pump();
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+      expect(submitted, hasLength(2));
+      expect(submitted.last.text, '修改草稿');
+      expect(submitted.last.key, isNot(submitted.first.key));
+      expect(tester.widget<TextField>(field).controller!.text, isEmpty);
+      await tester.pump(const Duration(milliseconds: 300));
+    },
+  );
+
+  testWidgets(
+    'unknown followed by rejection retains the exact request and prevents retargeting',
+    (tester) async {
+      final submitted = <({String session, String text, String key})>[];
+      final selected = ValueNotifier<String>('s1');
+      addTearDown(selected.dispose);
+      final selectionRequests = <String>[];
+      await fixture(
+        tester,
+        const Size(1250, 850),
+        selectedSession: selected,
+        select: selectionRequests.add,
+        send: (sid, text, key) async {
+          submitted.add((session: sid, text: text, key: key));
+          return switch (submitted.length) {
+            1 => const MutationOutcome.unknown(),
+            2 => const MutationOutcome.rejected(),
+            _ => const MutationOutcome.confirmed(true),
+          };
+        },
+      );
+      final field = find.byKey(const ValueKey('composer'));
+      final button = find.byKey(const ValueKey('send'));
+      await tester.enterText(field, '不重放新请求');
+      await tester.pump();
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+      expect(find.text('重试原消息'), findsOneWidget);
+      expect(tester.widget<TextField>(field).readOnly, isTrue);
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+      expect(submitted, hasLength(2));
+      expect(submitted[1], submitted[0]);
+      expect(find.text('重试原消息'), findsOneWidget);
+      expect(tester.widget<TextField>(field).controller!.text, '不重放新请求');
+      expect(
+        tester
+            .widget<TextButton>(find.widgetWithText(TextButton, '连接与开发者工具'))
+            .onPressed,
+        isNull,
+      );
+      selected.value = 's2';
+      await tester.pumpAndSettle();
+      expect(find.text('回到原会话'), findsOneWidget);
+      expect(tester.widget<FilledButton>(button).onPressed, isNull);
+      await tester.tap(find.text('回到原会话'));
+      await tester.pumpAndSettle();
+      expect(selectionRequests, ['s1']);
+      selected.value = 's1';
+      await tester.pumpAndSettle();
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+      expect(submitted, hasLength(3));
+      expect(submitted[2], submitted[0]);
+      expect(find.text('重试原消息'), findsNothing);
+      expect(tester.widget<TextField>(field).controller!.text, isEmpty);
+      await tester.pump(const Duration(milliseconds: 300));
+    },
+  );
+
+  testWidgets(
+    'definitive creation rejection preserves name draft, and approval uncertainty survives rejection',
+    (tester) async {
+      final creations = <({String name, String key})>[];
+      final approvals = <({String session, String key})>[];
+      await fixture(
+        tester,
+        const Size(1250, 850),
+        createProject: (name, key) async {
+          creations.add((name: name, key: key));
+          return const MutationOutcome.rejected();
+        },
+        approve: (session, key) async {
+          approvals.add((session: session, key: key));
+          return switch (approvals.length) {
+            1 => const MutationOutcome.unknown(),
+            2 => const MutationOutcome.rejected(),
+            _ => const MutationOutcome.confirmed(true),
+          };
+        },
+      );
+      await tester.tap(find.text('新建演练项目'));
+      await tester.pumpAndSettle();
+      final name = find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.byType(TextField),
+      );
+      await tester.enterText(name, '原项目名');
+      await tester.tap(find.widgetWithText(FilledButton, '创建'));
+      await tester.pumpAndSettle();
+      expect(find.text('重试创建项目'), findsNothing);
+      await tester.tap(find.text('新建演练项目'));
+      await tester.pumpAndSettle();
+      expect(tester.widget<TextField>(name).controller!.text, '原项目名');
+      await tester.enterText(name, '修改项目名');
+      await tester.tap(find.widgetWithText(FilledButton, '创建'));
+      await tester.pumpAndSettle();
+      expect(creations, hasLength(2));
+      expect(creations[0].key, isNot(creations[1].key));
+      expect(creations[1].name, '修改项目名');
+      await tester.tap(find.text('创建演练审批'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('重试原审批请求'));
+      await tester.pumpAndSettle();
+      expect(approvals[1], approvals[0]);
+      expect(find.text('重试原审批请求'), findsOneWidget);
+      await tester.tap(find.text('重试原审批请求'));
+      await tester.pumpAndSettle();
+      expect(approvals, hasLength(3));
+      expect(approvals[2], approvals[0]);
+      expect(find.text('创建演练审批'), findsOneWidget);
     },
   );
 }

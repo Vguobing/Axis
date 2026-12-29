@@ -6,3 +6,8 @@ export DART_BIN="${DART_BIN:-dart}"
 (cd apps/axis_client && flutter --no-version-check pub get --offline)
 node --test tests/*.test.mjs
 (cd apps/axis_client && flutter --no-version-check analyze --no-pub && flutter --no-version-check test --no-pub --reporter expanded)
+
+# Native credential file tests are isolated and run only on macOS.
+if [[ "$(uname -s)" == Darwin ]]; then
+  bash scripts/macos-credential-scope-test.sh
+fi

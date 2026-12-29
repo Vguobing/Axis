@@ -36,7 +36,12 @@ class FakeApi extends AxisApi {
     if (action['id'] == 'A') rejected = choice == 'reject';
     if (action['id'] == 'B') approved = choice == 'approve';
     lastSeq++;
-    return {'status': choice == 'approve' ? 'succeeded' : 'rejected'};
+    // Match the real host's exact receipt, not merely an optimistic status.
+    return a(
+      action['id'] as String,
+      choice == 'approve' ? 'succeeded' : 'rejected',
+      choice == 'approve' ? 1 : 0,
+    );
   }
 }
 

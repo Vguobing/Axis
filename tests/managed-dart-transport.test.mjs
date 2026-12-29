@@ -58,5 +58,6 @@ test('actual Dart admin checks instance proof, rejects spoof before sending bear
   const closed=once(child,'close');await pending;
   const [code]=await closed;
   assert.equal(code,0,output);assert.match(output,/valid host sync and fake host rejected/);assert.match(output,/replacement listener rejected before bearer/);
+  assert.match(output,/receipt recovery: exact binding, missing, conflict, approval effect count verified/);
   assert.equal(requests,2);assert.equal(bearerSeen,false);
 });

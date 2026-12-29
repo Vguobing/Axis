@@ -36,3 +36,13 @@ body 最多2000字符，允许正常换行、不允许空消息或非文本类�
 
 ## M2.3a 本地管理能力（可选 capability host-proof-v1）
 只有由 start() 独立锁定运行库并通过启动的主机公布该能力；现有隔离 createServer fixture / 旧版不假装拥有它。公开健康不作为身份依据。GET /api/host/identity?challenge=<64 hex> 无 bearer，返回 runtimeId、instanceId、port、nonce、proof；HMAC-SHA256(admin-token, `axis/runtime-identity/v1`) 为 runtimeId；proof 使用 `axis/host-proof/v1`、runtimeId、instanceId、port、nonce 以换行连接。校验必须恒时比较，挑战每次重新随机，不把 admin token传给尚未验证主机。POST /api/host/stop application/json 仅本机管理签名，字段 runtimeId、instanceId、port、nonce、proof，HMAC 域 `axis/host-stop/v1` 使用同样固定顺序。不同实例/签名/旧请求拒绝，合法停止只关闭该实例并释放 OS 锁；响应丢失按未知处理。CLI管理器不发送 bearer，不发系统进程信号。用户授权的 admin 客户端先校验并每个请求再复核；仍为回环协议，证明与后续 bearer 之间并非完整 TLS 身份绑定，不能在 M3 直接开放到局域网。
+
+## M2.3b-1 请求回执查询（`request-recovery-v1`）
+
+`POST /api/recovery/lookup` 为认证后的**只读**查询（POST 避免 opaque key/digest 在 URL 日志出现，不会新增事件、消息、动作或效果）。
+
+- workbench：`{type:"workspace",requestId,kind,target,digest}`，kind 为 project/session/message/demo_approval；project target 为空，其他是原项目/会话 ID；digest 为服务端规范化的 payload 的 `SHA256(UTF8(JSON.stringify(payload)))`；demo_approval payload 固定 `demo_marker`。
+- decision：`{type:"decision",decisionId,actionId,revision,digest,choice}`。
+- 身份由当前认证的 actor 决定；不接受客户端 actor 字段。外人 ID 或无记录均为 `{state:"not_recorded"}`，不能证明晚到请求必未提交，也不是许可生成新 key。本人绑定不符为 `{state:"conflict"}`，不能改绑定或盲重试。精确匹配返回 `{state:"committed",result:{…}}`，仅根据事务中已保存的原始结果。
+- 真实收到确切回执后，不再发送该变更；即使随后同步失败，仍需明确显示提交已确认而非未知。第一尝试已知拒绝允许改正，若先前结果未知，后一次拒绝不消除先前不确定性。
+- 审批回执与 SQLite 终态/执行次数核对；旧快照仍显示待审批不能重新打开反向按钮。后台查询也必须保证同一连接、代次和会话；不自动发送操作。当前仅模拟数据库操作，真实引擎须有独立 claim/receipt/unknown 规则。

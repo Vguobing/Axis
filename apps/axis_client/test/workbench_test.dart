@@ -69,7 +69,7 @@ class WorkbenchFake extends AxisApi {
     msgs.add({'id': 'msg$seq', 'role': 'user', 'body': body});
     msgs.add({'id': 'reply$seq', 'role': 'assistant', 'body': '本地演练回执：已记录'});
     seq++;
-    return {'sessionId': sid, 'messageId': 'message'};
+    return {'sessionId': sid, 'messageId': 'message', 'replyId': 'reply'};
   }
 
   @override
@@ -85,7 +85,7 @@ class WorkbenchFake extends AxisApi {
     });
     msgs.add({'id': 'approval-note', 'role': 'system', 'body': '主机提出一项演练审批'});
     seq++;
-    return {'actionId': 'approval'};
+    return {'sessionId': sid, 'actionId': 'approval'};
   }
 
   @override

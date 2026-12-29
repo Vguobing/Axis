@@ -27,7 +27,7 @@ export function createServer(storeOrProvider,{identity:identityProvider=()=>null
       if(!/^127\.0\.0\.1(?::\d{1,5})?$/.test(req.headers.host??''))throw new Fault(403,'bad_host','Loopback host required');
       const url=new URL(req.url,'http://127.0.0.1'),p=url.pathname,m=req.method;
       const identity=identityProvider();
-      if(m==='GET'&&p==='/api/health')return reply(res,200,{ok:true,protocol:1,mode:'local-demo-marker',host:'127.0.0.1',capabilities:['workbench-v1',...(identity?['host-proof-v1']:[])]});
+      if(m==='GET'&&p==='/api/health')return reply(res,200,{ok:true,protocol:1,mode:'local-demo-marker',host:'127.0.0.1',capabilities:['workbench-v1','request-recovery-v1',...(identity?['host-proof-v1']:[])]});
       if(m==='GET'&&p==='/api/host/identity'){
         if(!identity)throw new Fault(404,'not_found','Managed host identity unavailable');
         const nonce=url.searchParams.get('challenge');
@@ -51,6 +51,7 @@ export function createServer(storeOrProvider,{identity:identityProvider=()=>null
       const data=m==='POST'?await body(req):null;
       const actor=store.auth(header.startsWith('Bearer ')?header.slice(7):null);
       if(m==='GET'&&p==='/api/state')return reply(res,200,store.snapshot(actor,url.searchParams.get("sessionId")));
+      if(m==='POST'&&p==='/api/recovery/lookup')return reply(res,200,store.recovery(actor,data));
       if(m==='POST'&&p==='/api/pair-codes')return reply(res,201,store.pairCode(actor));
       if(m==='GET'&&p==='/api/devices')return reply(res,200,{devices:store.devices(actor)});
       if(m==='POST'&&p==='/api/demo')return reply(res,201,store.createDemo(actor));

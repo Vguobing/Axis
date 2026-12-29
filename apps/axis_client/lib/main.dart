@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'axis_api.dart';
 import 'axis_theme.dart';
+import 'mutation_recovery.dart';
 import 'preferences.dart';
 import 'workbench.dart';
 
@@ -102,7 +103,11 @@ class _AxisHomeState extends State<AxisHome> {
   AxisApi? api;
   Json? snapshot;
   List<Json> devices = [];
-  final Map<String, ({Json action, String choice, String id})> pending = {};
+  final Map<
+    String,
+    ({Json action, String choice, String id, bool wasUncertain})
+  >
+  pending = {};
   String message = '';
   String? invitation;
   int? expiry;
@@ -111,6 +116,60 @@ class _AxisHomeState extends State<AxisHome> {
   int syncGeneration = 0;
   static const preferencesChannel = MethodChannel('axis/preferences');
   static const localHostChannel = MethodChannel('axis/local-host');
+  static const credentialChannel = MethodChannel('axis/credential');
+  bool rememberedCredential = false;
+  bool recoverySupported = false;
+  bool get nativeRemember =>
+      Platform.isMacOS &&
+      widget.useNativeCredential &&
+      widget.credentialProvider == null &&
+      widget.requireManagedHostProof;
+
+  Future<void> updateRememberedStatus() async {
+    if (!nativeRemember) return;
+    bool saved = false;
+    try {
+      saved =
+          await credentialChannel.invokeMethod<bool>('rememberedStatus') ??
+          false;
+    } catch (_) {
+      /* Older native plugin: continue with manual login. */
+    }
+    if (mounted) setState(() => rememberedCredential = saved);
+  }
+
+  Future<void> forgetRememberedCredential() async {
+    if (!nativeRemember || busy) return;
+    try {
+      final forgotten = await credentialChannel.invokeMethod<bool>(
+        'forgetRemembered',
+      );
+      await updateRememberedStatus();
+      if (mounted) {
+        setState(
+          () => message = forgotten == true
+              ? tr(
+                  '已取消记住令牌文件；下次连接需重新授权。',
+                  'Forgot remembered token file; authorize again next time.',
+                )
+              : tr(
+                  '无法移除本地授权，请重试。',
+                  'Could not remove local authorization. Retry.',
+                ),
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => message = tr(
+            '无法移除本地授权。',
+            'Could not remove local authorization.',
+          ),
+        );
+      }
+    }
+  }
+
   String localHostState = 'idle';
   bool launchBusy = false;
 
@@ -204,6 +263,7 @@ class _AxisHomeState extends State<AxisHome> {
         if (call.method == 'open') unawaited(openPreferences());
       });
     }
+    if (nativeRemember) unawaited(updateRememberedStatus());
     if (widget.autoLaunchLocalHost &&
         widget.useNativeCredential &&
         Platform.isMacOS) {
@@ -272,16 +332,19 @@ class _AxisHomeState extends State<AxisHome> {
     backgroundSync = true;
     final generation = syncGeneration;
     final session = selectedSessionId;
+    bool current() =>
+        mounted &&
+        api == target &&
+        generation == syncGeneration &&
+        !busy &&
+        selectedSessionId == session;
     try {
       final next = await target.stateFor(session);
-      if (!mounted ||
-          api != target ||
-          generation != syncGeneration ||
-          busy ||
-          selectedSessionId != session) {
-        return;
-      }
+      if (!current()) return;
+      final resolved = await reconcileDecisions(target, next, current);
+      if (!current()) return;
       applySnapshot(next, clearNotice: !fresh);
+      applyDecisionReconciliation(resolved);
     } catch (_) {
       if (mounted && api == target && generation == syncGeneration && !busy) {
         setState(() {
@@ -297,13 +360,93 @@ class _AxisHomeState extends State<AxisHome> {
     }
   }
 
+  Future<Map<String, String>> reconcileDecisions(
+    AxisApi target,
+    Json next,
+    bool Function() current,
+  ) async {
+    final resolved = <String, String>{};
+    if (!current() || !recoverySupported || pending.isEmpty) return resolved;
+    final visible = [
+      ...((next['actions'] as List?) ?? []).cast<Json>(),
+      ...((next['workbench']?['actions'] as List?) ?? []).cast<Json>(),
+    ];
+    final outstanding = Map.of(pending);
+    for (final entry in outstanding.entries) {
+      if (!current()) return {};
+      final request = entry.value;
+      try {
+        final receipt = await target.decisionReceipt(
+          request.action,
+          request.choice,
+          request.id,
+        );
+        if (!current()) return {};
+        if (pending[entry.key]?.id != request.id) continue;
+        if (receipt != null &&
+            decisionMatches(receipt, request.action, request.choice) &&
+            !visible.any(
+              (a) => a['id'] == entry.key && a['status'] == 'pending',
+            )) {
+          // If the snapshot preceded this commit, keep the original key locked
+          // until a subsequent terminal snapshot can replace the stale card.
+          resolved[entry.key] = 'committed';
+        } else if (receipt == null &&
+            visible.any(
+              (a) =>
+                  a['id'] == entry.key &&
+                  a['revision'] == request.action['revision'] &&
+                  a['digest'] == request.action['digest'] &&
+                  ['succeeded', 'rejected'].contains(a['status']),
+            )) {
+          // The snapshot preceded the lookup. The exact action is terminal,
+          // but this particular decision key has no receipt. Never claim
+          // this actor's request was the successful one; no retry needed.
+          resolved[entry.key] = 'terminal_other';
+        }
+      } catch (_) {
+        /* Retain the original request; no automatic resend. */
+      }
+    }
+    return resolved;
+  }
+
+  bool decisionMatches(Json receipt, Json action, String choice) =>
+      receipt['id'] == action['id'] &&
+      receipt['revision'] == action['revision'] &&
+      receipt['digest'] == action['digest'] &&
+      receipt['status'] == (choice == 'approve' ? 'succeeded' : 'rejected') &&
+      receipt['effectCount'] == (choice == 'approve' ? 1 : 0);
+
+  void applyDecisionReconciliation(Map<String, String> resolved) {
+    if (resolved.isEmpty || !mounted) return;
+    setState(() {
+      for (final id in resolved.keys) {
+        pending.remove(id);
+      }
+      message = resolved.containsValue('terminal_other')
+          ? tr(
+              '主机动作已有终态；本次决定的原请求未获确认，以主机记录为准。',
+              'The action is terminal; this exact decision request was not confirmed. See host journal.',
+            )
+          : tr(
+              '已从主机记录核实原审批结果。',
+              'Recovered original approval result from the host.',
+            );
+    });
+  }
+
   Future<void> sync(AxisApi target) async {
     final next = await target.stateFor(selectedSessionId);
     final nextDevices = next['device']?['role'] == 'admin'
         ? (await target.devices())['devices'] as List
         : const [];
-    if (!mounted || api != target) return;
+    bool current() => mounted && api == target;
+    if (!current()) return;
+    final resolved = await reconcileDecisions(target, next, current);
+    if (!current()) return;
     applySnapshot(next, nextDevices: nextDevices.cast<Json>());
+    applyDecisionReconciliation(resolved);
   }
 
   void applySnapshot(
@@ -321,7 +464,9 @@ class _AxisHomeState extends State<AxisHome> {
         ...actions,
         ...((workbench?['actions'] as List?) ?? []).cast<Json>(),
       ]) {
-        if (a['status'] != 'pending') pending.remove(a['id']);
+        if (!recoverySupported && a['status'] != 'pending') {
+          pending.remove(a['id']);
+        }
       }
       if (clearNotice) message = '';
     });
@@ -342,6 +487,7 @@ class _AxisHomeState extends State<AxisHome> {
     if (!mounted || busy) return;
     await guarded(() async {
       final target = widget.apiFactory(endpoint);
+      bool nativeCommit = false;
       try {
         // Do not ask the person for a secret when the local service is absent.
         final health = await target.health();
@@ -366,13 +512,33 @@ class _AxisHomeState extends State<AxisHome> {
         String? input;
         if (widget.useNativeCredential) {
           final provider = widget.credentialProvider;
-          input = provider != null
-              ? await provider(usePairing)
-              : await const MethodChannel('axis/credential')
-                    .invokeMethod<String>('prompt', {
-                      'pairing': usePairing,
-                      'english': widget.english,
-                    });
+          if (provider != null) {
+            input = await provider(usePairing);
+          } else {
+            final options = {
+              'pairing': usePairing,
+              'english': widget.english,
+              'managed': widget.requireManagedHostProof,
+              'endpoint': target.base.toString(),
+            };
+            // Only after the user explicitly presses Connect and health is
+            // compatible. The native side checks its sealed runtime path.
+            if (nativeRemember && !usePairing && rememberedCredential) {
+              try {
+                input = await credentialChannel.invokeMethod<String>(
+                  'restoreRemembered',
+                  options,
+                );
+              } catch (_) {
+                /* fall back to an explicit prompt */
+              }
+              await updateRememberedStatus();
+            }
+            input ??= await credentialChannel.invokeMethod<String>(
+              'prompt',
+              options,
+            );
+          }
         } else {
           input = credential.text;
         }
@@ -391,19 +557,58 @@ class _AxisHomeState extends State<AxisHome> {
         }
         api?.close();
         api = target;
+        recoverySupported = (health['capabilities'] as List? ?? []).contains(
+          'request-recovery-v1',
+        );
         selectedSessionId = null;
         pending.clear();
         await sync(target);
-        // macOS uses the native secure prompt, so no Flutter secure-field
-        // transition is needed. Tokens remain in memory only.
+        if (nativeRemember && !usePairing) {
+          // Persistence is optional and cannot turn a successful login into a
+          // failure. Commit only after authenticated state has been obtained.
+          try {
+            nativeCommit =
+                await credentialChannel.invokeMethod<bool>(
+                  'commitRemembered',
+                ) ==
+                true;
+            await updateRememberedStatus();
+            if (!nativeCommit && mounted) {
+              setState(
+                () => message = tr(
+                  '已连接；未能保存本机文件授权，下次仍需选择。',
+                  'Connected; local file authorization was not saved. Select it again next time.',
+                ),
+              );
+            }
+          } on MissingPluginException {
+            /* legacy native build */
+          } catch (_) {
+            if (mounted) {
+              setState(
+                () => message = tr(
+                  '已连接；记住令牌文件未成功。',
+                  'Connected; could not remember the token file.',
+                ),
+              );
+            }
+          }
+        }
       } catch (_) {
         target.close();
         if (api == target) {
           api = null;
           snapshot = null;
           devices = [];
+          recoverySupported = false;
         }
         rethrow;
+      } finally {
+        if (nativeRemember && !nativeCommit) {
+          try {
+            await credentialChannel.invokeMethod<void>('discardRemembered');
+          } catch (_) {}
+        }
       }
     });
   }
@@ -418,6 +623,7 @@ class _AxisHomeState extends State<AxisHome> {
       developer = false;
       devices = [];
       fresh = false;
+      recoverySupported = false;
       pending.clear();
       invitation = null;
       expiry = null;
@@ -476,25 +682,62 @@ class _AxisHomeState extends State<AxisHome> {
         action: Map<String, dynamic>.from(action),
         choice: choice,
         id: newDecisionId(),
+        wasUncertain: false,
       );
     } else if (already.choice != choice) {
       return;
     }
+    bool decisionConfirmed = false;
     await guarded(() async {
       final target = api!;
       final req = pending[id]!;
-      final result = await target.decide(req.action, req.choice, req.id);
-      if (!mounted || api != target) return;
-      if (result['status'] == 'pending') {
-        throw const FormatException('Unexpected pending response');
-      }
-      await sync(target);
-      if (mounted) {
-        setState(
-          () => message = tr('主机已确认结果；以记录为准。', 'Host confirmed; see journal.'),
-        );
+      try {
+        final stored = recoverySupported
+            ? await target.decisionReceipt(req.action, req.choice, req.id)
+            : null;
+        final result =
+            stored ?? await target.decide(req.action, req.choice, req.id);
+        if (!mounted || api != target) return;
+        if (!decisionMatches(result, req.action, req.choice)) {
+          throw const FormatException('Unexpected decision response');
+        }
+        decisionConfirmed = true;
+        // Keep exact binding until a fresh terminal card/receipt reconciles.
+        if (!recoverySupported) pending.remove(id);
+        await sync(target);
+        if (mounted) {
+          setState(
+            () =>
+                message = tr('主机已确认结果；以记录为准。', 'Host confirmed; see journal.'),
+          );
+        }
+      } catch (error) {
+        if (pending.containsKey(id)) {
+          if (!req.wasUncertain &&
+              !decisionConfirmed &&
+              error is AxisApiError &&
+              definiteRejection(error)) {
+            pending.remove(id);
+          } else {
+            pending[id] = (
+              action: req.action,
+              choice: req.choice,
+              id: req.id,
+              wasUncertain: true,
+            );
+          }
+        }
+        rethrow;
       }
     });
+    if (decisionConfirmed && !fresh && mounted) {
+      setState(
+        () => message = tr(
+          '主机已确认审批；刷新状态失败，请先重新同步。',
+          'Host confirmed the decision; refresh failed. Synchronize before continuing.',
+        ),
+      );
+    }
   }
 
   void selectSession(String id) {
@@ -503,60 +746,139 @@ class _AxisHomeState extends State<AxisHome> {
     unawaited(refresh());
   }
 
-  Future<String?> createProject(String name, String key) async {
-    String? result;
+  // Only well-defined server faults before mutation can be a definite
+  // rejection of THIS attempt. A prior unknown stays unknown in the UI.
+  bool definiteRejection(AxisApiError error) =>
+      (error.status == 400 &&
+          [
+            'invalid_field',
+            'invalid_request_id',
+            'invalid_decision',
+            'bad_json',
+          ].contains(error.code)) ||
+      (error.status == 401 && error.code == 'unauthorized') ||
+      (error.status == 403 && error.code == 'forbidden') ||
+      (error.status == 404 &&
+          ['project_not_found', 'session_not_found'].contains(error.code)) ||
+      (error.status == 409 && error.code == 'capacity');
+
+  Future<MutationOutcome<T>> workspaceMutation<T>({
+    required String kind,
+    required String targetId,
+    required String payload,
+    required String key,
+    required Future<Json> Function(AxisApi) submit,
+    required T Function(Json) confirmed,
+  }) async {
+    MutationOutcome<T> outcome = const MutationOutcome.unknown();
+    if (busy || !fresh || api == null) return outcome;
+    var receiptConfirmed = false;
     await guarded(() async {
       final target = api!;
-      final r = await target.createProject(name, key);
+      // An authoritative lookup does not mutate. On retry after a lost reply,
+      // use the stored result rather than another write if it exists.
+      Json result;
+      try {
+        final stored = recoverySupported
+            ? await target.workspaceReceipt(kind, targetId, payload, key)
+            : null;
+        result = stored ?? await submit(target);
+      } on AxisApiError catch (error) {
+        if (definiteRejection(error)) {
+          outcome = const MutationOutcome.rejected();
+        }
+        rethrow;
+      }
+      if (!mounted || api != target) return;
+      final value = confirmed(result);
+      outcome = MutationOutcome.confirmed(value);
+      receiptConfirmed = true;
       await sync(target);
-      result = r['projectId'] as String;
     });
-    return result;
+    if (receiptConfirmed && !fresh && mounted) {
+      setState(
+        () => message = tr(
+          '主机已确认提交；刷新状态失败，请先重新同步。',
+          'Host confirmed the commit; refresh failed. Synchronize before continuing.',
+        ),
+      );
+    }
+    return outcome;
   }
 
-  Future<String?> createSession(
+  String receiptId(Object? value) {
+    if (value is! String || !RegExp(r'^[a-zA-Z0-9-]{1,128}$').hasMatch(value)) {
+      throw const FormatException('Invalid result identifier');
+    }
+    return value;
+  }
+
+  Future<MutationOutcome<String>> createProject(String name, String key) =>
+      workspaceMutation(
+        kind: 'project',
+        targetId: '',
+        payload: name,
+        key: key,
+        submit: (a) => a.createProject(name, key),
+        confirmed: (r) => receiptId(r['projectId']),
+      );
+
+  Future<MutationOutcome<String>> createSession(
     String project,
     String title,
     String key,
-  ) async {
-    String? result;
-    await guarded(() async {
-      final target = api!;
-      final r = await target.createSession(project, title, key);
-      selectedSessionId = r['sessionId'] as String;
-      await sync(target);
-      result = selectedSessionId;
-    });
-    return result;
-  }
+  ) => workspaceMutation(
+    kind: 'session',
+    targetId: project,
+    payload: title,
+    key: key,
+    submit: (a) => a.createSession(project, title, key),
+    confirmed: (r) {
+      final value = receiptId(r['sessionId']);
+      selectedSessionId = value;
+      return value;
+    },
+  );
 
-  Future<bool> sendWorkspaceMessage(
+  Future<MutationOutcome<bool>> sendWorkspaceMessage(
     String session,
     String body,
     String key,
-  ) async {
-    var ok = false;
-    await guarded(() async {
-      final target = api!;
-      await target.sendMessage(session, body, key);
+  ) => workspaceMutation(
+    kind: 'message',
+    targetId: session,
+    payload: body,
+    key: key,
+    submit: (a) => a.sendMessage(session, body, key),
+    confirmed: (r) {
+      if (r['sessionId'] != session) {
+        throw const FormatException('Invalid message receipt');
+      }
+      receiptId(r['messageId']);
+      receiptId(r['replyId']);
       selectedSessionId = session;
-      await sync(target);
-      ok = true;
-    });
-    return ok;
-  }
+      return true;
+    },
+  );
 
-  Future<bool> createWorkspaceApproval(String session, String key) async {
-    var ok = false;
-    await guarded(() async {
-      final target = api!;
-      await target.requestDemoApproval(session, key);
+  Future<MutationOutcome<bool>> createWorkspaceApproval(
+    String session,
+    String key,
+  ) => workspaceMutation(
+    kind: 'demo_approval',
+    targetId: session,
+    payload: 'demo_marker',
+    key: key,
+    submit: (a) => a.requestDemoApproval(session, key),
+    confirmed: (r) {
+      if (r['sessionId'] != session) {
+        throw const FormatException('Invalid approval receipt');
+      }
+      receiptId(r['actionId']);
       selectedSessionId = session;
-      await sync(target);
-      ok = true;
-    });
-    return ok;
-  }
+      return true;
+    },
+  );
 
   Future<void> createDemo() => guarded(() async {
     final a = api!;
@@ -672,11 +994,22 @@ class _AxisHomeState extends State<AxisHome> {
                 : tr('连接', 'Connect'),
           ),
         ),
-        Text(
-          tr(
-            '令牌仅在运行期间保留，不写入客户端文件。',
-            'Token remains in memory only; no client file storage.',
+        if (nativeRemember && rememberedCredential)
+          TextButton.icon(
+            onPressed: busy ? null : forgetRememberedCredential,
+            icon: const Icon(Icons.lock_outline),
+            label: Text(tr('取消记住本机令牌文件', 'Forget local token file')),
           ),
+        Text(
+          nativeRemember
+              ? tr(
+                  '令牌本身仅保留于内存；您可在选定本机文件时自愿允许以后只读访问。',
+                  'The token stays in memory; you may explicitly remember read-only access to the selected local file.',
+                )
+              : tr(
+                  '令牌仅在运行期间保留，不写入客户端文件。',
+                  'Token remains in memory only; no client file storage.',
+                ),
           style: Theme.of(context).textTheme.bodySmall,
         ),
       ],
@@ -821,7 +1154,13 @@ class _AxisHomeState extends State<AxisHome> {
                   style: Theme.of(context).textTheme.titleMedium,
                 ),
               ),
-              Chip(label: Text(status(s))),
+              Chip(
+                label: Text(
+                  isPending && uncertain != null
+                      ? tr('待核实', 'Awaiting reconciliation')
+                      : status(s),
+                ),
+              ),
             ],
           ),
           Text(
@@ -832,7 +1171,12 @@ class _AxisHomeState extends State<AxisHome> {
           ),
           if (isPending)
             Text(
-              tr('等待你的决定 · 尚未执行', 'Awaiting your decision · not executed'),
+              uncertain == null
+                  ? tr('等待你的决定 · 尚未执行', 'Awaiting your decision · not executed')
+                  : tr(
+                      '原审批结果待核实，以主机为准。',
+                      'Prior decision needs reconciliation with host.',
+                    ),
               style: Theme.of(context).textTheme.bodySmall,
             )
           else

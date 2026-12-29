@@ -4,19 +4,35 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'axis_api.dart';
+import 'mutation_recovery.dart';
 
-typedef CreateProject = Future<String?> Function(String name, String key);
-typedef CreateSession = Future<String?> Function(
+typedef CreateProject = Future<MutationOutcome<String>> Function(
+  String name,
+  String key,
+);
+typedef CreateSession = Future<MutationOutcome<String>> Function(
   String project,
   String title,
   String key,
 );
-typedef SendMessage = Future<bool> Function(
+typedef SendMessage = Future<MutationOutcome<bool>> Function(
   String session,
   String body,
   String key,
 );
-typedef DemoApproval = Future<bool> Function(String session, String key);
+typedef DemoApproval = Future<MutationOutcome<bool>> Function(
+  String session,
+  String key,
+);
+
+typedef _MessageBinding = ({String session, String text, String key});
+typedef _ApprovalBinding = ({String session, String key});
+typedef _CreateBinding = ({
+  String kind,
+  String parent,
+  String value,
+  String key,
+});
 
 class AxisWorkbench extends StatefulWidget {
   const AxisWorkbench({
@@ -131,9 +147,19 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
   int tab = 1;
   String? draftSession;
   final drafts = <String, String>{};
-  ({String session, String text, String key})? unsent;
-  ({String session, String key})? pendingApproval;
-  ({String kind, String parent, String value, String key})? pendingCreate;
+  PendingMutation<_MessageBinding>? unsent;
+  PendingMutation<_ApprovalBinding>? pendingApproval;
+  PendingMutation<_CreateBinding>? pendingCreate;
+  final nameDrafts = <({String kind, String parent}), String>{};
+  String? get boundSession =>
+      unsent?.binding.session ?? pendingApproval?.binding.session;
+  bool get sessionBindingMatches =>
+      boundSession == null || (boundSession == selected && showConversation);
+  bool get priorUncertainty =>
+      unsent?.wasUncertain == true ||
+      pendingApproval?.wasUncertain == true ||
+      pendingCreate?.wasUncertain == true;
+
   bool localBusy = false;
   String tr(String zh, String en) => widget.english ? en : zh;
   bool get can => widget.fresh && !widget.busy && !localBusy;
@@ -188,14 +214,30 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
         !messageScroll.position.hasContentDimensions ||
         messageScroll.position.extentAfter < 100;
     if (changedSession || (changedMessages && nearEnd)) followLatest();
-    if (changedSession) {
-      if (unsent == null && draftSession != selected) {
-        if (draftSession != null) drafts[draftSession!] = composer.text;
-        composerFocus.unfocus();
-        composer.text = drafts[selected] ?? "";
-        draftSession = selected;
-      }
-    }
+    if (changedSession && unsent == null) switchDraft();
+  }
+
+  void switchDraft() {
+    if (draftSession == selected) return;
+    if (draftSession != null) drafts[draftSession!] = composer.text;
+    composerFocus.unfocus();
+    composer.text = drafts[selected] ?? "";
+    draftSession = selected;
+  }
+
+  // Do not silently rebind a pending send/approval to a newly selected
+  // conversation. This is the only navigation allowed while that request
+  // is retained, and it goes back to the exact original session.
+  void returnToBoundSession() {
+    if (!can || boundSession == null || sessionBindingMatches) return;
+    final matches = sessions.where((s) => s['id'] == boundSession);
+    if (matches.isEmpty) return;
+    final session = matches.first;
+    setState(() {
+      projectId = session['projectId'] as String;
+      tab = 1;
+    });
+    widget.onSelect(session['id'] as String);
   }
 
   @override
@@ -234,21 +276,27 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
     widget.onSelect(s['id'] as String);
   }
 
-  Future<String?> askName(String heading, String hint) => showDialog<String>(
-    context: context,
-    builder: (_) =>
-        _NameDialog(title: heading, hint: hint, english: widget.english),
-  );
+  Future<String?> askName(String heading, String hint, String initialValue) =>
+      showDialog<String>(
+        context: context,
+        builder: (_) => _NameDialog(
+          title: heading,
+          hint: hint,
+          english: widget.english,
+          initialValue: initialValue,
+        ),
+      );
 
   Future<void> create(String kind) async {
     if (!can || !widget.admin || unsent != null || pendingApproval != null) {
       return;
     }
-    var request = pendingCreate;
-    if (request != null && request.kind != kind) return;
-    if (request == null) {
+    var pending = pendingCreate;
+    if (pending != null && pending.binding.kind != kind) return;
+    if (pending == null) {
       final parent = kind == 'project' ? '' : chosenProject;
       if (parent == null) return;
+      final draftKey = (kind: kind, parent: parent);
       final value = await askName(
         kind == 'project'
             ? tr('新建演练项目', 'New demo project')
@@ -256,36 +304,58 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
         kind == 'project'
             ? tr('例如：我的开发练习', 'e.g. My coding practice')
             : tr('例如：检查项目结构', 'e.g. Review project structure'),
+        nameDrafts[draftKey] ?? '',
       );
-      if (!mounted || value == null || value.isEmpty || !can) return;
-      request = (
+      if (!mounted || value == null || value.isEmpty) return;
+      // Preserve the submitted draft on a transient or definitive failure.
+      // It belongs to the original kind/parent even if that selection moved.
+      nameDrafts[draftKey] = value;
+      if (!can) return;
+      pending = PendingMutation((
         kind: kind,
         parent: parent,
         value: value,
         key: newDecisionId(),
-      );
+      ));
     }
+    final attempt = pending;
+    final request = attempt.binding;
     setState(() {
-      pendingCreate = request;
+      pendingCreate = attempt;
       localBusy = true;
     });
     try {
-      final id = kind == 'project'
-          ? await widget.onCreateProject(request.value, request.key)
-          : await widget.onCreateSession(
-              request.parent,
-              request.value,
-              request.key,
-            );
+      final outcome = await mutationAttempt<String>(
+        () => kind == 'project'
+            ? widget.onCreateProject(request.value, request.key)
+            : widget.onCreateSession(
+                request.parent,
+                request.value,
+                request.key,
+              ),
+      );
       if (!mounted) return;
-      if (id != null) {
+      if (outcome.isConfirmed &&
+          outcome.value != null &&
+          outcome.value!.isNotEmpty) {
+        final id = outcome.value!;
+        nameDrafts.remove((kind: request.kind, parent: request.parent));
         searchFocus.unfocus();
         searchController.clear();
         setState(() {
           pendingCreate = null;
-          projectId = kind == 'project' ? id : request!.parent;
+          projectId = kind == 'project' ? id : request.parent;
           tab = kind == 'project' ? 0 : 1;
         });
+      } else {
+        // A malformed "confirmed" value isn't evidence of a valid create.
+        setState(
+          () => pendingCreate = attempt.resolve(
+            outcome.isConfirmed
+                ? const MutationOutcome<String>.unknown()
+                : outcome,
+          ),
+        );
       }
     } finally {
       if (mounted) setState(() => localBusy = false);
@@ -295,42 +365,57 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
   Future<void> send() async {
     if (!can ||
         !showConversation ||
+        !sessionBindingMatches ||
         pendingApproval != null ||
         pendingCreate != null) {
       return;
     }
     final sid = selected!;
-    var request = unsent;
-    if (request == null) {
+    var pending = unsent;
+    if (pending == null) {
       final body = composer.text.trim();
       if (body.isEmpty || body.length > 2000) return;
-      request = (session: sid, text: body, key: newDecisionId());
-    } else if (request.session != sid) {
-      return;
+      pending = PendingMutation((
+        session: sid,
+        text: body,
+        key: newDecisionId(),
+      ));
     }
+    final attempt = pending;
+    final request = attempt.binding;
+    if (request.session != sid) return;
     setState(() {
-      unsent = request;
+      unsent = attempt;
       localBusy = true;
-      draftSession = sid;
+      draftSession = request.session;
     });
     try {
-      final ok = await widget.onSend(sid, request.text, request.key);
+      final outcome = await mutationAttempt<bool>(
+        () => widget.onSend(request.session, request.text, request.key),
+      );
       if (!mounted) return;
-      if (ok) {
-        setState(() => unsent = null);
-        // Ordinary editable composer stays mounted. No SelectableText in displayed conversation.
-        // Avoid clearing a focused native field during a semantic tree update.
+      if (outcome.isConfirmed && outcome.value == true) {
+        // Keep the submitted draft locked through focus/semantic cleanup.
+        // Never clear an unrelated session's editor when a reply arrives.
         composerFocus.unfocus();
         await WidgetsBinding.instance.endOfFrame;
-        if (mounted &&
-            selected == sid &&
+        if (!mounted) return;
+        if (draftSession == request.session &&
             composer.text.trim() == request.text) {
           composer.clear();
-          // Explicitly sending is a request to see the newly confirmed message.
-          // Unlike passive polling, this should follow the newest text even if
-          // a mobile keyboard just reduced the message viewport.
-          followLatestAfterSend();
         }
+        setState(() => unsent = null);
+        switchDraft();
+        if (selected == request.session) followLatestAfterSend();
+      } else {
+        setState(
+          () => unsent = attempt.resolve(
+            outcome.isConfirmed
+                ? const MutationOutcome<bool>.unknown()
+                : outcome,
+          ),
+        );
+        if (unsent == null) switchDraft();
       }
     } finally {
       if (mounted) setState(() => localBusy = false);
@@ -340,24 +425,34 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
   Future<void> createApproval() async {
     if (!can ||
         !showConversation ||
+        !sessionBindingMatches ||
         !widget.admin ||
         unsent != null ||
         pendingCreate != null) {
       return;
     }
-    final sid = selected!,
-        req = pendingApproval ?? (session: sid, key: newDecisionId());
-    if (req.session != sid) return;
+    final sid = selected!;
+    final attempt =
+        pendingApproval ??
+        PendingMutation<_ApprovalBinding>((session: sid, key: newDecisionId()));
+    final request = attempt.binding;
+    if (request.session != sid) return;
     setState(() {
-      pendingApproval = req;
+      pendingApproval = attempt;
       localBusy = true;
     });
     try {
-      final ok = await widget.onRequestApproval(sid, req.key);
-      if (mounted && ok) {
+      final outcome = await mutationAttempt<bool>(
+        () => widget.onRequestApproval(request.session, request.key),
+      );
+      if (mounted) {
         setState(() {
-          pendingApproval = null;
-          rightOpen = true;
+          pendingApproval = attempt.resolve(
+            outcome.isConfirmed && outcome.value != true
+                ? const MutationOutcome<bool>.unknown()
+                : outcome,
+          );
+          if (outcome.isConfirmed && outcome.value == true) rightOpen = true;
         });
       }
     } finally {
@@ -543,7 +638,7 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
                               unsent == null &&
                               pendingApproval == null &&
                               (pendingCreate == null ||
-                                  pendingCreate!.kind == 'project')
+                                  pendingCreate!.binding.kind == 'project')
                           ? () => create('project')
                           : null,
                       icon: const Icon(
@@ -551,7 +646,7 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
                         size: 17,
                       ),
                       label: Text(
-                        pendingCreate?.kind == 'project'
+                        pendingCreate?.binding.kind == 'project'
                             ? tr('重试创建项目', 'Retry project')
                             : tr('新建演练项目', 'New demo project'),
                       ),
@@ -593,16 +688,17 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
                     child: OutlinedButton.icon(
                       onPressed:
                           can &&
-                              chosenProject != null &&
+                              (chosenProject != null ||
+                                  pendingCreate != null) &&
                               unsent == null &&
                               pendingApproval == null &&
                               (pendingCreate == null ||
-                                  pendingCreate!.kind == 'session')
+                                  pendingCreate!.binding.kind == 'session')
                           ? () => create('session')
                           : null,
                       icon: const Icon(Icons.add_comment_outlined, size: 17),
                       label: Text(
-                        pendingCreate?.kind == 'session'
+                        pendingCreate?.binding.kind == 'session'
                             ? tr('重试创建会话', 'Retry conversation')
                             : tr('新建会话', 'New conversation'),
                       ),
@@ -645,10 +741,15 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
                   Padding(
                     padding: const EdgeInsets.all(10),
                     child: Text(
-                      tr(
-                        '请求结果未知。同步后以原请求重试，不切换会话。',
-                        'Request result unknown. Refresh and retry before switching.',
-                      ),
+                      priorUncertainty
+                          ? tr(
+                              '请求结果未知。同步后以原请求重试，不切换会话。',
+                              'Request result unknown. Refresh and retry before switching.',
+                            )
+                          : tr(
+                              '正在提交请求，请等待主机响应。',
+                              'Submitting; wait for the host.',
+                            ),
                       style: type.bodySmall?.copyWith(color: colors.error),
                     ),
                   ),
@@ -990,10 +1091,15 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
                           Padding(
                             padding: const EdgeInsets.only(bottom: 6),
                             child: Text(
-                              tr(
-                                '上次请求结果未知，可同步后重试原请求。',
-                                'Previous result unknown. Refresh and retry the same request.',
-                              ),
+                              unsent!.wasUncertain
+                                  ? tr(
+                                      '上次请求结果未知，可同步后重试原请求。',
+                                      'Previous result unknown. Refresh and retry the same request.',
+                                    )
+                                  : tr(
+                                      '正在提交消息，请等待主机响应。',
+                                      'Submitting message; wait for the host.',
+                                    ),
                               maxLines: compact ? 2 : 3,
                               overflow: TextOverflow.ellipsis,
                               style: type.bodySmall?.copyWith(
@@ -1034,6 +1140,7 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
                               TextButton.icon(
                                 onPressed:
                                     can &&
+                                        sessionBindingMatches &&
                                         unsent == null &&
                                         pendingCreate == null
                                     ? createApproval
@@ -1051,6 +1158,7 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
                                 key: const ValueKey('send'),
                                 onPressed:
                                     can &&
+                                        sessionBindingMatches &&
                                         pendingApproval == null &&
                                         pendingCreate == null &&
                                         (unsent != null ||
@@ -1300,6 +1408,39 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
     );
   }
 
+  Widget bindingMismatchNotice() {
+    final exists = sessions.any((s) => s['id'] == boundSession);
+    return Material(
+      color: colors.surfaceContainer,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 6, 12, 6),
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(
+                exists
+                    ? tr(
+                        '原请求绑定另一个会话，不会转发。',
+                        'The retained request belongs to another conversation.',
+                      )
+                    : tr(
+                        '原会话不在当前列表。请刷新主机，原请求不会转发。',
+                        'Original conversation is not listed. Refresh; the request will not be reassigned.',
+                      ),
+                style: type.bodySmall?.copyWith(color: colors.error),
+              ),
+            ),
+            if (exists)
+              TextButton(
+                onPressed: can ? returnToBoundSession : null,
+                child: Text(tr('回到原会话', 'Return to original chat')),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget mobileBar() => NavigationBar(
     height: 62,
     selectedIndex: tab,
@@ -1347,6 +1488,7 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
       child: Column(
         children: [
           top(),
+          if (!sessionBindingMatches) bindingMismatchNotice(),
           const Divider(height: 1),
           Expanded(
             child: LayoutBuilder(
@@ -1404,15 +1546,16 @@ class _NameDialog extends StatefulWidget {
     required this.title,
     required this.hint,
     required this.english,
+    required this.initialValue,
   });
-  final String title, hint;
+  final String title, hint, initialValue;
   final bool english;
   @override
   State<_NameDialog> createState() => _NameDialogState();
 }
 
 class _NameDialogState extends State<_NameDialog> {
-  final controller = TextEditingController();
+  late final controller = TextEditingController(text: widget.initialValue);
   @override
   void dispose() {
     controller.dispose();

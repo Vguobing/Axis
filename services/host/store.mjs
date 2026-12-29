@@ -162,5 +162,37 @@ export class AxisStore {
       return {...actionOut(this.db.prepare('SELECT * FROM actions WHERE id=?').get(id)),effectCount:this.effectCount(id),replayed:false};
     });
   }
+  // Recovery is an observation only. Never synthesize an outcome from the
+  // current action status: another actor/key may have made that decision.
+  // Validate every field before querying and do not reveal other actors' keys.
+  recovery(actor,body){
+    const shape=(keys)=>body && typeof body==='object' && !Array.isArray(body) &&
+      Object.keys(body).length===keys.length && keys.every(k=>Object.hasOwn(body,k));
+    const digestValid=v=>typeof v==='string'&&/^[0-9a-f]{64}$/.test(v);
+    const targetValid=v=>typeof v==='string'&&/^[a-zA-Z0-9-]{1,128}$/.test(v);
+    if(body?.type==='workspace'){
+      if(!shape(['type','requestId','kind','target','digest']))fail(400,'invalid_recovery','Invalid workspace recovery binding');
+      return this.workbench.recovery(actor,body);
+    }
+    if(body?.type!=='decision'||!shape(['type','decisionId','actionId','revision','digest','choice']))
+      fail(400,'invalid_recovery','Expected an exact recovery binding');
+    const {decisionId,actionId,revision,digest,choice}=body;
+    if(typeof decisionId!=='string'||decisionId.length<1||decisionId.length>128||/[\u0000-\u001f\u007f]/.test(decisionId)||
+       !targetValid(actionId)||!Number.isSafeInteger(revision)||revision<1||!digestValid(digest)||!['approve','reject'].includes(choice))
+      fail(400,'invalid_recovery','Invalid decision recovery binding');
+    const prior=this.db.prepare('SELECT * FROM decisions WHERE id=? AND device_id=?').get(decisionId,actor.id);
+    if(!prior)return {state:'not_recorded'};
+    if(prior.action_id!==actionId||prior.revision!==revision||prior.digest!==digest||prior.choice!==choice)
+      return {state:'conflict'};
+    // In this demo the decision, final action and SQLite effect commit in the
+    // same transaction; no later operation changes a decided action. If that
+    // invariant is broken, fail closed instead of inventing a committed result.
+    const action=this.db.prepare('SELECT * FROM actions WHERE id=?').get(actionId);
+    const count=this.effectCount(actionId);
+    if(!action||action.revision!==prior.revision||action.digest!==prior.digest||
+       action.status!==(choice==='approve'?'succeeded':'rejected')||action.decided_by!==actor.id||
+       count!==(choice==='approve'?1:0))throw Error('Inconsistent decision in recovery');
+    return {state:'committed',result:{...actionOut(action),effectCount:count,replayed:true}};
+  }
   effectCount(id){return this.db.prepare('SELECT count(*) AS n FROM effects WHERE action_id=?').get(id).n;}
 }
