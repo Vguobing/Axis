@@ -15,3 +15,6 @@
 
 ## 边界及来源
 本批不打开公网端口，不运行第三方 AI/CLI，不读取实际 runtime/token/数据库，不更改真实网络/防火墙/设备设置，不自动新建设备授权。窄用 Orca MIT URL 校验规约（`src/shared/network/pairing-url.ts`, commit 392dfc48…），本项目限制更严格；见 THIRD_PARTY_NOTICES。不得直接把 Orca 的 ws/relay、多候选或 HTTP 转换规则移植为可远程授权的语义。
+
+## M3b 已通过的隔离证据（20:02 CST）
+`services/host/remote_transport.mjs` 新增 **未绑定** 的合成 HTTPS server 与 Node pin 验证客户端，不被正式 host import。证书采用临时 OpenSSL 私钥/证书及显式信任锚 + IP SAN/有效期原生校验 + DER SHA256 双核验，secureConnect 认证后才写入请求体；不复用连接/不跟随重定向、不走 HTTP fallback/代理。单元 fixture 只绑定随机 `127.0.0.1`，错误 pin、错误 CA、错误 SAN 三种情形对 TLS 对端实际到达的 HTTP 请求均为 0。远端白名单模拟健康/identity/remote pair/state/message/decision/recovery；Host/origin、错误 journal、旧路由及 admin 角色拒绝，体积/超时受限；在异步收到请求体后重新鉴权以检测撤销。邀请被消费只返回 `synthetic:true`，无真实设备发行。5/5 新 Node 测试通过，全量 Node/Dart 39/39 通过。尚未实现生产连接/设备发行、完整限流/连接耗尽上限、证书轮换、iOS pin 客户端、真正审计与同 journal 权威集成；这些是 M3c 门槛，不能声称手机已可连。
