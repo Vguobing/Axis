@@ -108,11 +108,19 @@ export class WorkbenchStore {
       return {sessionId:id};
     });
   }
+  // Reserve the future audit message for every already-pending approval.
+  // Existing over-capacity journals must still be able to resolve approvals;
+  // only new work is rejected, never a terminal decision or exact replay.
+  reserveMessageCapacity(sid,additional){
+    const count=this.db.prepare('SELECT count(*) AS n FROM workspace_messages WHERE session_id=?').get(sid).n;
+    const pending=this.db.prepare("SELECT count(*) AS n FROM actions WHERE session_id=? AND status='pending'").get(sid).n;
+    if(count+pending+additional>500)fail(409,'capacity','Demo conversation message limit 500');
+  }
   send(actor,sid,{requestId,body}){
     body=text(body,'body',2000,true);
     return this.once(actor,requestId,'message',sid,body,()=>{
       this.exists(sid);
-      if(this.db.prepare('SELECT count(*) AS n FROM workspace_messages WHERE session_id=?').get(sid).n>=500)fail(409,'capacity','Demo conversation message limit 500');
+      this.reserveMessageCapacity(sid,2);
       const at=this.core.clock(),messageId=this.message(sid,'user',body,at);
       const replyId=this.message(sid,'assistant','本地演练回执：已将你的消息保存到主机。此回复由固定程序生成，没有调用 AI。你可以通过「创建演练审批」体验下一步，或切换到另一个设备观察同一会话。',at);
       this.core.event('workspace_message_recorded',actor.id,null,sid);
@@ -124,6 +132,7 @@ export class WorkbenchStore {
     return this.once(actor,requestId,'demo_approval',sid,'demo_marker',()=>{
       this.exists(sid);
       if(this.db.prepare('SELECT count(*) AS n FROM actions WHERE session_id=?').get(sid).n>=50)fail(409,'capacity','Demo session action limit 50');
+      this.reserveMessageCapacity(sid,2);
       const at=this.core.clock(),id=randomUUID(),kind='demo_marker',title='保存演练标记',description='Record exactly one harmless SQLite marker. No files, shell commands, external action or AI call.',revision=1;
       const hash=digest(JSON.stringify([id,sid,kind,title,description,revision]));
       this.db.prepare('INSERT INTO actions(id,session_id,kind,title,description,revision,digest,status,created_at) VALUES(?,?,?,?,?,?,?,?,?)')

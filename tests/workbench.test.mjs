@@ -124,3 +124,56 @@ test('normal host startup creates a private valid token and a workbench-capable 
   const state=await fetch(base+'/api/state',{headers:{authorization:'Bearer '+raw.trim()}});
   assert.equal(state.status,200);assert.equal((await state.json()).workbench.modelCalls,0);
 });
+
+
+test('bounded conversation reserves both chat messages and pending approval audit; replay stays available',async t=>{
+  const f=await fixture(t),phone=await f.pair(),s=work(await f.api('GET','/api/state')).selectedSessionId;
+  const query='/api/state?sessionId='+s, route='/api/sessions/'+s+'/messages', approval='/api/sessions/'+s+'/demo-approval';
+  let last;
+  for(let i=0;i<248;i++){
+    last={requestId:randomUUID(),body:'synthetic capacity '+i};
+    assert.equal((await f.api('POST',route,phone.token,last)).status,201);
+  }
+  const inv={requestId:randomUUID()};
+  assert.equal((await f.api('POST',approval,f.admin,inv)).status,201);
+  const before=work(await f.api('GET',query)), action=before.actions[0];
+  assert.equal(before.sessions.find(x=>x.id===s).messageCount,498);
+  assert.equal(before.sessions.find(x=>x.id===s).pendingCount,1);
+  assert.equal((await f.api('POST',route,phone.token,{requestId:randomUUID(),body:'cannot fit'})).status,409);
+  assert.equal((await f.api('POST',approval,f.admin,{requestId:randomUUID()})).status,409);
+  assert.equal((await f.api('POST',route,phone.token,last)).body.replayed,true);
+  assert.equal((await f.api('POST',approval,f.admin,inv)).body.replayed,true);
+  const decision={decisionId:randomUUID(),revision:action.revision,digest:action.digest,choice:'approve'};
+  const path='/api/actions/'+action.id+'/decisions';
+  const decided=await f.api('POST',path,phone.token,decision);assert.equal(decided.status,200);assert.equal(decided.body.effectCount,1);
+  assert.equal((await f.api('POST',path,phone.token,decision)).body.replayed,true);
+  const after=work(await f.api('GET',query));
+  assert.equal(after.sessions.find(x=>x.id===s).messageCount,499);
+  assert.equal(after.sessions.find(x=>x.id===s).pendingCount,0);
+  assert.equal(after.actions[0].effectCount,1);
+  await f.restart();
+  assert.equal((await f.api('POST',route,phone.token,last)).body.replayed,true);
+  assert.equal((await f.api('POST',route,phone.token,{requestId:randomUUID(),body:'cannot fit pair'})).status,409);
+  assert.equal(work(await f.api('GET',query)).sessions.find(x=>x.id===s).messageCount,499);
+});
+
+test('grandfathered over-capacity conversation can always resolve an existing approval',()=>{
+  const dir=mkdtempSync(join(tmpdir(),'axis-legacy-capacity-')),file=join(dir,'test.sqlite'),secret=token();
+  const store=new AxisStore(file,secret);
+  try{
+    const actor=store.auth(secret),sid=store.snapshot(actor).workbench.selectedSessionId;
+    const result=store.workbench.requestApproval(actor,sid,{requestId:randomUUID()});
+    // Explicit legacy fixture: prior implementation could exceed cap through system messages.
+    store.transaction(()=>{for(let i=0;i<499;i++)store.workbench.message(sid,'system','legacy synthetic message',i+1);});
+    const action=store.snapshot(actor,sid).workbench.actions[0];
+    assert.equal(action.id,result.actionId);
+    assert.throws(()=>store.workbench.send(actor,sid,{requestId:randomUUID(),body:'cannot fit'}),e=>e.code==='capacity');
+    const decision={decisionId:randomUUID(),revision:action.revision,digest:action.digest,choice:'reject'};
+    const receipt=store.decide(actor,action.id,decision);
+    assert.equal(receipt.effectCount,0);assert.equal(receipt.status,'rejected');
+    assert.equal(store.decide(actor,action.id,decision).replayed,true);
+    const after=store.snapshot(actor,sid).workbench;
+    assert.equal(after.sessions.find(x=>x.id===sid).messageCount,502);
+    assert.equal(after.sessions.find(x=>x.id===sid).pendingCount,0);
+  }finally{store.close();rmSync(dir,{recursive:true,force:true});}
+});

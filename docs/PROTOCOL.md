@@ -87,3 +87,11 @@ body 最多2000字符，允许正常换行、不允许空消息或非文本类�
 - 当前支持管理的 local host 健康 capabilities 增 `remote-control-v1`。仅签名身份/日志仍不是功能可用证明；`AxisApi`先核对已认证管理员及当前instance绑定的实际健康能力，新实例需明确重新核验，旧主机缺少能力或404给固定升级/重连提示。每个按钮调用新鲜 local proof 后签 M3e HMAC，专用 direct HTTP client 精确 application/json、无重定向或盲重试、限制响应体与时限，错实例/日志禁止发送。注意本地 HTTP 证明到随后发送仍不是 TLS 原子握手；既有本机信任边界与签名 action server 校验保持，不夸大对已受控本机恶意进程的防护。
 - Mac 管理弹窗仅显式管理员操作，初始读取 status/interfaces/devices，操作前说明真实私网入口需用户同意、选择接口/端口；邀请 scope 必须与已核实active status完全匹配、复制时再次查询且未过期。生成/复制 invite 不日志、不自动开始连接，不把外部聊天当安全凭据传递工具。未知结果重新查证，不自动重复。旧主机需明确升级并重新连接。
 - iOS `RemoteAxisHome` 是实际 iPhone 正式入口；旧 `AxisApp` 测试/回环合成入口保持独立。严格规范完整邀请/明确 saved restore/remember，可恢复的凭据只来自设备专属存储或显式临时同actor内存；fresh public identity+state后才能进入真实工作台，动态状态轮询与耐久 mutation 共享一个 serial/epoch gate，禁旧 Dart io/管理路由/直接 raw writes。真实待确认record先 lookup，只在明确原内容/决定+同 key 时显式重试，不自动重发。实际 iOS本地网络用途中文说明已入 Info.plist，未扩大 ATS。真实网络/手机签名、系统权限及客户端运行验收仍需用户授权。
+
+### 工作台演练容量边界（M2 维护）
+- 每次演练聊天写入用户消息及固定回执两条；创建演练审批写入一条申请并预留一条未来决定系统消息。事务内只有当前消息条数 + pending 审批数 + 新任务需要的两条不超过 500 才接收新任务；超限返回 409 capacity，不写入新请求回执。原键已提交回放不受新容量限制。
+- 历史版本若已超过容量，不能拒绝已有 pending 审批的终态决定/审计，不自动清除历史。禁止新聊天、新审批直至后续独立容量管理；建议新建演练会话。
+
+### M4 只读引擎合成契约（隔离，不是 HTTP 接口）
+- `services/host/engine_read_contract.mjs` 提供 `createSyntheticEngineReadAdapter(grantedScope)`，scope 精确绑定 synthetic-engine、projectId 和 sessionId；`readSession`、`readEvents` 无 mutation 入口，事件逐页有界 1–100、游标区分适配器实例，旧实例游标拒绝。scope 和 cursor 不是授权凭据；未来真实接口必须由已认证 host 派生真实权限与引擎绑定。
+- 仅固定合成状态；source=synthetic、integrationStatus=not_connected、模型/实际用量 unknown/null，不能假称外部配额为 0。事件无真实会话正文/命令/凭据；不接真实主机/HTTP、客户端、打包、外部模型。

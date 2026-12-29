@@ -101,3 +101,7 @@ Mac 发消息/创建审批、iPhone 模拟器实际读取、回复并批准、Ma
 ## M3f 双端实际入口及真机联调前置
 - `remote_admin_api_test.dart` 实际回环HTTP新proof/instance/capability/nonce/Content-Type、未授权/旧主机和异常回执、无重试；`remote_devices_dialog_test.dart` 合成显式确认/邀请隐藏与fresh copy/过期冲突/停止/撤销/执行中防误关闭；`remote_axis_home_test.dart` 390窄屏，明确配对、保存及restore/session+durable wrappers、结果未知原键lookup及明确retry、cleanup失败、系统inactive vs hidden。`remote_mobile_entry_test` 无自动原生调用、workbench菜单仅正确入口；视觉test可选PNG只合成数据。实际本机/手机构建与UI测试不代替真实设备运行。
 - 实际用户测试：先核对安装版、同一私有Wi-Fi、明确设备信任与开发签名/本地网络用途；Mac手选私网、主动开/发行一次邀请，手机可信复制粘贴并可选择记住，进入同一个无害会话，消息双向、A拒0 B批1、掉线与重连查同原键不重复、撤销后旧凭据拒绝，结束关闭临时私网入口。若签名/权限/绑定阻塞，不关闭防火墙或扩大ATS，不捏造通过；后续真实引擎另行授权。
+
+### M2 容量 / M4 只读引擎合成契约
+- 合成回环新测试：实际 248 次双消息写入、已有 pending 审批预留审计消息、临界新请求拒绝且原键回放/重启仍有效；模拟历史超限仍能准确拒绝既有审批并生成审计，不能以容量为由卡住终态。没有真实数据。
+- 只读引擎契约 6 项：synthetic/not_connected、unknown/null、范围精确拒绝、不可变、分页/游标/限额、无正文凭据与执行方法。仅内部纯模块，不是实际工程、模型、任务状态或 UI。
