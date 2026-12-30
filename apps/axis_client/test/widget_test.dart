@@ -65,11 +65,11 @@ void main() {
         useNativeCredential: false,
       ),
     );
-    expect(find.text('连接天枢'), findsOneWidget);
+    expect(find.text('连接主机'), findsOneWidget);
     expect(tester.takeException(), isNull);
     await tester.tap(find.text('EN'));
     await tester.pump();
-    expect(find.text('Connect to Axis'), findsOneWidget);
+    expect(find.text('Connect host'), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
     await tester.pump();
   });

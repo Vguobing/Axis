@@ -1282,31 +1282,24 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
     required bool desktop,
     Color? color,
     double iconSize = 17,
-    bool? selected,
-  }) => MergeSemantics(
-    child: Semantics(
-      selected: selected,
-      label: tooltip,
-      child: IconButton(
-        key: key,
-        tooltip: tooltip,
-        onPressed: action,
-        icon: Icon(icon, size: iconSize),
-        color: color,
-        padding: EdgeInsets.zero,
-        constraints: BoxConstraints.tightFor(
-          width: desktop ? 32 : 44,
-          height: desktop ? 32 : 44,
-        ),
-        style: IconButton.styleFrom(
-          fixedSize: Size.square(desktop ? 32 : 44),
-          minimumSize: Size.square(desktop ? 32 : 44),
-          padding: EdgeInsets.zero,
-          tapTargetSize: desktop
-              ? MaterialTapTargetSize.shrinkWrap
-              : MaterialTapTargetSize.padded,
-        ),
-      ),
+  }) => IconButton(
+    key: key,
+    tooltip: tooltip,
+    onPressed: action,
+    icon: Icon(icon, size: iconSize),
+    color: color,
+    padding: EdgeInsets.zero,
+    constraints: BoxConstraints.tightFor(
+      width: desktop ? 32 : 44,
+      height: desktop ? 32 : 44,
+    ),
+    style: IconButton.styleFrom(
+      fixedSize: Size.square(desktop ? 32 : 44),
+      minimumSize: Size.square(desktop ? 32 : 44),
+      padding: EdgeInsets.zero,
+      tapTargetSize: desktop
+          ? MaterialTapTargetSize.shrinkWrap
+          : MaterialTapTargetSize.padded,
     ),
   );
 
@@ -2569,9 +2562,13 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
     required bool desktop,
     required bool composerRoute,
   }) {
-    final iconOnly = desktop || widget.integratedMacChrome;
-    final hintText = iconOnly
-        ? tr('勿输入密钥', 'No secrets')
+    final hintText = desktop || widget.integratedMacChrome
+        ? (_supportsShiftSend
+              ? tr(
+                  'Cmd/Shift+Enter 发送 · Enter 换行 · 勿输入密钥',
+                  'Cmd/Shift+Enter send · Enter newline · No secrets',
+                )
+              : tr('Cmd+Enter 发送 · 勿输入密钥', 'Cmd+Enter Send · No secrets'))
         : tr('勿输入密钥', 'Do not enter secrets');
     final hint = Tooltip(
       message: hintText,
@@ -2639,65 +2636,31 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
           approvalControl(short),
         ValueListenableBuilder<TextEditingValue>(
           valueListenable: composer,
-          builder: (context, value, _) {
-            final retry = unsent != null;
-            final label = retry
-                ? tr('重试原消息', 'Retry message')
-                : tr('发送', 'Send');
-            final shortcut = iconOnly
-                ? (_supportsShiftSend ? 'Cmd+Enter / Shift+Enter' : 'Cmd+Enter')
-                : null;
-            final onPressed =
-                canMutate &&
-                    sessionBindingMatches &&
-                    pendingApproval == null &&
-                    pendingCreate == null &&
-                    (retry || value.text.trim().isNotEmpty)
-                ? send
-                : null;
-            final tooltip = [
-              label,
-              if (onPressed == null) tr('当前不可用', 'Unavailable'),
-              if (shortcut != null)
-                tr('输入框内 $shortcut', '$shortcut in composer'),
-              if (iconOnly) tr('Enter 换行', 'Enter inserts a newline'),
-            ].join(' · ');
-            return MergeSemantics(
-              child: Tooltip(
-                message: tooltip,
-                excludeFromSemantics: true,
-                child: Semantics(
-                  label: iconOnly && !retry ? label : null,
-                  hint: shortcut,
-                  child: iconOnly && !retry
-                      ? FilledButton(
-                          key: const ValueKey('send'),
-                          onPressed: onPressed,
-                          style: FilledButton.styleFrom(
-                            fixedSize: const Size.square(36),
-                            minimumSize: const Size.square(36),
-                            padding: EdgeInsets.zero,
-                            shape: const CircleBorder(),
-                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                          ),
-                          child: const Icon(Icons.arrow_upward, size: 19),
-                        )
-                      : FilledButton.icon(
-                          key: const ValueKey('send'),
-                          onPressed: onPressed,
-                          style: iconOnly
-                              ? null
-                              : FilledButton.styleFrom(
-                                  minimumSize: const Size(64, 44),
-                                  tapTargetSize: MaterialTapTargetSize.padded,
-                                ),
-                          icon: const Icon(Icons.arrow_upward, size: 17),
-                          label: Text(label),
-                        ),
-                ),
+          builder: (context, value, _) => Tooltip(
+            message: _supportsShiftSend
+                ? tr(
+                    '发送（Cmd+Enter 或 Shift+Enter）',
+                    'Send (Cmd+Enter or Shift+Enter)',
+                  )
+                : tr('发送', 'Send'),
+            child: FilledButton.icon(
+              key: const ValueKey('send'),
+              onPressed:
+                  canMutate &&
+                      sessionBindingMatches &&
+                      pendingApproval == null &&
+                      pendingCreate == null &&
+                      (unsent != null || value.text.trim().isNotEmpty)
+                  ? send
+                  : null,
+              icon: const Icon(Icons.arrow_upward, size: 17),
+              label: Text(
+                unsent != null
+                    ? tr('重试原消息', 'Retry message')
+                    : tr('发送', 'Send'),
               ),
-            );
-          },
+            ),
+          ),
         ),
       ],
     );
@@ -2989,10 +2952,9 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
               ),
             if (desktop)
               compactIcon(
-                selected: leftOpen,
                 tooltip: leftOpen
-                    ? tr('隐藏项目与会话 (⌘⌥1)', 'Hide projects (⌘⌥1)')
-                    : tr('显示项目与会话 (⌘⌥1)', 'Show projects (⌘⌥1)'),
+                    ? tr('隐藏项目与会话', 'Hide projects')
+                    : tr('显示项目与会话', 'Show projects'),
                 action: _toggleLeft,
                 icon: leftOpen
                     ? Icons.view_sidebar_outlined
@@ -3057,92 +3019,45 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
                 desktop: true,
               ),
             if (desktop)
-              MergeSemantics(
-                child: Semantics(
-                  selected: wide ? rightOpen : tab == 2,
-                  label: widget.fresh
+              Semantics(
+                selected: wide ? rightOpen : tab == 2,
+                label: !widget.fresh
+                    ? tr(
+                        '审批待核实，上次已知 $pendingCount 条',
+                        'Approval status unconfirmed, $pendingCount last known',
+                      )
+                    : null,
+                child: Tooltip(
+                  message: !widget.fresh
                       ? tr(
-                          '审批，待处理 $pendingCount 条',
-                          'Approvals, $pendingCount pending',
+                          '审批状态待核实 · 上次已知 $pendingCount 条 · 点击查看面板',
+                          'Approval status unconfirmed · $pendingCount last known · Open panel',
                         )
-                      : tr(
-                          '审批待核实，上次已知 $pendingCount 条',
-                          'Approval status unconfirmed, $pendingCount last known',
-                        ),
-                  hint: '⌘⌥2',
-                  child: Tooltip(
-                    message: [
-                      if (!widget.fresh)
-                        tr(
-                          '审批状态待核实 · 上次已知 $pendingCount 条',
-                          'Approval status unconfirmed · $pendingCount last known',
-                        )
-                      else
-                        tr(
-                          '待审批 $pendingCount 条',
-                          '$pendingCount pending approvals',
-                        ),
-                      (wide ? rightOpen : tab == 2)
-                          ? tr('隐藏审批面板 (⌘⌥2)', 'Hide approvals (⌘⌥2)')
-                          : tr('显示审批面板 (⌘⌥2)', 'Show approvals (⌘⌥2)'),
-                    ].join(' · '),
-                    excludeFromSemantics: true,
-                    child: TextButton(
-                      key: const ValueKey('axis-workspace-approval-toggle'),
-                      style: compactTextStyle(desktop: true).copyWith(
-                        minimumSize: const WidgetStatePropertyAll(Size(32, 32)),
-                        backgroundColor: WidgetStatePropertyAll(
-                          widget.fresh && pendingCount > 0
-                              ? colors.tertiaryContainer
-                              : (wide ? rightOpen : tab == 2)
-                              ? colors.surfaceContainerHigh
-                              : Colors.transparent,
-                        ),
-                        foregroundColor: WidgetStatePropertyAll(
-                          widget.fresh && pendingCount > 0
-                              ? colors.onTertiaryContainer
-                              : colors.onSurfaceVariant,
-                        ),
+                      : (wide ? rightOpen : tab == 2)
+                      ? tr('隐藏审批面板', 'Hide approvals')
+                      : tr('显示审批面板', 'Show approvals'),
+                  child: TextButton.icon(
+                    key: const ValueKey('axis-workspace-approval-toggle'),
+                    style: compactTextStyle(desktop: true).copyWith(
+                      backgroundColor: WidgetStatePropertyAll(
+                        widget.fresh && pendingCount > 0
+                            ? colors.tertiaryContainer
+                            : (wide ? rightOpen : tab == 2)
+                            ? colors.surfaceContainerHigh
+                            : Colors.transparent,
                       ),
-                      onPressed: () => _toggleRight(wide),
-                      child: ExcludeSemantics(
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              widget.fresh
-                                  ? ((wide ? rightOpen : tab == 2)
-                                        ? Icons.fact_check
-                                        : Icons.fact_check_outlined)
-                                  : ((wide ? rightOpen : tab == 2)
-                                        ? Icons.help
-                                        : Icons.help_outline),
-                              size: 17,
-                            ),
-                            if (!widget.fresh) ...[
-                              const SizedBox(width: 4),
-                              Text(
-                                tr(
-                                  '审批待核实 · 上次 $pendingCount',
-                                  'Unconfirmed · last $pendingCount',
-                                ),
-                              ),
-                            ] else if (pendingCount > 0) ...[
-                              const SizedBox(width: 4),
-                              Text(
-                                '$pendingCount',
-                                key: const ValueKey(
-                                  'axis-workspace-approval-count',
-                                ),
-                                style: type.labelMedium?.copyWith(
-                                  fontWeight: FontWeight.w700,
-                                ),
-                              ),
-                            ],
-                          ],
-                        ),
+                      foregroundColor: WidgetStatePropertyAll(
+                        widget.fresh && pendingCount > 0
+                            ? colors.onTertiaryContainer
+                            : colors.onSurfaceVariant,
                       ),
                     ),
+                    onPressed: () => _toggleRight(wide),
+                    icon: Icon(
+                      widget.fresh ? Icons.rule : Icons.help_outline,
+                      size: 17,
+                    ),
+                    label: Text('${tr('审批', 'Approvals')} ($pendingCount)'),
                   ),
                 ),
               ),
@@ -3227,9 +3142,7 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
             if (widget.onPreferences != null && !bottomSettings)
               compactIcon(
                 key: const ValueKey('axis-workspace-mobile-settings'),
-                tooltip: widget.integratedMacChrome
-                    ? tr('设置 (⌘,)', 'Settings (⌘,)')
-                    : tr('设置', 'Settings'),
+                tooltip: tr('设置 (⌘,)', 'Settings (⌘,)'),
                 action: widget.onPreferences,
                 icon: Icons.settings_outlined,
                 desktop: compactChrome,
@@ -3407,16 +3320,22 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
               if (showSettings) ...[
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 6),
-                  child: compactIcon(
-                    key: const ValueKey('axis-workspace-bottom-settings'),
-                    tooltip: widget.integratedMacChrome
-                        ? tr('设置 (⌘,)', 'Settings (⌘,)')
-                        : tr('设置', 'Settings'),
-                    action: widget.onPreferences,
-                    icon: Icons.settings_outlined,
-                    desktop: true,
-                    color: colors.onSurfaceVariant,
-                    iconSize: 17,
+                  child: Tooltip(
+                    message: tr('设置 (⌘,)', 'Settings (⌘,)'),
+                    child: TextButton.icon(
+                      key: const ValueKey('axis-workspace-bottom-settings'),
+                      style: compactTextStyle(desktop: true).merge(
+                        TextButton.styleFrom(
+                          foregroundColor: colors.onSurfaceVariant,
+                        ),
+                      ),
+                      onPressed: widget.onPreferences,
+                      icon: const Icon(Icons.settings_outlined, size: 16),
+                      label: Text(
+                        tr('设置', 'Settings'),
+                        style: type.labelMedium,
+                      ),
+                    ),
                   ),
                 ),
                 if (showModel)

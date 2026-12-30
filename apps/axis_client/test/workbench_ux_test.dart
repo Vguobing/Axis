@@ -1,5 +1,3 @@
-import 'dart:ui' show PointerDeviceKind, SemanticsAction;
-
 import 'package:axis_client/workbench.dart';
 import 'package:axis_client/preferences.dart';
 import 'package:axis_client/workspace_settings.dart';
@@ -163,135 +161,6 @@ Future<void> shortcut(WidgetTester tester, LogicalKeyboardKey key) async {
 
 void main() {
   testWidgets(
-    'desktop icon controls retain names, shortcuts and explicit activation',
-    (tester) async {
-      final semantics = tester.ensureSemantics();
-      var preferenceCalls = 0, sendCalls = 0;
-      await fixture(
-        tester,
-        const Size(1250, 850),
-        integratedMacChrome: true,
-        actions: [],
-        preferences: () => preferenceCalls++,
-        send: (_, _, _) async {
-          sendCalls++;
-          return const MutationOutcome.unknown();
-        },
-      );
-      final gear = find.byKey(const ValueKey('axis-workspace-bottom-settings'));
-      final approvals = find.byKey(
-        const ValueKey('axis-workspace-approval-toggle'),
-      );
-      final sendButton = find.byKey(const ValueKey('send'));
-      final input = find.byKey(const ValueKey('composer'));
-      expect(
-        find.descendant(of: gear, matching: find.text('设置')),
-        findsNothing,
-      );
-      expect(
-        find.descendant(of: approvals, matching: find.text('审批')),
-        findsNothing,
-      );
-      expect(
-        find.byKey(const ValueKey('axis-workspace-approval-count')),
-        findsNothing,
-      );
-      expect(
-        find.descendant(of: sendButton, matching: find.text('发送')),
-        findsNothing,
-      );
-      expect(tester.getSize(gear), const Size.square(32));
-      expect(tester.getSize(sendButton), const Size.square(36));
-      expect(tester.widget<FilledButton>(sendButton).onPressed, isNull);
-      expect(find.bySemanticsLabel('设置 (⌘,)'), findsOneWidget);
-      expect(find.bySemanticsLabel('审批，待处理 0 条'), findsOneWidget);
-      expect(find.bySemanticsLabel('发送'), findsOneWidget);
-      expect(
-        tester
-            .getSemantics(find.bySemanticsLabel('设置 (⌘,)'))
-            .getSemanticsData()
-            .hasAction(SemanticsAction.tap),
-        isTrue,
-      );
-      expect(
-        tester
-            .getSemantics(find.bySemanticsLabel('审批，待处理 0 条'))
-            .getSemanticsData()
-            .hasAction(SemanticsAction.tap),
-        isTrue,
-      );
-      expect(
-        tester
-            .getSemantics(find.bySemanticsLabel('发送'))
-            .getSemanticsData()
-            .hasAction(SemanticsAction.tap),
-        isFalse,
-      );
-
-      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
-      await mouse.addPointer(location: tester.getCenter(gear));
-      await tester.pumpAndSettle();
-      await tester.pump(const Duration(seconds: 2));
-      expect(find.text('设置 (⌘,)'), findsOneWidget);
-      expect(preferenceCalls, 0);
-      await mouse.moveTo(tester.getCenter(sendButton));
-      await tester.pumpAndSettle();
-      await tester.pump(const Duration(seconds: 2));
-      final tooltip = '发送 · 当前不可用 · 输入框内 Cmd+Enter / Shift+Enter · Enter 换行';
-      expect(find.text(tooltip), findsOneWidget);
-      expect(sendCalls, 0);
-      await mouse.removePointer();
-      await tester.pumpAndSettle();
-      await tester.tap(input);
-      await tester.enterText(input, '原消息');
-      await tester.pumpAndSettle();
-      await tester.tap(sendButton);
-      await tester.pumpAndSettle();
-      expect(sendCalls, 1);
-      expect(
-        find.descendant(of: sendButton, matching: find.text('重试原消息')),
-        findsOneWidget,
-      );
-      expect(
-        find.byWidgetPredicate(
-          (w) =>
-              w is Tooltip &&
-              w.message == '重试原消息 · 输入框内 Cmd+Enter / Shift+Enter · Enter 换行',
-        ),
-        findsOneWidget,
-      );
-      await tester.tap(gear);
-      await tester.pumpAndSettle();
-      expect(preferenceCalls, 1);
-      expect(sendCalls, 1);
-      expect(tester.takeException(), isNull);
-      semantics.dispose();
-    },
-  );
-
-  testWidgets(
-    'phone retains visible send and touch navigation without false Mac settings shortcut',
-    (tester) async {
-      await fixture(tester, const Size(390, 844), english: true, admin: false);
-      final gear = find.byKey(const ValueKey('axis-workspace-mobile-settings'));
-      expect(gear.hitTestable(), findsOneWidget);
-      expect(find.byTooltip('Settings'), findsOneWidget);
-      expect(find.byTooltip('Settings (⌘,)'), findsNothing);
-      expect(tester.getSize(gear).width, greaterThanOrEqualTo(44));
-      await tester.tap(find.text('Chat'));
-      await tester.pumpAndSettle();
-      final sendButton = find.byKey(const ValueKey('send'));
-      expect(
-        find.descendant(of: sendButton, matching: find.text('Send')),
-        findsOneWidget,
-      );
-      expect(tester.getSize(sendButton).height, greaterThanOrEqualTo(44));
-      expect(find.text('Approvals'), findsOneWidget);
-      expect(tester.takeException(), isNull);
-    },
-  );
-
-  testWidgets(
     'Mac integrated toolbar reserves traffic lights and remains one row',
     (tester) async {
       final menu = find.byKey(const ValueKey('axis-workspace-more-menu'));
@@ -314,7 +183,7 @@ void main() {
         tester.getRect(find.byTooltip('刷新主机')).left,
         greaterThan(tester.getRect(spacer).right),
       );
-      expect(find.text('审批待核实 · 上次 1'), findsOneWidget);
+      expect(find.text('审批 (1)'), findsOneWidget);
       expect(find.text('状态未知'), findsOneWidget);
       final bottomGear = find.byKey(
         const ValueKey('axis-workspace-bottom-settings'),
@@ -370,7 +239,7 @@ void main() {
       expect(route, findsOneWidget);
       expect(find.text('本地演练 · 未调用 AI'), findsNothing);
       final original = tester.getRect(gear);
-      await tester.tap(find.byTooltip('隐藏项目与会话 (⌘⌥1)'));
+      await tester.tap(find.byTooltip('隐藏项目与会话'));
       await tester.pumpAndSettle();
       expect(tester.getRect(gear), original);
       await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
@@ -426,32 +295,16 @@ void main() {
     (tester) async {
       await fixture(tester, const Size(1250, 850));
       expect(find.text('审批与结果'), findsOneWidget);
-      expect(
-        find.descendant(
-          of: find.byKey(const ValueKey('axis-workspace-approval-toggle')),
-          matching: find.text('1'),
-        ),
-        findsOneWidget,
-      );
-      await tester.tap(
-        find.byKey(const ValueKey('axis-workspace-approval-toggle')),
-      );
+      expect(find.text('审批 (1)'), findsOneWidget);
+      await tester.tap(find.text('审批 (1)'));
       await tester.pumpAndSettle();
       expect(find.text('审批与结果'), findsNothing);
-      expect(
-        find.descendant(
-          of: find.byKey(const ValueKey('axis-workspace-approval-toggle')),
-          matching: find.text('1'),
-        ),
-        findsOneWidget,
-      );
+      expect(find.text('审批 (1)'), findsOneWidget);
       expect(find.byKey(const ValueKey('composer')), findsOneWidget);
-      await tester.tap(
-        find.byKey(const ValueKey('axis-workspace-approval-toggle')),
-      );
+      await tester.tap(find.text('审批 (1)'));
       await tester.pumpAndSettle();
       expect(find.text('演练审批证据'), findsOneWidget);
-      await tester.tap(find.byTooltip('隐藏项目与会话 (⌘⌥1)'));
+      await tester.tap(find.byTooltip('隐藏项目与会话'));
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('workspace-search')), findsNothing);
       await shortcut(tester, LogicalKeyboardKey.keyF);
@@ -863,13 +716,7 @@ void main() {
       expect(find.byKey(const ValueKey('pending-one')), findsOneWidget);
       expect(find.byKey(const ValueKey('approved-one')), findsNothing);
       expect(find.byKey(const ValueKey('rejected-one')), findsNothing);
-      expect(
-        find.descendant(
-          of: find.byKey(const ValueKey('axis-workspace-approval-toggle')),
-          matching: find.text('1'),
-        ),
-        findsOneWidget,
-      );
+      expect(find.text('审批 (1)'), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('inspector-all')));
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('approved-one')), findsOneWidget);
@@ -893,13 +740,7 @@ void main() {
         unconfirmedDecisionIds: {'pending', 'uncertain', 'not-current'},
         approvalTile: (a) => Text(a['id'] as String),
       );
-      expect(
-        find.descendant(
-          of: find.byKey(const ValueKey('axis-workspace-approval-toggle')),
-          matching: find.text('2'),
-        ),
-        findsOneWidget,
-      );
+      expect(find.text('审批 (2)'), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('inspector-pending')));
       await tester.pumpAndSettle();
       expect(find.text('待处理 (2)'), findsOneWidget);

@@ -132,9 +132,7 @@ void main() {
       await tester.drag(projectsDivider, const Offset(90, 0));
       await tester.pumpAndSettle();
       final adjusted = width(tester, projectsPane);
-      await tester.tap(
-        find.byKey(const ValueKey('axis-workspace-approval-toggle')),
-      );
+      await tester.tap(find.text('审批 (1)'));
       await tester.pumpAndSettle();
       expect(approvalsPane, findsNothing);
       final saveCount = store.saves.length;
@@ -144,13 +142,7 @@ void main() {
       await menu(tester, '进入专注模式');
       expect(projectsPane, findsNothing);
       expect(approvalsPane, findsNothing);
-      expect(
-        find.descendant(
-          of: find.byKey(const ValueKey('axis-workspace-approval-toggle')),
-          matching: find.text('1'),
-        ),
-        findsOneWidget,
-      );
+      expect(find.text('审批 (1)'), findsOneWidget);
       expect(width(tester, chatPane), 1250);
       expect(tester.element(composerFinder), same(chatElement));
       expect(store.saves, hasLength(saveCount));
@@ -161,9 +153,7 @@ void main() {
         tester.widget<TextField>(composerFinder).controller!.text,
         '专注模式草稿',
       );
-      await tester.tap(
-        find.byKey(const ValueKey('axis-workspace-approval-toggle')),
-      );
+      await tester.tap(find.text('审批 (1)'));
       await tester.pumpAndSettle();
       expect(width(tester, approvalsPane), 300);
       await menu(tester, '恢复默认布局');
@@ -203,15 +193,11 @@ void main() {
       tester.view.physicalSize = const Size(900, 850);
       await tester.pumpAndSettle();
       expect(approvalsDivider, findsNothing);
-      await tester.tap(
-        find.byKey(const ValueKey('axis-workspace-approval-toggle')),
-      );
+      await tester.tap(find.text('审批 (1)'));
       await tester.pumpAndSettle();
       expect(find.text('审批与结果'), findsOneWidget);
       expect(composerFinder, findsNothing);
-      await tester.tap(
-        find.byKey(const ValueKey('axis-workspace-approval-toggle')),
-      );
+      await tester.tap(find.text('审批 (1)'));
       await tester.pumpAndSettle();
       expect(
         tester.widget<TextField>(composerFinder).controller!.text,
@@ -261,9 +247,7 @@ void main() {
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
       await tester.pumpAndSettle();
       expect(width(tester, projectsPane), 254);
-      await tester.tap(
-        find.byKey(const ValueKey('axis-workspace-approval-toggle')),
-      );
+      await tester.tap(find.text('审批 (1)'));
       await tester.pumpAndSettle();
       expect(store.value!.rightOpen, isFalse);
       await tester.pumpWidget(const SizedBox());
@@ -271,9 +255,7 @@ void main() {
       await fixture(tester, const Size(1250, 850), layoutStore: store);
       expect(width(tester, projectsPane), 254);
       expect(approvalsPane, findsNothing);
-      await tester.tap(
-        find.byKey(const ValueKey('axis-workspace-approval-toggle')),
-      );
+      await tester.tap(find.text('审批 (1)'));
       await tester.pumpAndSettle();
       expect(width(tester, approvalsPane), 300);
       expect(tester.takeException(), isNull);
@@ -294,9 +276,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(width(tester, projectsPane), widthAfter);
       store.failSave = true;
-      await tester.tap(
-        find.byKey(const ValueKey('axis-workspace-approval-toggle')),
-      );
+      await tester.tap(find.text('审批 (1)'));
       await tester.pumpAndSettle();
       expect(approvalsPane, findsNothing);
       expect(composerFinder, findsOneWidget);
