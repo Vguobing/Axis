@@ -6,7 +6,7 @@
 
 配置 `routeDomain`, `controlHost`, `outerTlsFingerprint` 只能来自未来本机和客户端的受信配置/签名发行，不接受二维码或普通请求自行改写。两个 DNS 名必须为独立命名空间：`controlHost` 不等于 routeDomain，也不处于其子域中。只允许小写 ASCII canonical DNS label，不使用 IP、wildcard、Unicode/IDNA、尾点、local/localhost/onion。示例全为预留 `.example`，不向网络解析。
 
-scope exact `{v:1,routeId,endpoint,innerTlsFingerprint,runtimeId,journalId}`。routeId 为 128-bit 随机非零小写 hex，不是令牌、不授予访问权；endpoint 必须逐字为 `https://<routeId>.<trusted routeDomain>:443`，显式 443，不接受别名、通配、明文、userinfo、query、fragment、额外路径、URI 编码或缺省端口拼写。内层 leaf SHA256 pin 与外层控制 TLS pin 必须不同；`expectedWANInnerDNS` 导出唯一期望 DNS SAN，但**实际证书解析、SAN/信任/TLS 仍未实现**。内层证书由 Mac 所有，私钥不可交中继。
+scope exact `{v:1,routeId,endpoint,innerTlsFingerprint,runtimeId,journalId}`。routeId 为 128-bit 随机非零小写 hex，不是令牌、不授予访问权；endpoint 必须逐字为 `https://<routeId>.<trusted routeDomain>:443`，显式 443，不接受别名、通配、明文、userinfo、query、fragment、额外路径、URI 编码或缺省端口拼写。内层 leaf SHA256 pin 与外层控制 TLS pin 必须不同；`expectedWANInnerDNS` 导出唯一期望 DNS SAN。独立 Swift 候选现已在临时合成证书上验证 DER SAN/有效期/leaf pin 和私有 SecTrust；**未接实际 TLS 对端或生产证书管理**。内层证书由 Mac 所有，私钥不可交中继。
 
 外层控制同样固定 `https://<trusted controlHost>:443`。下一步考虑 bounded ClientHello/SNI 直通：phone 用标准 TLS 到唯一 route DNS，relay 转发密文字节；host 先经独立 TLS 注册再附着专属 Mac loopback HTTPS bridge。relay 可观察 route/时间/大小，不能据此取得业务权限。不是以 route 字符串代替授权；DNS IP 变化不是身份变化，route/域名/inner certificate pin 变化必须显式重新确认。
 
@@ -25,6 +25,6 @@ scope exact `{v:1,routeId,endpoint,innerTlsFingerprint,runtimeId,journalId}`。r
 
 ## 核验与参考
 
-`services/relay/wan_scope_contract.mjs` + `apps/axis_client/lib/wan_scope_contract.dart` 是独立纯 contract；`node --test tests/wan_scope_contract.test.mjs` 通过实际 Dart CLI 与 Node 比较完整 transcript bytes、digest/MAC 及严格拒绝向量。没有使用真实 key、DNS、网络或 TLS；native Swift DNS/SAN/channel 与实际部署是独立下一步。
+`services/relay/wan_scope_contract.mjs` + `apps/axis_client/lib/wan_scope_contract.dart` 是独立纯 contract；`node --test tests/wan_scope_contract.test.mjs` 通过实际 Dart CLI 与 Node 比较完整 transcript bytes、digest/MAC 及严格拒绝向量。没有使用真实 key、DNS、网络或 TLS；`AxisWANSyntheticScope.swift` 纯 Swift 候选及 `tests/native_wan_scope_contract.test.mjs` 通过 Node/Dart/Swift 同一字节/摘要/HMAC正反向一致性、真实临时自签DER证书正/反验收（exact唯一 DNS SAN、拒 CN fallback、wildcard、重复或额外 SAN、IP/URI、错误大小写、pin、有效期、CA、缺或不匹配 EKU、截断 DER）。严格 DER仅允许证书唯一 DNS SAN、显式 CA:false 和单一 serverAuth EKU，随后用独立 SecTrust SSL DNS policy/pinned leaf anchor/no network fetch，不更改系统信任。实际 iPhoneOS arm64 SDK typecheck 通过；该文件尚未注册 Runner target，非 iPhone runtime 或网络证明。native channel、真实 endpoint/cert 签发/轮换、TLS handshake、信任取消与实际部署仍为独立门。
 
 仅设计参考：本机 Orca 源码 `stablyai/orca` revision `392dfc48ba07cee8aadec3bd084bc99389529d92`，MIT（Copyright 2026 Lovecast Inc.），核对根 LICENSE。`src/shared/remote-runtime/relay/client/relay-e2ee-link.ts` 内外层凭据分离；`paired-e2ee-v2-physical-channel.ts` 有界队列与状态；`cloud/packages/relay-contract/src/protocol-limits.ts` admission/TTL/heartbeat；`cloud/apps/relay-edge/src/splice-relay.ts` slot隔离。未复制源代码、品牌或服务地址、凭据。Orca 自身 WebSocket/E2EE、Cloudflare Durable Object/Postgres/JWT 等依赖与 Axis 标准 TLS/SQLite/Flutter 不兼容整体移植；其 pairing-ticket 失败回退旧 code 也不符合 Axis 失败关闭。故仅借鉴边界，不复用其云服务，不承诺同等实际网络能力。
