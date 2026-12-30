@@ -49,3 +49,7 @@
 ### 11:40 主机 opt-in 生命周期与管理员 proof
 
 真实 disposable host 验证通过：默认 `enableEnrollmentV2:false`（实际 CLI、旧启动路径未启用），显式可信配置才能宣告 remote-control-v2。本机 HMAC proof 仍绑定 runtime/journal/instance/nonce/action/params；prepare-v2 [true,2] 必须已关闭远程监听、当期 admin 确认、实际 runtime OS lock 和一致私有 VACUUM INTO 0600备份、fsync 文件/目录后才迁移；start v2 [interface,address,port,true,2]、invite v2 [true,2,mode,target] 精确绑定。迁移/备份失败不生成 marker/table，已消费 proof 不能重用；已迁移 journal 拒绝退回 v1，即使下次 default-disabled 也不隐式降级。真正回滚只能受控使用预迁移备份，已在独立副本证明旧 v1 仍可用；旧二进制降级防护、真正迁移/回滚批准和生产发布待验。默认 v1 请求/状态和常规首启不变，helper 显式依赖清单增加必要模块，未实际重新安装或开真实 v2 listener。根复跑75/75相关 Node tests（6新 lifecycle/control + 前述 durable/pair/transport/旧 v1/packaging）。
+
+### 11:41 Dart 版本/设备签发时间严格契约
+
+新独立 remote_enrollment_v2.dart + test：严格 compact JSON（roundtrip 拒绝重键、精确字段/版本/类型与合法 v4 actor/base64url）、显式 v2 capability/已核验 native pin scope、先已知身份/一次性显式请求、旧 bearer 仅 exact legacy bind path、同 actor rotate/bind 保持创建时间，credentialIssuedAt+24h 分开、scope/原生公钥指纹/凭据记录核对；拒绝未知/降级/自动重新配对。负责人复跑6/6 PASS，Node 固定向量与 Dart digest/fingerprint 一致。未替代真实 native P-256 验证/TLS attestation、实际已认证 actor snapshot、持久化/UI，未接 production wire。
