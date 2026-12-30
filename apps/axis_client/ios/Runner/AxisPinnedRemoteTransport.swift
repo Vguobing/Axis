@@ -392,7 +392,12 @@ private final class AxisPinnedRemoteOperation: NSObject, URLSessionDataDelegate,
         config.httpShouldSetCookies = false
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         config.httpMaximumConnectionsPerHost = 1
-        config.waitsForConnectivity = false
+        // A first iOS local-network permission prompt can precede usable
+        // connectivity. Only public, side-effect-free identity/health GETs
+        // may wait for it, within the existing operation deadline. Never
+        // wait/replay a pairing or other mutation for connectivity.
+        config.waitsForConnectivity = request.httpMethod == "GET" &&
+            ["/api/remote/identity", "/api/health"].contains(request.url?.path ?? "")
         config.timeoutIntervalForRequest = timeout
         config.timeoutIntervalForResource = timeout
         config.tlsMinimumSupportedProtocolVersion = .TLSv12

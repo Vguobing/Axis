@@ -175,3 +175,10 @@
 - 用户实际点击扫码后黑屏立即返回，Mac 临时私网监听已实际开启（未证明配对成功）。独立原生复查确认 Flutter iOS engine 的 presenting controller `viewDidDisappear` 发 paused，Dart 正确将真实后台当离开并取消扫码；原 `.fullScreen` 误触发该链。改 `.overFullScreen` 仍保持全屏不透明相机页，保留真实 app/scene 后台取消、失焦掩蔽、权限及一次性邀请确认；实机修复结果仍待用户重新打开扫码页验证。
 - 扫码入口旁新增正在打开、相机权限/中断/无法展示/无效 QR 四类本地化可见反馈；不打印原生私密错误详情或邀请，不自动重试/配对。Flutter 静态分析无问题，17 项相关组件回归通过（含 390×844 可见错误及旧真后台迟到丢弃），Swift QR gate/preview/text 与 plist 检查通过。
 - 最新 iOS Release 编译、原已授权设备/原 profile 签名、strict 校验、同原 entitlement/bundle/相机资源验证均成功；已按同一 bundle ID 原位更新此前有线实体 iPhone，并过滤应用清单确认安装成功，保留旧候选，未镜像或读取手机其他内容。Mac 安装不变。先验收相机页稳定，再使用新一次性二维码；双向消息、A0/B1、历史/重连与临时监听安全关闭仍未完成。
+
+## 2026-12-30 09:44–09:51 CST · 实际扫码通过，配对预检诊断
+- 用户确认修复版实体 iPhone 真实扫码已 OK；点击配对并连接后得到泛化「无法确认主机状态」。本机管理 proof + journal 验证通过，私网监听仍 active，授权设备清单过滤 remote=0，未看到新配对成功。独立直连 TCP 与使用原公开证书/精确 pin 的 Node HTTPS health=200；同 iOS Swift 源码编译的 Mac CLI 对该实际私网健康读取却 deadline（Mac CLI 环境，不代表手机），因此不能宣称是路由/权限/证书任一已确诊。让用户确认 iPhone 本地网络权限及同一 Wi-Fi。未重发 POST 或生成/读取真实邀请、未修改网络。
+- Apple TN3179（https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy）说明首次本地网络权限可能在用户回应前失败；独立原生复查建议只对公开 identity/health GET 允许 waitsForConnectivity，保留原 deadline、TLS pin/SAN/EKU/身份和不重放 POST；实际权限弹窗/原因仍需真机验证。Dart 显示明确预检、未知配对提交、已接受但同步未完成的不同提示；只在确定从未尝试配对 POST、网络失败/超时且邀请仍有效的情况下保留原遮挡字段及到期清理，必须用户主动再次点击。真实后台清理、未知提交不保留/不自动重试、原凭据安全不变。
+- 39项 Flutter 相关回归通过（3新增覆盖第二次身份预检、POST不确定、已配对但同步失败），静态分析无问题；12项独立真实 Apple TLS 合成回环全部通过（包含失联/取消迅速关闭、错 pin/SAN/EKU、数据不重放），原生 channel/scope脚本通过。待重新编译签名与实体 iPhone 更新；扫码已验，配对及真实同步未验。
+
+- 09:53 补充：用新只读等待策略的同一 Swift 实现临时诊断副本访问实际已授权 Mac 私网身份 GET，看到 TLS challenge、pin 和系统信任通过，HTTP 响应及一次交易，无敏感内容输出，精确 identity 验证通过；与此前 Mac Swift deadline 不同，但不能仅凭前后两次断定原因。实际新 iOS Release/Xcode 原签名/strict/原 profile 和 entitlement/bundle 检查通过，同一有线 iPhone 原位安装并核实应用清单；原版保留。待用户明确确认本地网络权限与真实配对。

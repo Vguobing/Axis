@@ -316,6 +316,28 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
     setState(() => _scanNotice = message);
   }
 
+  // The invite stays only in the existing obscured, in-memory field. This is
+  // used after an explicit scan or a definitely pre-POST network failure.
+  void _stageInvitation(RemoteInvitation invitation, int generation) {
+    _invite.text = jsonEncode(invitation.toJson());
+    setState(() => _scanned = true);
+    _scanExpiry?.cancel();
+    _scanExpiry = Timer(
+      Duration(milliseconds: invitation.expiresAt - _clock()),
+      () {
+        if (!mounted || !_scanned || generation != _scanGeneration) return;
+        _forgetScanned();
+        _invite.clear();
+        _sayScanError(
+          tr(
+            '邀请已过期，请在 Mac 生成新的邀请。',
+            'Invitation expired. Generate a new one on Mac.',
+          ),
+        );
+      },
+    );
+  }
+
   Future<void> _scanInvite() async {
     if (_busy || _connected || !mounted) return;
     final generation = ++_scanGeneration, epoch = _epoch;
@@ -339,24 +361,7 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
       final invitation = parseRemoteInvitation(text, now: _clock());
       // Reuse the same exact parser/format as pasted invitations. Store only
       // in the existing obscured controller, never in a notice or log.
-      _invite.text = jsonEncode(invitation.toJson());
-      setState(() => _scanned = true);
-      // Never leave an expired scanned secret staged in the login field.
-      // A manual edit cancels this timer, so it cannot erase a pasted code.
-      _scanExpiry = Timer(
-        Duration(milliseconds: invitation.expiresAt - _clock()),
-        () {
-          if (!mounted || !_scanned || generation != _scanGeneration) return;
-          _forgetScanned();
-          _invite.clear();
-          _sayScanError(
-            tr(
-              '扫描的邀请已过期，请生成新的邀请。',
-              'The scanned invitation expired. Generate a new one.',
-            ),
-          );
-        },
-      );
+      _stageInvitation(invitation, generation);
     } on TimeoutException {
       if (current()) {
         await _cancelNativeScan();
@@ -449,12 +454,53 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
     await _serial<void>((epoch) async {
       final session = widget.sessionFactory(invite.scope);
       _install(session);
-      await session.open();
-      if (!_current(epoch, session)) {
-        await session.close();
+      RemoteResponse pair;
+      try {
+        await session.open();
+        if (!_current(epoch, session)) {
+          await session.close();
+          return;
+        }
+        pair = await session.pair(invite, name: name);
+      } catch (error) {
+        if (!_current(epoch, session)) return;
+        final submitted = session.pairingMayHaveBeenSubmitted;
+        final code = error is RemoteTransportException ? error.code : '';
+        final retryablePreflight =
+            !submitted &&
+            (code == 'network_denied' || code == 'deadline') &&
+            invite.isLiveAt(_clock());
+        final notice = submitted
+            ? tr(
+                '配对结果尚未确认。请在 Mac 的手机与设备中检查是否出现新设备，不要重复原请求。',
+                'Pairing result unconfirmed. Check your Mac’s device list; do not repeat the original request.',
+              )
+            : switch (code) {
+                'network_denied' || 'deadline' => tr(
+                  '尚未发送配对请求：连接 Mac 失败或超时。请检查本地网络权限和同一 Wi-Fi，再手动连接。',
+                  'Pairing was not sent: connection to Mac failed or timed out. Check local-network permission and the same Wi-Fi, then connect manually.',
+                ),
+                'trust_denied' || 'identity_denied' || 'redirect_denied' => tr(
+                  '尚未发送配对请求：无法验证 Mac 的加密身份。请核对 Mac，重新生成邀请。',
+                  'Pairing was not sent: Mac’s encrypted identity could not be verified. Check your Mac and generate a new invitation.',
+                ),
+                'invitation_expired' => tr(
+                  '尚未发送配对请求：邀请已过期，请重新生成。',
+                  'Pairing was not sent: invitation expired. Create a new one.',
+                ),
+                _ => tr(
+                  '尚未发送配对请求：连接预检失败，请核对 Mac 后重新生成邀请。',
+                  'Pairing was not sent: connection preflight failed. Check your Mac and create a new invitation.',
+                ),
+              };
+        await _failed(epoch, message: notice);
+        if (retryablePreflight &&
+            _current(epoch) &&
+            invite.isLiveAt(_clock())) {
+          _stageInvitation(invite, ++_scanGeneration);
+        }
         return;
       }
-      final pair = await session.pair(invite, name: name);
       if (!_current(epoch, session)) return;
       if (pair.status != 201) {
         await _failed(
@@ -476,7 +522,20 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
         'expiresAt': device['expiresAt'],
         'token': pair.body['token'],
       }, now: _clock());
-      await _acceptState(epoch, session, await session.state());
+      try {
+        await _acceptState(epoch, session, await session.state());
+      } catch (_) {
+        if (_current(epoch, session)) {
+          await _failed(
+            epoch,
+            message: tr(
+              'Mac 已接受配对，但会话同步未完成。请在 Mac 检查设备列表；不要重复原邀请。',
+              'Mac accepted pairing, but session sync failed. Check the device list on Mac; do not repeat the invitation.',
+            ),
+          );
+        }
+        return;
+      }
       if (!_current(epoch, session)) return;
       _temporary = record;
       if (remember) {
@@ -1196,8 +1255,8 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
                 padding: const EdgeInsets.only(top: 8),
                 child: Text(
                   tr(
-                    '已扫描：$endpoint。确认是你的 Mac 后再配对。',
-                    'Scanned: $endpoint. Confirm this is your Mac before pairing.',
+                    '已识别邀请：$endpoint。确认是你的 Mac 后再配对。',
+                    'Invitation recognized: $endpoint. Confirm this is your Mac before pairing.',
                   ),
                   key: const ValueKey('remote-scanned-endpoint'),
                   style: theme.textTheme.bodySmall,
@@ -1241,6 +1300,22 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
                   : _pair,
               child: Text(tr('配对并连接', 'Pair and connect')),
             ),
+            if (_notice.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Semantics(
+                  liveRegion: true,
+                  child: Text(
+                    _notice,
+                    key: const ValueKey('remote-connection-notice'),
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: _informational
+                          ? theme.colorScheme.onSurface
+                          : theme.colorScheme.error,
+                    ),
+                  ),
+                ),
+              ),
             if (temporary)
               OutlinedButton(
                 key: const ValueKey('remote-restore-temporary'),
@@ -1257,15 +1332,7 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
               onPressed: _busy ? null : _forget,
               child: Text(tr('忘记本机授权', 'Forget local authorization')),
             ),
-            if (_notice.isNotEmpty)
-              Text(
-                _notice,
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: _informational
-                      ? theme.colorScheme.onSurface
-                      : theme.colorScheme.error,
-                ),
-              ),
+
             if (_busy)
               const Padding(
                 padding: EdgeInsets.only(top: 12),

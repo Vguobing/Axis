@@ -333,6 +333,108 @@ void main() {
   });
 
   testWidgets(
+    'preflight deadline retains a live invitation for explicit retry only',
+    (tester) async {
+      final fixture = _Fixture();
+      final original = fixture.wire.onRequest!;
+      var identities = 0;
+      fixture.wire.onRequest = (call) {
+        if (call.path == f.identityPath && ++identities == 2) {
+          throw const RemoteTransportException('deadline');
+        }
+        return original(call);
+      };
+      await fixture.pump(tester);
+      final field = find.byKey(const ValueKey('remote-invitation'));
+      final button = find.byKey(const ValueKey('remote-pair'));
+      await tester.enterText(field, _inviteText);
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(button);
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+      expect(fixture.wire.calls.where((c) => c.path == f.pairPath), isEmpty);
+      expect(tester.widget<TextField>(field).controller!.text, _inviteText);
+      expect(tester.widget<FilledButton>(button).onPressed, isNotNull);
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('remote-connection-notice')),
+      );
+      expect(find.textContaining('尚未发送配对请求：连接 Mac 失败或超时'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 1));
+      expect(fixture.wire.calls.where((c) => c.path == f.pairPath), isEmpty);
+      await tester.ensureVisible(button);
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+      expect(
+        fixture.wire.calls.where((c) => c.path == f.pairPath),
+        hasLength(1),
+      );
+      expect(find.byKey(const ValueKey('composer')), findsOneWidget);
+    },
+  );
+
+  testWidgets('unknown pairing POST cannot reuse invitation or auto retry', (
+    tester,
+  ) async {
+    final fixture = _Fixture();
+    final original = fixture.wire.onRequest!;
+    fixture.wire.onRequest = (call) {
+      if (call.path == f.pairPath) {
+        throw const RemoteTransportException('network_denied');
+      }
+      return original(call);
+    };
+    await fixture.pump(tester);
+    final field = find.byKey(const ValueKey('remote-invitation'));
+    final button = find.byKey(const ValueKey('remote-pair'));
+    await tester.enterText(field, _inviteText);
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(button);
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    expect(fixture.wire.calls.where((c) => c.path == f.pairPath), hasLength(1));
+    expect(tester.widget<TextField>(field).controller!.text, isEmpty);
+    expect(tester.widget<FilledButton>(button).onPressed, isNull);
+    await tester.ensureVisible(
+      find.byKey(const ValueKey('remote-connection-notice')),
+    );
+    expect(find.textContaining('配对结果尚未确认'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 1));
+    expect(fixture.wire.calls.where((c) => c.path == f.pairPath), hasLength(1));
+  });
+
+  testWidgets(
+    'verified pairing followed by failed state read reports sync failure',
+    (tester) async {
+      final fixture = _Fixture();
+      final original = fixture.wire.onRequest!;
+      fixture.wire.onRequest = (call) {
+        if (call.path == f.statePath) {
+          throw const RemoteTransportException('deadline');
+        }
+        return original(call);
+      };
+      await fixture.pump(tester);
+      final field = find.byKey(const ValueKey('remote-invitation'));
+      final button = find.byKey(const ValueKey('remote-pair'));
+      await tester.enterText(field, _inviteText);
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(button);
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+      expect(
+        fixture.wire.calls.where((c) => c.path == f.pairPath),
+        hasLength(1),
+      );
+      expect(tester.widget<TextField>(field).controller!.text, isEmpty);
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('remote-connection-notice')),
+      );
+      expect(find.textContaining('Mac 已接受配对，但会话同步未完成'), findsOneWidget);
+      expect(fixture.credentials.saves, 0);
+    },
+  );
+
+  testWidgets(
     '390px explicit pair defaults off, no stored credential read, send and reject use durable gate',
     (tester) async {
       final fixture = _Fixture();

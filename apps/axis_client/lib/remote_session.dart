@@ -112,6 +112,9 @@ final class RemoteSession {
   bool get isClosed => _closed;
   bool get isOpen => _opened && !_closed;
   bool get isBusy => _busy;
+  // Conservatively true from immediately before the first pairing POST; stays
+  // true even after close. False guarantees this session did not send a pair.
+  bool get pairingMayHaveBeenSubmitted => _pairAttempted;
 
   void _checkEpoch(int epoch) {
     if (_closed || epoch != _epoch) _fail('closed');

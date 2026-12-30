@@ -37,3 +37,7 @@
 详细记录：[CURRENT](../CURRENT.md)、[路线](ROADMAP.md)、[最新工作日志](work-log/2026-12-30.md)。
 
 **09:34 实机补充**：用户发现 iPhone 扫码黑屏即退，已修正原生全屏 lifecycle 冲突，17项定向测试及 Swift QR 检查通过；原签名的修复版已实际原位更新实体 iPhone。待用户确认新相机页稳定、扫码、双向演练及临时网络关闭；未称配对完成。
+
+**09:51 实机补充**：新扫码页真实扫码已通过；配对尚未成功，主机验证及严格证书 Node health=200，Mac Swift 私网只读探针 deadline。已改预检等待/阶段提示及确定未提交的手动重试，39 Flutter+12真实合成原生 TLS 通过；等待实体机再次验证。
+
+- 09:53 补充：用新只读等待策略的同一 Swift 实现临时诊断副本访问实际已授权 Mac 私网身份 GET，看到 TLS challenge、pin 和系统信任通过，HTTP 响应及一次交易，无敏感内容输出，精确 identity 验证通过；与此前 Mac Swift deadline 不同，但不能仅凭前后两次断定原因。实际新 iOS Release/Xcode 原签名/strict/原 profile 和 entitlement/bundle 检查通过，同一有线 iPhone 原位安装并核实应用清单；原版保留。待用户明确确认本地网络权限与真实配对。
