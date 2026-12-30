@@ -63,6 +63,7 @@ enum AxisLocalProviderRefreshOutcome:Sendable,Equatable{
         dependencies=Dependencies(ledger:ledger,policy:policy,vault:vault,broker:broker,clock:clock)
     }
     var availability:AxisLocalProviderAvailability{closed || dependencies==nil ? .unavailable:.ready}
+    var authoritativeScope:AxisLocalProviderScope?{closed ? nil:dependencies?.ledger.scope}
     private func ready()throws->Dependencies{
         guard !closed,foreground,let dependencies else{throw AxisLocalProviderError.unavailable};return dependencies
     }

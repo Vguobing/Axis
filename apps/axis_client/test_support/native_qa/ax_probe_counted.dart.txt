@@ -1,0 +1,300 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/semantics.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart' hide Text;
+import 'package:material_ui/material_ui.dart';
+
+import 'axis_api.dart';
+import 'axis_theme.dart';
+import 'main.dart' as product;
+import 'mutation_recovery.dart';
+import 'preferences.dart';
+import 'workbench.dart';
+import 'workspace_layout.dart';
+
+void phase(String value) => stdout.writeln('SYNTHETIC_AX $value');
+
+class _Appearance implements AppearanceStore {
+  @override
+  Future<AxisAppearance?> load() async {
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    return const AxisAppearance(themeMode: ThemeMode.light, english: true);
+  }
+
+  @override
+  Future<bool> save(AxisAppearance value) async => true;
+}
+
+// Deny all unexpected HTTP operations instead of inheriting the real client.
+class _NeverHttp implements HttpClient {
+  @override
+  dynamic noSuchMethod(Invocation invocation) {
+    if (invocation.memberName == const Symbol('connectionTimeout=') ||
+        invocation.memberName == const Symbol('findProxy=') ||
+        invocation.memberName == #close)
+      return null;
+    throw StateError('Unexpected synthetic HTTP access');
+  }
+}
+
+class _FakeApi extends AxisApi {
+  _FakeApi(String address) : super(address, client: _NeverHttp());
+  @override
+  Future<Json> health() async {
+    phase('fake-health-request');
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    return {
+      'protocol': 1,
+      'mode': 'local-demo-marker',
+      'capabilities': ['host-proof-v1'],
+    };
+  }
+
+  @override
+  void close() {}
+}
+
+class _Layout implements WorkspaceLayoutStore {
+  @override
+  Future<WorkspaceLayout?> load() async => WorkspaceLayout.defaults;
+  @override
+  Future<void> save(WorkspaceLayout layout) async {}
+}
+
+Future<void> wait([int ms = 400]) =>
+    Future<void>.delayed(Duration(milliseconds: ms));
+
+const _axChannel = MethodChannel('axis/qa-ax');
+int _lastUpdates = 0;
+Future<void> axPhase(String name) async {
+  await _axChannel.invokeMapMethod<String, dynamic>('ensure');
+  await wait(180);
+  final current = await _axChannel.invokeMapMethod<String, dynamic>('check');
+  phase(
+    '$name native-enabled=${current?['enabled'] == true} root=${current?['root'] == true} updates=${current?['updates']} observer=${current?['observer'] == true} platform=${WidgetsBinding.instance.platformDispatcher.semanticsEnabled}',
+  );
+  if (current?['enabled'] != true || current?['observer'] != true) {
+    phase('native-flags-not-proven');
+    await stdout.flush();
+    exit(6);
+  }
+  _lastUpdates = current?['updates'] as int? ?? 0;
+}
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  final handle = SemanticsBinding.instance.ensureSemantics();
+  phase('framework-semantics-${SemanticsBinding.instance.semanticsEnabled}');
+  final mode = Platform.environment['AXIS_AX_MODE'] ?? 'cold';
+  if (mode == 'cold') {
+    runApp(
+      product.AxisApp(
+        integratedMacChrome: true,
+        useNativeCredential: true,
+        initialAddress: 'http://127.0.0.1:61001',
+        appearanceStore: _Appearance(),
+        apiFactory: _FakeApi.new,
+        autoLaunchLocalHost: true,
+        requireManagedHostProof: true,
+      ),
+    );
+    await wait(1000);
+    await axPhase('cold-start');
+    await wait(3000);
+    await axPhase('cold-settled');
+  } else if (mode == 'connection') {
+    final key = GlobalKey<State<product.AxisHome>>();
+    runApp(
+      MaterialApp(
+        theme: AxisTheme.create(Brightness.dark),
+        home: product.AxisHome(
+          key: key,
+          integratedMacChrome: true,
+          english: false,
+          onLanguage: (_) {},
+          mode: ThemeMode.dark,
+          onTheme: (_) {},
+          apiFactory: _FakeApi.new,
+          useNativeCredential: true,
+          initialAddress: 'http://127.0.0.1:61001',
+          requireManagedHostProof: true,
+          autoLaunchLocalHost: true,
+        ),
+      ),
+    );
+    await wait(1000);
+    await axPhase('advanced-options');
+    final owner = key.currentState!;
+    final dynamic state = owner;
+    // Simulate explicit options expansion and changing the candidate endpoint.
+    owner.setState(() {
+      state.showConnectionOptions = true;
+    });
+    await wait();
+    state.address.text = 'http://127.0.0.1:61002';
+    await wait();
+    await axPhase('connect-cancel');
+    await state.connect(); // Fake host, native prompt cancels, no token.
+    await wait(600);
+    await axPhase('legacy-pair-options');
+    owner.setState(() {
+      state.pairing = true;
+    });
+    await wait();
+    state.name.text = 'Synthetic phone';
+    await wait();
+    await state.connect();
+    await wait(600);
+    owner.setState(() {
+      state.pairing = false;
+      state.showConnectionOptions = false;
+    });
+    await wait(650);
+  } else if (mode == 'workspace-passive') {
+    final probeKey = GlobalKey<_WorkspaceState>();
+    runApp(
+      MaterialApp(
+        theme: AxisTheme.create(Brightness.dark),
+        home: _Workspace(key: probeKey),
+      ),
+    );
+    await wait(1000);
+    await axPhase('passive-workspace');
+    final probe = probeKey.currentState!;
+    for (var i = 0; i < 12; i++) {
+      // Actual widget status changes, not synthetic key/focus events.
+      probe.setState(() {
+        probe.pending = i.isEven;
+        probe.fresh = i % 4 != 3;
+      });
+      await wait(2300);
+      await axPhase('passive-status-$i');
+    }
+  } else if (mode == 'workspace') {
+    final probeKey = GlobalKey<_WorkspaceState>();
+    runApp(
+      MaterialApp(
+        theme: AxisTheme.create(Brightness.dark),
+        home: _Workspace(key: probeKey),
+      ),
+    );
+    await wait(1000);
+    final probe = probeKey.currentState!;
+    final dynamic state = probe.workbenchKey.currentState!;
+    await axPhase('composer-edit');
+    state.composerFocus.requestFocus();
+    state.composer.text = 'Synthetic draft';
+    await wait();
+    await state.send(); // Confirmed synthetic response, clears actual composer.
+    await wait(650);
+    await axPhase('pending-arrival');
+    probe.setState(() {
+      probe.pending = true;
+    });
+    await wait();
+    state.composer.text = 'Synthetic second draft';
+    await wait();
+    await axPhase('stale-state');
+    probe.setState(() {
+      probe.fresh = false;
+    });
+    await wait();
+    await axPhase('fresh-state');
+    probe.setState(() {
+      probe.fresh = true;
+    });
+    await wait();
+    await axPhase('search-edit');
+    state.searchFocus.requestFocus();
+    state.searchController.text = 'Synthetic';
+    await wait();
+    state.searchController.clear();
+    await wait();
+    await axPhase('scope-transition');
+    probe.setState(() {
+      probe.pending = false;
+    });
+    await wait(700);
+  } else {
+    throw StateError('Invalid synthetic mode');
+  }
+  await wait(200);
+  await axPhase('completed-phase');
+  phase(
+    'platform-semantics-${WidgetsBinding.instance.platformDispatcher.semanticsEnabled}',
+  );
+  if (_lastUpdates == 0) {
+    phase('native-bridge-not-proven');
+    await stdout.flush();
+    exit(6);
+  }
+  phase('complete');
+  if (handle.hashCode == -1) exit(5);
+  // Process termination is local to this disposable test app.
+  // Keep the semantics lease alive for the duration.
+  if (!SemanticsBinding.instance.semanticsEnabled) exit(4);
+  await stdout.flush();
+  exit(0);
+}
+
+class _Workspace extends StatefulWidget {
+  const _Workspace({super.key});
+  @override
+  State<_Workspace> createState() => _WorkspaceState();
+}
+
+class _WorkspaceState extends State<_Workspace> {
+  final workbenchKey = GlobalKey<State<AxisWorkbench>>();
+  final layout = _Layout();
+  bool pending = false, fresh = true;
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    body: AxisWorkbench(
+      key: workbenchKey,
+      integratedMacChrome: true,
+      layoutStore: layout,
+      data: {
+        'projects': [
+          {'id': 'p1', 'name': 'Synthetic project'},
+        ],
+        'sessions': [
+          {
+            'id': 's1',
+            'projectId': 'p1',
+            'title': 'Synthetic session',
+            'messageCount': 1,
+            'pendingCount': pending ? 1 : 0,
+          },
+        ],
+        'selectedSessionId': 's1',
+        'messages': [
+          {'id': 'm1', 'body': 'Synthetic local text', 'role': 'assistant'},
+        ],
+        'actions': pending
+            ? [
+                {'id': 'a1', 'status': 'pending'},
+              ]
+            : [],
+      },
+      english: false,
+      fresh: fresh,
+      busy: false,
+      admin: true,
+      deviceName: 'QA',
+      host: 'Synthetic only',
+      sequence: pending ? 2 : 1,
+      notice: '',
+      onSelect: (_) {},
+      onCreateProject: (_, _) async => const MutationOutcome.unknown(),
+      onCreateSession: (_, _, _) async => const MutationOutcome.unknown(),
+      onSend: (_, _, _) async => const MutationOutcome.confirmed(true),
+      onRequestApproval: (_, _) async => const MutationOutcome.unknown(),
+      onRefresh: () {},
+      onDeveloper: () {},
+      onPreferences: () {},
+      approvalTile: (_) => const Text('Synthetic approval record'),
+    ),
+  );
+}

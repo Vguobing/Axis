@@ -1,0 +1,41 @@
+import Cocoa
+import FlutterMacOS
+
+class MainFlutterWindow: NSWindow {
+  private var qaChannels: [FlutterMethodChannel] = []
+  override func awakeFromNib() {
+    let vc = FlutterViewController()
+    let oldFrame = self.frame
+    self.contentViewController = vc
+    self.setFrame(oldFrame, display: true)
+    self.title = "Axis isolated AX QA fixture"
+    RegisterGeneratedPlugins(registry: vc)
+    let messenger = vc.engine.binaryMessenger
+    let cred = FlutterMethodChannel(name: "axis/credential", binaryMessenger: messenger)
+    cred.setMethodCallHandler { call, result in
+      switch call.method {
+      case "rememberedStatus":
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { result(true) }
+      case "restoreRemembered", "prompt":
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { result(nil) }
+      case "authorizationStatus":
+        result(["state": "none"])
+      case "discardRemembered":
+        result(nil)
+      default:
+        result(FlutterMethodNotImplemented)
+      }
+    }
+    let launcher = FlutterMethodChannel(name: "axis/local-host", binaryMessenger: messenger)
+    launcher.setMethodCallHandler { call, result in
+      if call.method == "launch" {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) { result(["state": "requested"]) }
+      } else {
+        result(FlutterMethodNotImplemented)
+      }
+    }
+    qaChannels = [cred, launcher]
+    super.awakeFromNib()
+    DispatchQueue.main.async { [weak self] in self?.orderBack(nil) }
+  }
+}
