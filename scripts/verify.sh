@@ -18,6 +18,7 @@ if [[ "$(uname -s)" == Darwin ]]; then
   bash scripts/native-remote-scope-test.sh
   bash scripts/native-remote-channel-test.sh
   bash scripts/native-remote-credentials-test.sh
+  bash scripts/native-remote-installation-proof-test.sh
   bash scripts/ios-remote-outbox-test.sh
   bash scripts/macos-pairing-qr-test.sh
   bash scripts/native-remote-qr-scan-test.sh

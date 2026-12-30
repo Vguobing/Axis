@@ -203,3 +203,5 @@
 - 11:28 Mac 新版实际构建、干净退出/原路径安装、重开使用已记住本机授权、真机 UI 授权列表3条独立状态、返回工作台全部核实；本机主机 proof/journal 与原3条授权不变。iPhone 新版已安装，镜像等待手机锁屏，暂未定位该 Keychain/身份具体阶段。等本人空闲锁屏，继续仅旧授权恢复读测试，不发出新配对。
 
 - 11:33 隔离真实 loopback TLS/SQLite v2-only bridge 源码与7新用例，相关54/54独立回归通过，协议能力、固定路径、旧 bearer 指定 bind、拒绝降级、same actor 轮换/回执、共享限流。尚未接真实 listener/control/helper/app，存量3条不变。手机镜像仍显示使用中，保存授权具体诊断等本人空闲锁屏。
+
+- 11:34 Swift↔Node P-256 exact v2 proof 互操作合成通过，实际 iPhoneOS SDK typecheck PASS；verify 已纳入原生脚本。正式 native Secure Enclave/Keychain adapter、channel 和 route/UI 未接。既有 iPhone 恢复诊断等锁屏，旧授权不动。

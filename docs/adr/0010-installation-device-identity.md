@@ -36,3 +36,8 @@
 ### 11:33 v2-only 真实回环 HTTPS 隔离桥接
 
 独立 opt-in `pairingVersion:2` lane，`POST /api/remote/pair-v2` 仅 enroll/rotate，无 Authorization；`POST /api/remote/bind-legacy-v2` 专门用于当前 v1 bearer 与管理员指定目标，在事务内再次核对；两者要求正确 X-Axis-Journal-Id/frozen scope。public health 标记 synthetic-remote-tls-v2、history-v1 + enrollment-v2；v2 拒绝旧 pair 路径、未绑定 v1 bearer 普通业务及未知版本，默认 v1 不接受 v2。所有新配对共享限流容量、不能用另一条路绕过；固定拒绝代码不泄露真实异常。现有 v1 默认未改变。根独立复跑54/54（7新增 v2 HTTPS、持久/合成身份和既有 v1/transport/limits/bridge/pairing）。真实 loopback TLS + 临时 SQLite 的原 actor/回执连续、错误身份/证书/模式/版本/过期/限流、数据库故障均验证。未在实际 listener/admin/helper/default runtime 接入，未给手机 v2 credential schema/握手、备份与实际授权确认，未修改现网三条 v1 授权。不宣称正式去重已修完。
+
+### 11:34 iOS 原生签名契约与跨语言证明
+
+新增独立 AxisRemoteInstallationProof.swift、原生 Swift fixture、Swift↔Node crosscheck 和 verify hook，未注册到正式 app target/channel。严格 v2 invitation map、公钥 X9.63、P1363 原始签名、精确 Unicode/UTF-8 transcript，无隐式规范化。显式已核实 host scope+邀请+名称+新 key 许可绑定，注入可信存储：确凿 absent 才可创建，已存在/读取失败/不确定/重复 add/rotate 缺 key 一律不覆盖、不创建替代，签名前后读取同持久公钥并本地验证签名；时效及回拨拒绝。生产默认要求 Secure Enclave ThisDeviceOnly 保护的可信 adapter，不允许 synthetic software 作为实际 fallback。根独立复跑2类 Swift合成+Node3/3：实际 CryptoKit 验证 Node proof、Swift 发出证明被现有 Node registry 消费、错 scope/target/mode/name/key/expiry/replay 拒绝。iPhoneOS arm64 iOS15 SDK 类型检查通过。
+仍须实际设备安全存储 adapter（非同步、不可导出、精确权限及真实重启验证）、raw JSON duplicate/noncanonical intake、可信 UI 确认、native channel/transport、Dart v2 credential auth/store及 Mac admin 路由提供。纯合成证明不代表已有手机身份或旧记录迁移完成。
