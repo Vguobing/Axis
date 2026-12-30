@@ -20,8 +20,9 @@ function reply(res,status,obj){
   res.writeHead(status,{'content-type':'application/json; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff'});
   res.end(JSON.stringify(obj));
 }
-export function createServer(storeOrProvider,{identity:identityProvider=()=>null,onStopBegin=()=>{},onStop=()=>{},remoteManager:remoteManagerProvider=null,remoteClock=Date.now}={}){
-  const remoteGate=createRemoteControlGate({clock:remoteClock});
+export function createServer(storeOrProvider,{identity:identityProvider=()=>null,onStopBegin=()=>{},onStop=()=>{},remoteManager:remoteManagerProvider=null,remoteClock=Date.now,enableEnrollmentV2=false}={}){
+  if(typeof enableEnrollmentV2!=='boolean'||(enableEnrollmentV2&&typeof remoteManagerProvider!=='function'))throw TypeError('Invalid enrollment control configuration');
+  const remoteGate=createRemoteControlGate({clock:remoteClock,enableEnrollmentV2});
   return http.createServer({requestTimeout:10000,headersTimeout:5000,maxHeaderSize:8192}, async(req,res)=>{
     try{
       const store=typeof storeOrProvider==='function'?storeOrProvider():storeOrProvider;
@@ -34,7 +35,7 @@ export function createServer(storeOrProvider,{identity:identityProvider=()=>null
       // Never sign an identity for a journal other than the actual open store.
       if(identity?.journalId!=null&&identity.journalId!==store.journalId)
         throw new Fault(503,'journal_identity_mismatch','Host journal identity could not be confirmed');
-      if(m==='GET'&&p==='/api/health')return reply(res,200,{ok:true,protocol:1,mode:'local-demo-marker',host:'127.0.0.1',capabilities:['workbench-v1','request-recovery-v1','history-v1',...(identity?['host-proof-v1']:[]),...(identity?.journalId?['journal-proof-v1']:[]),...(identity?.journalId&&remoteManagerProvider?['remote-control-v1']:[])]});
+      if(m==='GET'&&p==='/api/health')return reply(res,200,{ok:true,protocol:1,mode:'local-demo-marker',host:'127.0.0.1',capabilities:['workbench-v1','request-recovery-v1','history-v1',...(identity?['host-proof-v1']:[]),...(identity?.journalId?['journal-proof-v1']:[]),...(identity?.journalId&&remoteManagerProvider?['remote-control-v1',...(enableEnrollmentV2?['remote-control-v2']:[])]:[])]});
       if(m==='GET'&&p==='/api/host/identity'){
         if(!identity)throw new Fault(404,'not_found','Managed host identity unavailable');
         const nonce=url.searchParams.get('challenge');
@@ -59,7 +60,7 @@ export function createServer(storeOrProvider,{identity:identityProvider=()=>null
       // listener creation nor certificate generation occurs on host startup.
       // The path is exact (no queries, normalization, encoding, or aliases).
       if(p.startsWith('/api/host/remote/')){
-        const match=/^\/api\/host\/remote\/(status|interfaces|start|stop|invite|revoke)$/.exec(req.url);
+        const match=/^\/api\/host\/remote\/(status|interfaces|start|stop|invite|revoke|prepare-v2)$/.exec(req.url);
         const countHeader=name=>req.rawHeaders.filter((_,i)=>i%2===0&&req.rawHeaders[i].toLowerCase()===name).length;
         if(m!=='POST'||!match||match[0]!==req.url||!identity||!identity.journalId||
            req.socket.localAddress!=='127.0.0.1'||req.socket.remoteAddress!=='127.0.0.1'||
@@ -124,13 +125,30 @@ export function createServer(storeOrProvider,{identity:identityProvider=()=>null
     }
   });
 }
-export function start({runtimeDir,port=8788,instanceId}){
+export function start({runtimeDir,port=8788,instanceId,enableEnrollmentV2=false}){
+  if(typeof enableEnrollmentV2!=='boolean')throw new TypeError('Invalid enrollment control configuration');
   let store=null,lock=null,identity=null,runtime=null,remote=null,closing=false,remoteClose=null;
   const remoteManager=()=>{
     if(closing||!store||!runtime)throw new Fault(503,'host_stopping','Host control unavailable');
     // Lazy: startup, health, local GUI and legacy pairing never enumerate
     // interfaces, generate certificates, or bind a private network listener.
-    if(!remote)remote=createRemoteListenerManager({store,certificateProvider:({address})=>loadOrCreateRemoteCertificate({runtime,host:address})});
+    if(!remote)remote=createRemoteListenerManager({store,certificateProvider:({address})=>loadOrCreateRemoteCertificate({runtime,host:address}),
+      enableEnrollmentV2,...(enableEnrollmentV2?{backupBeforeV2Migration(actualStore){
+        // Explicit local preparation holds the real runtime lock and this
+        // exact open store. VACUUM INTO includes committed WAL state, uses
+        // a unique private file, and finishes before additive schema DDL.
+        if(closing||!lock||store!==actualStore)throw Error('Migration boundary unavailable');
+        const backup=path.join(runtime,'axis.pre-enrollment-v2-'+randomBytes(16).toString('hex')+'.sqlite');
+        fs.closeSync(fs.openSync(backup,'wx',0o600));
+        actualStore.db.prepare('VACUUM INTO ?').run(backup);
+        const fd=fs.openSync(backup,'r+');try{fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
+        // On POSIX, sync the containing directory as well. If the filesystem
+        // cannot confirm this boundary, fail preparation before migration.
+        if(process.platform!=='win32'){
+          const dirFd=fs.openSync(runtime,'r');try{fs.fsyncSync(dirFd);}finally{fs.closeSync(dirFd);}
+        }
+        return true;
+      }}:{})});
     return remote;
   };
   const beginClosing=()=>{
@@ -145,7 +163,7 @@ export function start({runtimeDir,port=8788,instanceId}){
       remoteClose=remoteClose.catch(()=>console.error('Axis remote shutdown could not be confirmed'));
     }
   };
-  const server=createServer(()=>store,{identity:()=>identity,onStopBegin:beginClosing,onStop:()=>server.close(),remoteManager});
+  const server=createServer(()=>store,{identity:()=>identity,onStopBegin:beginClosing,onStop:()=>server.close(),remoteManager,enableEnrollmentV2});
   const closeLocal=server.close.bind(server);
   server.close=(...args)=>{beginClosing();return closeLocal(...args);};
   server.on('close',()=>{

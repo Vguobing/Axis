@@ -6,7 +6,7 @@ import { runtimeIdentity } from './lifecycle.mjs';
 import { validateRemoteEndpoint } from './remote_pairing.mjs';
 import { Fault } from './store.mjs';
 
-const ACTIONS = new Set(['status','interfaces','start','stop','invite','revoke']);
+const ACTIONS = new Set(['status','interfaces','start','stop','invite','revoke','prepare-v2']);
 const ENVELOPE = ['runtimeId','instanceId','port','journalId','nonce','issuedAt','action','params','proof'];
 const TTL=30_000, FUTURE_SKEW=5_000, NONCE_CAP=1024;
 const exact = (v,keys) => v!==null && typeof v==='object' && !Array.isArray(v) &&
@@ -17,6 +17,7 @@ const hex=v=>typeof v==='string'&&v.length===64&&/^[0-9a-f]{64}$/.test(v);
 const port=v=>Number.isInteger(v)&&v>=1024&&v<=65535;
 const liveTime=v=>Number.isSafeInteger(v)&&v>0&&v<=Number.MAX_SAFE_INTEGER-TTL-FUTURE_SKEW;
 const actor=v=>typeof v==='string'&&v.length===43&&/^remote-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(v);
+const actorV2=v=>typeof v==='string'&&/^remote-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.exec(v)?.[0]===v;
 const adminSecret=v=>typeof v==='string'&&v.length===43&&/^[A-Za-z0-9_-]{43}$/.test(v)&&Buffer.from(v,'base64url').toString('base64url')===v;
 const deny=()=>{throw new Fault(403,'remote_control_denied','Local verified administrator confirmation required');};
 
@@ -25,11 +26,21 @@ function paramsBinding(action,params){
   if(action==='status'||action==='interfaces'){
     if(!exact(params,[]))deny();return [];
   }
+  if(action==='prepare-v2'){
+    if(!exact(params,['confirm','pairingVersion'])||params.confirm!==true||params.pairingVersion!==2)deny();
+    return [true,2];
+  }
   if(action==='start'){
-    if(!exact(params,['interfaceName','address','port','confirm']) || params.confirm!==true ||
+    const v2=exact(params,['interfaceName','address','port','confirm','pairingVersion'])&&params.pairingVersion===2;
+    if((!v2&&!exact(params,['interfaceName','address','port','confirm'])) || params.confirm!==true ||
       typeof params.interfaceName!=='string'||params.interfaceName.length<1||params.interfaceName.length>32||/[\x00-\x20\x7f]/.test(params.interfaceName)||!/^[A-Za-z0-9_.:-]+$/.test(params.interfaceName)||
       typeof params.address!=='string'||!port(params.port)||!validateRemoteEndpoint(`https://${params.address}:${params.port}`))deny();
-    return [params.interfaceName,params.address,params.port,true];
+    return [params.interfaceName,params.address,params.port,true,...(v2?[2]:[])];
+  }
+  if(action==='invite'&&exact(params,['confirm','pairingVersion','mode','target'])){
+    if(params.confirm!==true||params.pairingVersion!==2||
+       !(params.mode==='enroll'?params.target===null:['rotate','bind-legacy'].includes(params.mode)&&actorV2(params.target)))deny();
+    return [true,2,params.mode,params.target];
   }
   if(action==='revoke'){
     if(!exact(params,['deviceId','confirm'])||params.confirm!==true||!actor(params.deviceId))deny();
@@ -53,7 +64,8 @@ export function makeRemoteControlProof(token,identity,action,params,{nonce=rando
   return {...data,proof:sign(token,data,binding)};
 }
 
-export function createRemoteControlGate({clock=Date.now}={}){
+export function createRemoteControlGate({clock=Date.now,enableEnrollmentV2=false}={}){
+  if(typeof enableEnrollmentV2!=='boolean')throw TypeError('Invalid enrollment control configuration');
   const seen=new Map();let lastTime=0,instance=null;
   return Object.freeze({authorize({token,identity,store,action,data}){
     if(!adminSecret(token)||!fullIdentity(identity)||!store||identity.journalId!==store.journalId||identity.runtimeId!==store.runtimeId||identity.runtimeId!==runtimeIdentity(token)||!exact(data,ENVELOPE)||
@@ -61,6 +73,7 @@ export function createRemoteControlGate({clock=Date.now}={}){
     // Exact current admin, not merely a token-shaped value or remote actor.
     store.admin(store.auth(token));
     const binding=paramsBinding(action,data.params);
+    if(data.params.pairingVersion===2&&!enableEnrollmentV2)deny();
     const expected=sign(token,data,binding);
     if(!timingSafeEqual(Buffer.from(expected,'hex'),Buffer.from(data.proof,'hex')))deny();
     const now=clock();
@@ -81,9 +94,12 @@ export async function executeRemoteControl(manager,token,action,params){
   switch(action){
     case 'status':return {status:await manager.status(token)};
     case 'interfaces':return {interfaces:await manager.interfaces(token)};
-    case 'start':return {status:await manager.start(token,{interfaceName:params.interfaceName,address:params.address,port:params.port})};
+    case 'start':return {status:await manager.start(token,{interfaceName:params.interfaceName,address:params.address,port:params.port,
+      ...(params.pairingVersion===2?{pairingVersion:2}:{})})};
     case 'stop':return {status:await manager.stop(token)};
-    case 'invite':return {invitation:await manager.issueInvitation(token)};
+    case 'invite':return {invitation:await (params.pairingVersion===2?
+      manager.issueInvitation(token,{pairingVersion:2,mode:params.mode,target:params.target}):manager.issueInvitation(token))};
+    case 'prepare-v2':return {preparation:await manager.prepareEnrollmentV2(token)};
     case 'revoke':return {device:await manager.revoke(token,params.deviceId)};
     default:deny();
   }

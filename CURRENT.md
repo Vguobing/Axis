@@ -207,3 +207,5 @@
 - 11:34 Swift↔Node P-256 exact v2 proof 互操作合成通过，实际 iPhoneOS SDK typecheck PASS；verify 已纳入原生脚本。正式 native Secure Enclave/Keychain adapter、channel 和 route/UI 未接。既有 iPhone 恢复诊断等锁屏，旧授权不动。
 
 - 11:38 安装级 Secure Enclave 不透明密钥封装、独立加法 Keychain slot adapter 合成3套及实际 iPhoneOS SDK typecheck PASS，verify 纳入。未注册实际 app/channel 或访问真实 Keychain；需可信 app group、真实硬件/保护属性复验。
+
+- 11:40 关键真实证据：iPhone 新版已实际显示完整型号 iPhone 15 Pro Max，旧授权恢复报固定 sync_invalid（Keychain 返回同步属性类型异常），确认此调用尚未连接 Mac，保持原3条授权。独立修复需证明精确非同步项及无同步变体，不凭类型猜测。主机 opt-in v2 admin/lifecycle 源码75相关隔离 PASS，默认不启用，真实 DB 无迁移；原生/Dart 客户端继续独立开发。
