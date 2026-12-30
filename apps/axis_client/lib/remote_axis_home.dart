@@ -73,6 +73,7 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
   final _invite = TextEditingController();
   static const _qrChannel = MethodChannel('axis/remote-qr-scan');
   bool _scanning = false, _scanned = false;
+  String _scanNotice = '';
   int _scanGeneration = 0;
   Timer? _scanExpiry;
   final _name = TextEditingController(text: 'iPhone');
@@ -286,6 +287,7 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
   }
 
   void _forgetScanned() {
+    _scanNotice = '';
     _scanExpiry?.cancel();
     _scanExpiry = null;
     _scanned = false;
@@ -307,6 +309,11 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
     } catch (_) {
       return null;
     }
+  }
+
+  void _sayScanError(String message) {
+    if (!mounted) return;
+    setState(() => _scanNotice = message);
   }
 
   Future<void> _scanInvite() async {
@@ -342,7 +349,7 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
           if (!mounted || !_scanned || generation != _scanGeneration) return;
           _forgetScanned();
           _invite.clear();
-          _say(
+          _sayScanError(
             tr(
               '扫描的邀请已过期，请生成新的邀请。',
               'The scanned invitation expired. Generate a new one.',
@@ -354,7 +361,7 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
       if (current()) {
         await _cancelNativeScan();
         if (current()) {
-          _say(
+          _sayScanError(
             tr(
               '扫码超时，请重试或粘贴邀请。',
               'Scan timed out. Try again or paste the invitation.',
@@ -364,21 +371,32 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
       }
     } on PlatformException catch (error) {
       if (current()) {
-        _say(
-          error.code == 'camera_denied'
-              ? tr(
-                  '相机权限未获允许。可在系统设置中允许，或粘贴邀请。',
-                  'Camera permission is not allowed. Enable it in Settings, or paste the invitation.',
-                )
-              : tr(
-                  '无法扫码。请重试或粘贴邀请。',
-                  'Could not scan. Try again or paste the invitation.',
-                ),
-        );
+        _sayScanError(switch (error.code) {
+          'camera_denied' => tr(
+            '相机权限未获允许。请在系统设置中允许天枢使用相机，或粘贴邀请。',
+            'Camera permission is not allowed. Allow Axis to use the camera in Settings, or paste the invitation.',
+          ),
+          'camera_unavailable' => tr(
+            '相机未能启动或被中断。请关闭其他使用相机的应用后重试，或粘贴邀请。',
+            'Camera could not start or was interrupted. Close other camera-using apps and retry, or paste the invitation.',
+          ),
+          'invalid_qr' => tr(
+            '无法识别该二维码，请扫描 Mac 上最新的配对二维码。',
+            'Could not read this QR. Scan the latest pairing QR on your Mac.',
+          ),
+          'unavailable' => tr(
+            '扫码界面暂时无法打开，请返回天枢后重试，或粘贴邀请。',
+            'Scanner cannot open right now. Return to Axis and retry, or paste the invitation.',
+          ),
+          _ => tr(
+            '无法扫码。请重试或粘贴邀请。',
+            'Could not scan. Try again or paste the invitation.',
+          ),
+        });
       }
     } on MissingPluginException {
       if (current()) {
-        _say(
+        _sayScanError(
           tr(
             '此版本无法扫码，请粘贴邀请。',
             'Scanning is unavailable in this version. Paste the invitation.',
@@ -388,7 +406,7 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
     } catch (_) {
       if (current()) {
         _invite.clear();
-        _say(
+        _sayScanError(
           tr(
             '二维码不是有效的一次性邀请，或邀请已过期。',
             'This QR is not a valid one-time invitation, or it has expired.',
@@ -1126,6 +1144,29 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
               ),
               style: theme.textTheme.bodySmall,
             ),
+            if (_scanning)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Text(
+                  tr('正在打开相机…', 'Opening camera…'),
+                  key: const ValueKey('remote-scan-opening'),
+                  style: theme.textTheme.bodySmall,
+                ),
+              ),
+            if (_scanNotice.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Semantics(
+                  liveRegion: true,
+                  child: Text(
+                    _scanNotice,
+                    key: const ValueKey('remote-scan-notice'),
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.error,
+                    ),
+                  ),
+                ),
+              ),
             const SizedBox(height: 16),
             TextField(
               key: const ValueKey('remote-invitation'),

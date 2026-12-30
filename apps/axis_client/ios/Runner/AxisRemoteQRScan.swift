@@ -126,7 +126,12 @@ private final class AxisQRScanViewController: UIViewController,
     preview = AVCaptureVideoPreviewLayer(session: camera.session)
     onFinish = finish
     super.init(nibName: nil, bundle: nil)
-    modalPresentationStyle = .fullScreen
+    // Keep the presenting FlutterViewController in the hierarchy. A regular
+    // fullScreen presentation sends viewDidDisappear -> Flutter paused, which
+    // is deliberately treated as departure and cancels this very scan.
+    // overFullScreen is still visually opaque (black scanner view), and true
+    // app/scene background continues to cancel via the existing observers.
+    modalPresentationStyle = .overFullScreen
   }
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError() }

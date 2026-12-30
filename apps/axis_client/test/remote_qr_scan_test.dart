@@ -165,6 +165,35 @@ void main() {
     },
   );
 
+  testWidgets('native camera failures are visible beside the scan button', (
+    tester,
+  ) async {
+    final fixture = _Fixture();
+    await fixture.pump(tester);
+    final notice = find.byKey(const ValueKey('remote-scan-notice'));
+    for (final entry in {
+      'camera_denied': '相机权限未获允许',
+      'camera_unavailable': '相机未能启动或被中断',
+      'unavailable': '扫码界面暂时无法打开',
+      'invalid_qr': '无法识别该二维码',
+    }.entries) {
+      fixture.scan = Completer<Object?>();
+      await fixture.tapScan(tester);
+      expect(find.byKey(const ValueKey('remote-scan-opening')), findsOneWidget);
+      expect(notice, findsNothing);
+      fixture.scan.completeError(
+        PlatformException(code: entry.key, message: 'private'),
+      );
+      await tester.pumpAndSettle();
+      expect(notice.hitTestable(), findsOneWidget);
+      expect(tester.widget<Text>(notice).data, contains(entry.value));
+      expect(find.textContaining('private'), findsNothing);
+      expect(tester.widget<OutlinedButton>(_button).onPressed, isNotNull);
+      expect(fixture.sessions, 0);
+      expect(fixture.text(tester), isEmpty);
+    }
+  });
+
   testWidgets('scanned invitation is erased at expiry, not silently paired', (
     tester,
   ) async {
