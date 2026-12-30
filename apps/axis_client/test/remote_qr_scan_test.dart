@@ -54,6 +54,20 @@ class _Fixture {
   }
 
   Future<void> tapScan(WidgetTester tester) async {
+    if (_button.evaluate().isEmpty) {
+      final newJourney = find.byKey(const ValueKey('remote-journey-new'));
+      await tester.ensureVisible(newJourney);
+      await tester.tap(newJourney);
+      await tester.pumpAndSettle();
+    }
+    // The test needs direct inspection of the obscured controller, so opt in
+    // to manual entry; selecting the path must not start a camera or pair.
+    if (_field.evaluate().isEmpty) {
+      final paste = find.byKey(const ValueKey('remote-manual-invitation'));
+      await tester.ensureVisible(paste);
+      await tester.tap(paste);
+      await tester.pumpAndSettle();
+    }
     await tester.ensureVisible(_button);
     await tester.tap(_button);
     await tester.pump();
@@ -74,7 +88,7 @@ void main() {
       await fixture.tapScan(tester);
       expect(fixture.calls.single.method, 'scan');
       expect(fixture.calls.single.arguments, {'english': false});
-      expect(tester.widget<OutlinedButton>(_button).onPressed, isNull);
+      expect(tester.widget<FilledButton>(_button).onPressed, isNull);
       // iOS permission sheet may briefly make the app inactive. This must not
       // cancel the explicit camera request or auto-pair when the sheet closes.
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
@@ -124,6 +138,12 @@ void main() {
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     fixture.scan.complete(_invite);
+    await tester.pumpAndSettle();
+    expect(_field, findsNothing);
+    final newJourney = find.byKey(const ValueKey('remote-journey-new'));
+    await tester.tap(newJourney);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('remote-manual-invitation')));
     await tester.pumpAndSettle();
     expect(fixture.text(tester), isEmpty);
     expect(fixture.sessions, 0);
@@ -188,7 +208,7 @@ void main() {
       expect(notice.hitTestable(), findsOneWidget);
       expect(tester.widget<Text>(notice).data, contains(entry.value));
       expect(find.textContaining('private'), findsNothing);
-      expect(tester.widget<OutlinedButton>(_button).onPressed, isNotNull);
+      expect(tester.widget<FilledButton>(_button).onPressed, isNotNull);
       expect(fixture.sessions, 0);
       expect(fixture.text(tester), isEmpty);
     }
@@ -235,7 +255,7 @@ void main() {
     expect(fixture.calls.map((e) => e.method), ['scan', 'cancel']);
     await tester.pump(const Duration(seconds: 3));
     await tester.pumpAndSettle();
-    expect(tester.widget<OutlinedButton>(_button).onPressed, isNotNull);
+    expect(tester.widget<FilledButton>(_button).onPressed, isNotNull);
     expect(fixture.sessions, 0);
     fixture.cancelGate!.complete();
     fixture.scan.complete(_invite);

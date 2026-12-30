@@ -34,6 +34,16 @@
 		A0E960020000000000000001 /* AxisConversationExportSave.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0E960020000000000000011 /* AxisConversationExportSave.swift */; };
 		A0E960020000000000000002 /* AxisConversationExportDirectorySave.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0E960020000000000000012 /* AxisConversationExportDirectorySave.swift */; };
 		A0E960020000000000000003 /* AxisConversationExportChannel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0E960020000000000000013 /* AxisConversationExportChannel.swift */; };
+		A0E960040000000000000001 /* AxisDeepSeekPrivateBalance.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0E960040000000000000101 /* AxisDeepSeekPrivateBalance.swift */; };
+		A0E960040000000000000002 /* AxisDeepSeekCredentialVault.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0E960040000000000000102 /* AxisDeepSeekCredentialVault.swift */; };
+		A0E960040000000000000003 /* AxisDeepSeekSecureEntry.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0E960040000000000000103 /* AxisDeepSeekSecureEntry.swift */; };
+		A0E960040000000000000004 /* AxisNativeLocalProviderLedger.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0E960040000000000000104 /* AxisNativeLocalProviderLedger.swift */; };
+		A0E960040000000000000005 /* AxisNativeLocalProviderBalanceProjection.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0E960040000000000000105 /* AxisNativeLocalProviderBalanceProjection.swift */; };
+		A0E960040000000000000006 /* AxisNativeLocalProviderController.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0E960040000000000000106 /* AxisNativeLocalProviderController.swift */; };
+		A0E960040000000000000007 /* AxisNativeLocalProviderPreflight.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0E960040000000000000107 /* AxisNativeLocalProviderPreflight.swift */; };
+		A0E960040000000000000008 /* AxisNativeLocalProviderChannel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0E960040000000000000108 /* AxisNativeLocalProviderChannel.swift */; };
+		A0E960040000000000000009 /* AxisNativeLocalProviderSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0E960040000000000000109 /* AxisNativeLocalProviderSheet.swift */; };
+		A0E96004000000000000000A /* AxisNativeLocalProviderFlutterBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0E96004000000000000010A /* AxisNativeLocalProviderFlutterBridge.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -92,6 +102,16 @@
 		A0E960020000000000000011 /* AxisConversationExportSave.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AxisConversationExportSave.swift; sourceTree = "<group>"; };
 		A0E960020000000000000012 /* AxisConversationExportDirectorySave.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AxisConversationExportDirectorySave.swift; sourceTree = "<group>"; };
 		A0E960020000000000000013 /* AxisConversationExportChannel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AxisConversationExportChannel.swift; sourceTree = "<group>"; };
+		A0E960040000000000000101 /* AxisDeepSeekPrivateBalance.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../../../../services/host/native/AxisDeepSeekPrivateBalance.swift"; sourceTree = "<group>"; };
+		A0E960040000000000000102 /* AxisDeepSeekCredentialVault.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../../../../services/host/native/AxisDeepSeekCredentialVault.swift"; sourceTree = "<group>"; };
+		A0E960040000000000000103 /* AxisDeepSeekSecureEntry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../../../../services/host/native/AxisDeepSeekSecureEntry.swift"; sourceTree = "<group>"; };
+		A0E960040000000000000104 /* AxisNativeLocalProviderLedger.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../../../../services/host/native/AxisNativeLocalProviderLedger.swift"; sourceTree = "<group>"; };
+		A0E960040000000000000105 /* AxisNativeLocalProviderBalanceProjection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../../../../services/host/native/AxisNativeLocalProviderBalanceProjection.swift"; sourceTree = "<group>"; };
+		A0E960040000000000000106 /* AxisNativeLocalProviderController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../../../../services/host/native/AxisNativeLocalProviderController.swift"; sourceTree = "<group>"; };
+		A0E960040000000000000107 /* AxisNativeLocalProviderPreflight.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../../../../services/host/native/AxisNativeLocalProviderPreflight.swift"; sourceTree = "<group>"; };
+		A0E960040000000000000108 /* AxisNativeLocalProviderChannel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../../../../services/host/native/AxisNativeLocalProviderChannel.swift"; sourceTree = "<group>"; };
+		A0E960040000000000000109 /* AxisNativeLocalProviderSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../../../../services/host/native/AxisNativeLocalProviderSheet.swift"; sourceTree = "<group>"; };
+		A0E96004000000000000010A /* AxisNativeLocalProviderFlutterBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AxisNativeLocalProviderFlutterBridge.swift"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -185,6 +205,16 @@
 				A0E960020000000000000013 /* AxisConversationExportChannel.swift */,
 				A0E960030000000000000011 /* AxisNativeModelQALauncher.swift */,
 				A0E960030000000000000012 /* AxisNativeModelQAChannel.swift */,
+				A0E960040000000000000101 /* AxisDeepSeekPrivateBalance.swift */,
+				A0E960040000000000000102 /* AxisDeepSeekCredentialVault.swift */,
+				A0E960040000000000000103 /* AxisDeepSeekSecureEntry.swift */,
+				A0E960040000000000000104 /* AxisNativeLocalProviderLedger.swift */,
+				A0E960040000000000000105 /* AxisNativeLocalProviderBalanceProjection.swift */,
+				A0E960040000000000000106 /* AxisNativeLocalProviderController.swift */,
+				A0E960040000000000000107 /* AxisNativeLocalProviderPreflight.swift */,
+				A0E960040000000000000108 /* AxisNativeLocalProviderChannel.swift */,
+				A0E960040000000000000109 /* AxisNativeLocalProviderSheet.swift */,
+				A0E96004000000000000010A /* AxisNativeLocalProviderFlutterBridge.swift */,
 				A0E960030000000000000013 /* AxisNativeModelQAVerifier.swift */,
 				33E51913231747F40026EE4D /* DebugProfile.entitlements */,
 				33E51914231749380026EE4D /* Release.entitlements */,
@@ -378,6 +408,16 @@
 				A0E960020000000000000003 /* AxisConversationExportChannel.swift in Sources */,
 				A0E960030000000000000001 /* AxisNativeModelQALauncher.swift in Sources */,
 				A0E960030000000000000002 /* AxisNativeModelQAChannel.swift in Sources */,
+				A0E960040000000000000001 /* AxisDeepSeekPrivateBalance.swift in Sources */,
+				A0E960040000000000000002 /* AxisDeepSeekCredentialVault.swift in Sources */,
+				A0E960040000000000000003 /* AxisDeepSeekSecureEntry.swift in Sources */,
+				A0E960040000000000000004 /* AxisNativeLocalProviderLedger.swift in Sources */,
+				A0E960040000000000000005 /* AxisNativeLocalProviderBalanceProjection.swift in Sources */,
+				A0E960040000000000000006 /* AxisNativeLocalProviderController.swift in Sources */,
+				A0E960040000000000000007 /* AxisNativeLocalProviderPreflight.swift in Sources */,
+				A0E960040000000000000008 /* AxisNativeLocalProviderChannel.swift in Sources */,
+				A0E960040000000000000009 /* AxisNativeLocalProviderSheet.swift in Sources */,
+				A0E96004000000000000000A /* AxisNativeLocalProviderFlutterBridge.swift in Sources */,
 				A0E960030000000000000003 /* AxisNativeModelQAVerifier.swift in Sources */,
 				33CC10F12044A3C60003C045 /* AppDelegate.swift in Sources */,
 				335BBD1B22A9A15E00E9071D /* GeneratedPluginRegistrant.swift in Sources */,

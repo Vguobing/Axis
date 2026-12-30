@@ -8,6 +8,7 @@ import {tmpdir} from 'node:os';
 import {randomBytes,createHash,X509Certificate} from 'node:crypto';
 import {once} from 'node:events';
 import {createWANRelayIngress} from '../services/relay/wan_relay_ingress.mjs';
+import {createWANOnePortIngress} from '../services/relay/wan_one_port_ingress.mjs';
 import {createWANOutboundService} from '../services/host/wan_outbound_service.mjs';
 import {fixtureRegister} from '../services/host/wan_outbound_service.mjs';
 const id=()=>randomBytes(32).toString('hex'),pin=cert=>createHash('sha256').update(new X509Certificate(cert).raw).digest('hex');
@@ -27,20 +28,20 @@ function makeCerts(){const dir=mkdtempSync(join(tmpdir(),'axis-wan-process-'));c
   const routeId=randomBytes(16).toString('hex'),routeDomain='route.example',controlHost='control.example';try{return {routeId,routeDomain,controlHost,outer:cert(controlHost),inner:cert(routeId+'.'+routeDomain),wrongInner:cert(routeId+'.'+routeDomain)};}finally{rmSync(dir,{recursive:true,force:true});}
 }
 test('reusable modules default-off; public profile hard blocked (no I/O)',async()=>{
-  for(const f of [createWANRelayIngress(),createWANRelayIngress({fixtureOnly:true,profile:'relay-tls-v1'}),createWANOutboundService(),createWANOutboundService({fixtureOnly:true,profile:'relay-tls-v1'})]){assert.equal(f.status().state,'disabled');await assert.rejects(f.start());await f.close();assert.equal(f.status().state,'closed');}
+  for(const f of [createWANRelayIngress(),createWANRelayIngress({fixtureOnly:true,profile:'relay-tls-v1'}),createWANOutboundService(),createWANOutboundService({fixtureOnly:true,profile:'relay-tls-v1'}),createWANOnePortIngress(),createWANOnePortIngress({fixtureOnly:true,profile:'relay-tls-v1'})]){assert.equal(f.status().state,'disabled');await assert.rejects(f.start());await f.close();assert.equal(f.status().state,'closed');}
 });
-test('explicit loopback relay start/close race never returns a usable listener',{timeout:5000},async()=>{
+test('explicit two-port/one-port start/close races never return a usable listener',{timeout:5000},async()=>{
   const {routeId,routeDomain,controlHost,outer}=makeCerts(),policy={routeDomain,controlHost,outerTlsFingerprint:pin(outer.certificate)};
-  const relay=createWANRelayIngress({fixtureOnly:true,profile:'fixture-loopback-v1',policy,...outer,registrations:[{routeId,registrationId:id(),secret:id()}]});
-  const start=relay.start(),close=relay.close();await assert.rejects(start);await close;assert.equal(relay.status().state,'closed');await assert.rejects(relay.start());
+  for(const create of [createWANRelayIngress,createWANOnePortIngress]){const relay=create({fixtureOnly:true,profile:'fixture-loopback-v1',policy,...outer,registrations:[{routeId,registrationId:id(),secret:id()}]});
+  const start=relay.start(),close=relay.close();await assert.rejects(start);await close;assert.equal(relay.status().state,'closed');await assert.rejects(relay.start());}
 });
-test('three actual processes, distinct role credentials, heartbeat, lost response and no replay',{timeout:30000},async t=>{
+for(const singlePort of [false,true])test(`three actual processes ${singlePort?'single-port':'two-port'}, distinct role credentials, heartbeat, lost response and no replay`,{timeout:30000},async t=>{
   const {routeId,routeDomain,controlHost,outer,inner,wrongInner}=makeCerts(),policy={routeDomain,controlHost,outerTlsFingerprint:pin(outer.certificate)};
   const registration={routeId,registrationId:id(),secret:id()},innerToken=id(),scope={v:1,routeId,endpoint:`https://${routeId}.${routeDomain}:443`,innerTlsFingerprint:pin(inner.certificate),runtimeId:id(),journalId:id()};
-  const relay=role(t,'relay'),relayConfig={policy,certificate:outer.certificate,key:outer.key,registrations:[registration]};
+  const relay=role(t,'relay'),relayConfig={policy,certificate:outer.certificate,key:outer.key,registrations:[registration],singlePort};
   // Assert configs have no cross-role secrets before handing them to pipes.
   assert.ok(!JSON.stringify(relayConfig).includes(inner.key));assert.ok(!JSON.stringify(relayConfig).includes(innerToken));
-  const ports=await relay.ask('init',relayConfig);assert.ok(Number.isInteger(ports.outerPort)&&Number.isInteger(ports.ingressPort));
+  const ports=await relay.ask('init',relayConfig);assert.ok(Number.isInteger(ports.outerPort)&&Number.isInteger(ports.ingressPort));assert.equal(ports.outerPort===ports.ingressPort,singlePort);
   const hostConfig={relay:ports,policy,outerCertificate:outer.certificate,registration,innerCertificate:inner.certificate,innerKey:inner.key,scope,innerToken,holdResponse:false};
   assert.ok(!JSON.stringify(hostConfig).includes(outer.key));
   async function phone(over={}){const f=role(t,'phone'),cfg={relay:ports,policy,scope,certificate:inner.certificate,innerToken,...over};assert.ok(!JSON.stringify(cfg).includes(outer.key)&&!JSON.stringify(cfg).includes(inner.key)&&!JSON.stringify(cfg).includes(registration.secret));const answer=await f.ask('init',cfg);await f.exit;return answer;}
@@ -62,5 +63,7 @@ test('three actual processes, distinct role credentials, heartbeat, lost respons
   await second.ask('close');await second.exit;await until(async()=>((await relay.ask('status')).controls===0));
   // Explicit synthetic registration which withholds heartbeat cannot survive.
   const silent=await fixtureRegister({relay:ports,policy,certificate:outer.certificate,registration,respondHeartbeat:false});t.after(()=>silent.close());
-  await until(async()=>((await relay.ask('status')).controls===0),2000);assert.ok(silent.socket.destroyed);await relay.ask('close');await relay.exit;
+  await until(async()=>((await relay.ask('status')).controls===0),2000);assert.ok(silent.socket.destroyed);
+  if(singlePort){const s=await relay.ask('status');assert.ok(s.controlHints>0&&s.routeHints>0);assert.equal(s.active,0);}
+  await relay.ask('close');await relay.exit;
 });

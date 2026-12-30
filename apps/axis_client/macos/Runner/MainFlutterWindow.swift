@@ -762,6 +762,7 @@ class MainFlutterWindow: NSWindow {
   private var pairingQRChannel: FlutterMethodChannel?
   private var conversationExportChannel: AxisConversationExportChannel?
   private var nativeModelQAChannel: AxisNativeModelQAChannel?
+  private var nativeLocalProviderBridge: AxisNativeLocalProviderFlutterBridge?
   private var credentialChannel: FlutterMethodChannel?
   private var workspaceLayoutChannel: FlutterMethodChannel?
   private var appearanceChannel: FlutterMethodChannel?
@@ -849,6 +850,8 @@ class MainFlutterWindow: NSWindow {
       window: self, messenger: flutterViewController.engine.binaryMessenger)
     // Ordinary signed product has no dedicated QA profile; no token is selected/read.
     nativeModelQAChannel = AxisNativeModelQAChannel(window: self, messenger: flutterViewController.engine.binaryMessenger)
+    // Default-off native metadata only; no ledger, vault or provider request.
+    nativeLocalProviderBridge = AxisNativeLocalProviderFlutterBridge(window: self, messenger: flutterViewController.engine.binaryMessenger)
 
     // Explicit invocation only; no clipboard, files, network, cache or
     // diagnostics that could persist an invitation. Flutter owns visibility.

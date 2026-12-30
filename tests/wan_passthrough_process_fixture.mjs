@@ -2,6 +2,7 @@
 // Never read files, inherited credentials or explicit public endpoints.
 import {createInterface} from 'node:readline';
 import {createWANPassthroughRelay,createWANPassthroughHost,fixturePhone} from './wan_passthrough_fixture.mjs';
+import {createWANOnePortIngress} from '../services/relay/wan_one_port_ingress.mjs';
 const role=process.argv[2],rl=createInterface({input:process.stdin});let resource=null,initialized=false,closed=false;
 const fail=()=>{throw Error('fixture_denied');};
 const exact=(x,ks)=>x&&Object.keys(x).length===ks.length&&ks.every(k=>Object.hasOwn(x,k));
@@ -11,8 +12,8 @@ async function command(input){
   if(input.op==='init'&&!initialized){
     initialized=true;const c=input.config;
     if(role==='relay'){
-      if(!exact(c,['policy','certificate','key','registrations']))fail();
-      resource=await createWANPassthroughRelay({...c,fixtureOnly:true});return {outerPort:resource.outerPort,ingressPort:resource.ingressPort};
+      if(!exact(c,['policy','certificate','key','registrations','singlePort'])||typeof c.singlePort!=='boolean')fail();
+      const {singlePort,...opts}=c;resource=singlePort?await createWANOnePortIngress({...opts,fixtureOnly:true,profile:'fixture-loopback-v1'}).start():await createWANPassthroughRelay({...opts,fixtureOnly:true});return {outerPort:resource.outerPort,ingressPort:resource.ingressPort};
     }
     if(role==='host'){
       if(!exact(c,['relay','policy','outerCertificate','registration','innerCertificate','innerKey','scope','innerToken','holdResponse']))fail();

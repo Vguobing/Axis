@@ -316,7 +316,26 @@ final class _Fixture {
     await tester.pumpAndSettle();
   }
 
+  Future<void> openManual(WidgetTester tester) async {
+    if (find
+        .byKey(const ValueKey('remote-manual-invitation'))
+        .evaluate()
+        .isEmpty) {
+      final route = find.byKey(const ValueKey('remote-journey-new'));
+      await tester.ensureVisible(route);
+      await tester.tap(route);
+      await tester.pumpAndSettle();
+    }
+    if (find.byKey(const ValueKey('remote-invitation')).evaluate().isEmpty) {
+      final paste = find.byKey(const ValueKey('remote-manual-invitation'));
+      await tester.ensureVisible(paste);
+      await tester.tap(paste);
+      await tester.pumpAndSettle();
+    }
+  }
+
   Future<void> pair(WidgetTester tester, {bool remember = false}) async {
+    await openManual(tester);
     await tester.enterText(
       find.byKey(const ValueKey('remote-invitation')),
       _inviteText,
@@ -342,6 +361,73 @@ final class _Fixture {
 }
 
 void main() {
+  testWidgets(
+    'restore and first-pair routes are explicit; draft and opt-in persist without reads, camera or pairing',
+    (tester) async {
+      final fixture = _Fixture();
+      await fixture.pump(tester);
+      final restore = find.byKey(const ValueKey('remote-journey-restore'));
+      final first = find.byKey(const ValueKey('remote-journey-new'));
+      final paste = find.byKey(const ValueKey('remote-manual-invitation'));
+      final entry = find.byKey(const ValueKey('remote-invitation'));
+      final remember = find.byKey(const ValueKey('remote-remember'));
+      expect(
+        find.byKey(const ValueKey('remote-restore-saved')).hitTestable(),
+        findsOneWidget,
+      );
+      expect(find.byKey(const ValueKey('remote-scan-qr')), findsNothing);
+      expect(entry, findsNothing);
+      expect(fixture.credentials.loads, 0);
+      await tester.tap(first);
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('remote-scan-qr')).hitTestable(),
+        findsOneWidget,
+      );
+      expect(entry, findsNothing);
+      expect(remember, findsNothing);
+      expect(find.byKey(const ValueKey('remote-restore-saved')), findsNothing);
+      await tester.tap(paste);
+      await tester.pumpAndSettle();
+      await tester.enterText(entry, _inviteText);
+      await tester.pumpAndSettle();
+      expect(tester.widget<CheckboxListTile>(remember).value, false);
+      final destination = find.byKey(const ValueKey('remote-manual-endpoint'));
+      expect(
+        tester.widget<Text>(destination).data,
+        contains(f.invitation.scope.endpoint),
+      );
+      expect(
+        tester.widget<Text>(destination).data,
+        isNot(contains(f.invitation.code)),
+      );
+      await tester.ensureVisible(remember);
+      await tester.tap(remember);
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(restore);
+      await tester.tap(restore);
+      await tester.pumpAndSettle();
+      expect(entry, findsNothing);
+      expect(
+        find.byKey(const ValueKey('remote-restore-saved')).hitTestable(),
+        findsOneWidget,
+      );
+      await tester.tap(first);
+      await tester.pumpAndSettle();
+      expect(tester.widget<TextField>(entry).controller!.text, _inviteText);
+      expect(tester.widget<TextField>(entry).obscureText, true);
+      expect(tester.widget<CheckboxListTile>(remember).value, true);
+      expect(
+        fixture.credentials.loads +
+            fixture.credentials.saves +
+            fixture.credentials.forgets,
+        0,
+      );
+      expect(fixture.wire.calls, isEmpty);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   test('compact invite rejects duplicate, noncanonical and expired values', () {
     expect(parseRemoteInvitation(_inviteText, now: f.clock).scope, f.scope);
     final duplicate =
@@ -371,6 +457,7 @@ void main() {
         return original(call);
       };
       await fixture.pump(tester);
+      await fixture.openManual(tester);
       final field = find.byKey(const ValueKey('remote-invitation'));
       final button = find.byKey(const ValueKey('remote-pair'));
       await tester.enterText(field, _inviteText);
@@ -410,6 +497,7 @@ void main() {
       return original(call);
     };
     await fixture.pump(tester);
+    await fixture.openManual(tester);
     final field = find.byKey(const ValueKey('remote-invitation'));
     final button = find.byKey(const ValueKey('remote-pair'));
     await tester.enterText(field, _inviteText);
@@ -424,6 +512,20 @@ void main() {
       find.byKey(const ValueKey('remote-connection-notice')),
     );
     expect(find.textContaining('配对结果尚未确认'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('remote-connection-notice')).hitTestable(),
+      findsOneWidget,
+    );
+    final restore = find.byKey(const ValueKey('remote-journey-restore'));
+    await tester.ensureVisible(restore);
+    await tester.tap(restore);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('配对结果尚未确认'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('remote-journey-new')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('配对结果尚未确认'), findsOneWidget);
+    expect(tester.widget<TextField>(field).controller!.text, isEmpty);
+    expect(tester.widget<FilledButton>(button).onPressed, isNull);
     await tester.pump(const Duration(seconds: 1));
     expect(fixture.wire.calls.where((c) => c.path == f.pairPath), hasLength(1));
   });
@@ -440,6 +542,7 @@ void main() {
         return original(call);
       };
       await fixture.pump(tester);
+      await fixture.openManual(tester);
       final field = find.byKey(const ValueKey('remote-invitation'));
       final button = find.byKey(const ValueKey('remote-pair'));
       await tester.enterText(field, _inviteText);
@@ -466,6 +569,7 @@ void main() {
       final fixture = _Fixture();
       await fixture.pump(tester);
       expect(fixture.credentials.loads, 0);
+      await fixture.openManual(tester);
       expect(
         tester
             .widget<CheckboxListTile>(
@@ -831,11 +935,10 @@ void main() {
       await fixture.pump(tester);
       final saved = find.byKey(const ValueKey('remote-restore-saved'));
       expect(saved.hitTestable(), findsOneWidget);
+      expect(find.byKey(const ValueKey('remote-scan-qr')), findsNothing);
       expect(
-        tester.getTopLeft(saved).dy,
-        lessThan(
-          tester.getTopLeft(find.byKey(const ValueKey('remote-scan-qr'))).dy,
-        ),
+        find.byKey(const ValueKey('remote-journey-new')).hitTestable(),
+        findsOneWidget,
       );
       expect(fixture.credentials.loads, 0);
       await tester.tap(saved);
@@ -956,6 +1059,7 @@ void main() {
       addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
       final fixture = _Fixture();
       await fixture.pump(tester);
+      await fixture.openManual(tester);
       final name = find.byKey(const ValueKey('remote-device-name'));
       await tester.ensureVisible(name);
       expect(
@@ -1000,6 +1104,7 @@ void main() {
       addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
       final fixture = _Fixture();
       await fixture.pump(tester);
+      await fixture.openManual(tester);
       final name = find.byKey(const ValueKey('remote-device-name'));
       await tester.ensureVisible(name);
       await tester.enterText(name, '工作手机');
@@ -1039,6 +1144,7 @@ void main() {
       final fixture = _Fixture();
       fixture.credentials.failSave = true;
       await fixture.pump(tester);
+      await fixture.openManual(tester);
       await tester.enterText(
         find.byKey(const ValueKey('remote-invitation')),
         _inviteText,

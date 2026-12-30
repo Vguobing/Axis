@@ -52,3 +52,11 @@ scope exact `{v:1,routeId,endpoint,innerTlsFingerprint,runtimeId,journalId}`。r
 `tests/wan_passthrough_process_fixture.mjs` / `tests/wan_passthrough_process.test.mjs` 用实际不同 Node 子进程（relay、host、phone），临时证书生成文件在启动前删除，各子进程仅从自己的 stdin 获取其角色的合成配置（relay：outer TLS key/registration key；host：outer public trust/registration key、inner TLS key和随机合成设备token；phone：inner public cert/pin及随机合成设备token），环境白名单不继承其他凭据。relay 不获得 inner key/设备token，host 不获得 outer private key，phone 不获得 registration key。固定合成端点在内层校验token；只有host看到并计数业务请求，relay只输出固定计数/合成marker匹配布尔，不输出明文/原始流/秘密。此为实际进程间 secret distribution 证据，但同OS用户并非强进程沙盒，不能声称恶意同UID进程不可读取。
 
 测试实际 heartbeat≥3、空闲超过2秒仍在线、错误注册/内层token/pin拒绝、旧host进程关闭后清流；host实际收到一次合成业务但故意不返回，进程结束导致phone失败，relay无重发；下一显式新host初始化0次，用户模拟新请求1次。拒不回应heartbeat注销，原有同进程容量/票据/replay测试保留，并有默认关闭/公网profile硬拒和启动-关闭竞态回归。三进程仍全为同机literal127，无真实DNS、公网443共端口复用、生产主机journal、真实手机或费用。正式运营前须独立审查部署架构、长时heartbeat/重连及续期、真实公网来源公平/配额/异常、tenant metadata政策、设备权限和生产生命周期。
+
+## 单入口端口 SNI 分流（回环证明，不是实际443）
+
+独立 `services/relay/wan_one_port_ingress.mjs` 仍默认无 I/O、仅显式 `fixture-loopback-v1`，由自己创建并持有前述 outer TLS + inner route 两个独立私有 backend，不接收用户参数指定任意 backend 地址。front 只在 literal127 的随机端口绑定，实际三进程 host control/attach 与 phone inner TLS 都连接这个**同一端口**，各自发不同可信 DNS SNI，保持各自证书 pin 和 TLS 终点。纯 classifier `createWANIngressHelloClassifier` 仅 exact 配置 controlHost 或已知 route DNS 两种提示；旧 `createWANClientHelloRouteParser` 仍 route-only，拒绝 controlHost。原样字节只取一次，两个后端继续原来的 TLS、SNI、注册/attach HMAC、route/scope/内层设备token 验证；control SNI 不授予任何登记或管理权，route SNI 不授予业务权。front 不持有 inner key、不终止 TLS、不读取正文。
+
+front 固定最多16 sockets、分类1秒/通向自己持有 backend 连接750ms/流18秒(测试配置)、双向≤2MiB，逐块背压/当前 scope 检查，启动关闭竞态拒迟到 listener，关闭前置与所有backend。未知/歧义/错误 SNI、ECH/ESNI、early-data、过期、超限均拒。真实多IP admission、公网可达性、实际443绑定/证书轮换/域名配置、长时间流量与稳定性、生产授权/journal 及手机仍未实现或验收。测试不修改系统DNS：literal127 dial + explicit SNI，只模拟稳定DNS路由。
+
+`tests/wan_one_port_ingress.test.mjs` 实际生成 control/inner TLS ClientHello，逐字节分片验证完整重放，旧route-only control拒绝，alias/重复SNI/ECH/early-data/错误版本/迟到重放拒绝。原三进程 `tests/wan_passthrough_process.test.mjs` 的双端口完整场景保留，再运行单端口相同场景：确认 outerPort==ingressPort、各角色独立凭据/证书仍核对、heartbeat/空闲、wrong outer/inner token/pin、请求已到host但无响应时进程中断、显式新 host 不重播，silent heartbeat 和启动/关闭竞态。无公网、真实DNS、运营费用或用户设备。

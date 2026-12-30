@@ -72,6 +72,7 @@ class RemoteAxisHome extends StatefulWidget {
 class _RemoteAxisHomeState extends State<RemoteAxisHome>
     with WidgetsBindingObserver {
   final _invite = TextEditingController();
+  final _connectionScroll = ScrollController();
   static const _qrChannel = MethodChannel('axis/remote-qr-scan');
   static const _modelChannel = MethodChannel('axis/remote-credentials');
   bool _scanning = false, _scanned = false;
@@ -80,6 +81,7 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
   Timer? _scanExpiry;
   final _name = TextEditingController(text: 'iPhone');
   bool _nameEdited = false, _restoreFeedback = false;
+  bool _newDevice = false, _manualInvitation = false;
   late final RemoteCredentialsStore _credentials =
       widget.credentialStore ?? NativeRemoteCredentials(now: _clock);
   late final RemoteOutboxStore _outbox =
@@ -195,6 +197,7 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
     _epoch++;
     _temporary = null;
     unawaited(_session?.close() ?? Future<void>.value());
+    _connectionScroll.dispose();
     _invite.dispose();
     _name.dispose();
     super.dispose();
@@ -204,12 +207,29 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
       mounted &&
       epoch == _epoch &&
       (session == null || identical(session, _session));
+  void _revealConnectionFeedback() {
+    final message = _notice, epoch = _epoch;
+    if (message.isEmpty || _connected) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!_current(epoch) ||
+          _connected ||
+          _notice != message ||
+          !_connectionScroll.hasClients) {
+        return;
+      }
+      // The actual action has ended or failed. Bring its explanation back
+      // into view; scrolling does not dispatch any request.
+      _connectionScroll.jumpTo(0);
+    });
+  }
+
   void _say(String text, {bool informational = false}) {
     if (!mounted) return;
     setState(() {
       _notice = text;
       _informational = informational;
     });
+    _revealConnectionFeedback();
   }
 
   void _startPoll() {
@@ -286,6 +306,7 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
           );
       _informational = false;
       if (detach) {
+        if (_temporary?.isLiveAt(_clock()) == true) _newDevice = false;
         _session = null;
         _durable = null;
         _snapshot = null;
@@ -293,6 +314,7 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
         _showRecovery = false;
       }
     });
+    _revealConnectionFeedback();
     await old?.close();
   }
 
@@ -318,6 +340,8 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
       _storageReady = false;
       _showRecovery = false;
       _remember = false;
+      _newDevice = false;
+      _manualInvitation = false;
       _restoreFeedback = false;
       _notice =
           notice ??
@@ -370,8 +394,8 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
     _forgetScanned();
   }
 
-  String? get _scannedEndpoint {
-    if (!_scanned || _invite.text.isEmpty) return null;
+  String? get _candidateEndpoint {
+    if (_invite.text.isEmpty) return null;
     try {
       return parseRemoteInvitation(_invite.text, now: _clock()).scope.endpoint;
     } catch (_) {
@@ -494,6 +518,7 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
 
   Future<void> _pair() async {
     if (_busy) return;
+    FocusManager.instance.primaryFocus?.unfocus();
     _restoreFeedback = false;
     _forgetScanned();
     final RemoteInvitation invite;
@@ -547,8 +572,8 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
               )
             : switch (code) {
                 'network_denied' || 'deadline' => tr(
-                  '尚未发送配对请求：连接 Mac 失败或超时。请检查本地网络权限和同一 Wi-Fi，再手动连接。',
-                  'Pairing was not sent: connection to Mac failed or timed out. Check local-network permission and the same Wi-Fi, then connect manually.',
+                  '尚未发送配对请求：连接 Mac 失败或超时。请检查本地网络权限和同一可信局域网（Mac 可用网线），再手动连接。',
+                  'Pairing was not sent: connection to Mac failed or timed out. Check local-network permission and a shared trusted local network, then connect manually.',
                 ),
                 'trust_denied' || 'identity_denied' || 'redirect_denied' => tr(
                   '尚未发送配对请求：无法验证 Mac 的加密身份。请核对 Mac，重新生成邀请。',
@@ -681,10 +706,10 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
     return switch (code) {
       'network_denied' || 'deadline' => tr(
         beforeBearer
-            ? '已读取授权，但无法连接 Mac 或连接超时（尚未提交授权）。请检查同一 Wi-Fi、本地网络权限及 Mac 连接状态。'
+            ? '已读取授权，但无法连接 Mac 或连接超时（尚未提交授权）。请检查同一可信局域网、本地网络权限及 Mac 连接状态。'
             : '已读取授权，但与 Mac 同步时网络失败或超时。请检查网络后手动重连，不需要重复扫码。',
         beforeBearer
-            ? 'Authorization read, but connecting to Mac failed or timed out (not submitted). Check the same Wi-Fi, local network permission, and Mac connection.'
+            ? 'Authorization read, but connecting to Mac failed or timed out (not submitted). Check the shared trusted local network, local network permission, and Mac connection.'
             : 'Authorization read, but syncing with Mac failed or timed out. Check the network and explicitly reconnect; do not scan again.',
       ),
       'trust_denied' || 'identity_denied' || 'redirect_denied' => tr(
@@ -734,6 +759,7 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
                 ? 'This temporary authorization is no longer available. Try saved authorization first.'
                 : 'No saved authorization on this device. Choose Remember this device on initial pairing; check existing devices on Mac before pairing again.',
           ),
+          informational: true,
         );
         return;
       }
@@ -1435,6 +1461,272 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
     ),
   );
 
+  void _selectConnectionJourney(bool newDevice) {
+    if (_busy || _newDevice == newDevice) return;
+    FocusManager.instance.primaryFocus?.unfocus();
+    setState(() => _newDevice = newDevice);
+  }
+
+  Widget _connectionJourneys() => Row(
+    children: [
+      for (final entry in [
+        (false, 'remote-journey-restore', tr('已有授权', 'Reconnect')),
+        (true, 'remote-journey-new', tr('首次配对', 'First pairing')),
+      ]) ...[
+        if (entry.$1) const SizedBox(width: 8),
+        Expanded(
+          child: Semantics(
+            selected: _newDevice == entry.$1,
+            child: OutlinedButton(
+              key: ValueKey(entry.$2),
+              style: OutlinedButton.styleFrom(
+                minimumSize: const Size(0, 44),
+                backgroundColor: _newDevice == entry.$1
+                    ? Theme.of(context).colorScheme.secondaryContainer
+                    : null,
+                foregroundColor: _newDevice == entry.$1
+                    ? Theme.of(context).colorScheme.onSecondaryContainer
+                    : null,
+                side: BorderSide(
+                  color: _newDevice == entry.$1
+                      ? Theme.of(context).colorScheme.secondaryContainer
+                      : Theme.of(context).colorScheme.outlineVariant,
+                ),
+              ),
+              onPressed: _busy
+                  ? null
+                  : () => _selectConnectionJourney(entry.$1),
+              child: Text(
+                entry.$3,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontWeight: _newDevice == entry.$1
+                      ? FontWeight.w600
+                      : FontWeight.normal,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
+    ],
+  );
+
+  List<Widget> _restoreJourney(bool temporary, ThemeData theme) => [
+    Text(
+      tr('重新连接原授权', 'Reconnect an existing authorization'),
+      style: theme.textTheme.titleMedium,
+    ),
+    const SizedBox(height: 5),
+    Text(
+      tr(
+        '已经配对？优先重连原授权，不需要重新扫码。点击按钮后才读取已保存授权。',
+        'Already paired? Reconnect the original authorization without scanning again. Saved authorization is read only after you tap.',
+      ),
+      style: theme.textTheme.bodySmall,
+    ),
+    const SizedBox(height: 12),
+    if (temporary) ...[
+      FilledButton(
+        key: const ValueKey('remote-restore-temporary'),
+        onPressed: _busy ? null : () => _restore(temporary: true),
+        child: Text(tr('重新连接（本次授权）', 'Reconnect this authorization')),
+      ),
+      const SizedBox(height: 6),
+    ],
+    if (temporary)
+      OutlinedButton.icon(
+        key: const ValueKey('remote-restore-saved'),
+        onPressed: _busy ? null : () => _restore(temporary: false),
+        icon: const Icon(Icons.link),
+        label: Text(tr('使用已保存授权', 'Use saved authorization')),
+      )
+    else
+      FilledButton.icon(
+        key: const ValueKey('remote-restore-saved'),
+        onPressed: _busy ? null : () => _restore(temporary: false),
+        icon: const Icon(Icons.link),
+        label: Text(tr('使用已保存授权', 'Use saved authorization')),
+      ),
+    const SizedBox(height: 16),
+    Text(
+      tr(
+        '首次使用？选择上方「首次配对」。重连失败时请先在 Mac 查看原授权，避免重复创建记录。',
+        'First time? Choose First pairing above. If reconnect fails, check the original authorization on Mac before creating another.',
+      ),
+      style: theme.textTheme.bodySmall,
+    ),
+    const Divider(height: 24),
+    Align(
+      alignment: Alignment.centerLeft,
+      child: TextButton(
+        key: const ValueKey('remote-forget'),
+        onPressed: _busy ? null : _forget,
+        child: Text(tr('忘记本机授权', 'Forget local authorization')),
+      ),
+    ),
+    Text(
+      tr(
+        '仅忘记本机凭据，不撤销 Mac 授权。',
+        'Forgets the local credential only; does not revoke Mac authorization.',
+      ),
+      style: theme.textTheme.bodySmall,
+    ),
+  ];
+
+  List<Widget> _pairJourney(ThemeData theme) => [
+    Text(
+      tr('首次配对 / 新授权', 'First pairing / new authorization'),
+      style: theme.textTheme.titleMedium,
+    ),
+    const SizedBox(height: 6),
+    Text(
+      tr(
+        '在 Mac 天枢的设置 → 手机与设备中开启连接服务，并生成一次性邀请。重复配对会创建新的授权记录。',
+        'In Axis on Mac, open Settings → Phone & devices, enable the connection service, and generate a one-time invitation. Pairing again creates another authorization record.',
+      ),
+      style: theme.textTheme.bodySmall,
+    ),
+    const SizedBox(height: 12),
+    FilledButton.tonalIcon(
+      key: const ValueKey('remote-scan-qr'),
+      onPressed: _busy ? null : _scanInvite,
+      icon: const Icon(Icons.qr_code_scanner),
+      label: Text(tr('扫描配对二维码', 'Scan pairing QR')),
+      style: FilledButton.styleFrom(minimumSize: const Size(0, 48)),
+    ),
+    const SizedBox(height: 4),
+    Text(
+      tr(
+        '只扫描你自己信任的 Mac 上 Axis 显示的二维码。',
+        'Only scan the QR shown by Axis on your own trusted Mac.',
+      ),
+      style: theme.textTheme.bodySmall,
+    ),
+    if (_scanning)
+      Padding(
+        padding: const EdgeInsets.only(top: 8),
+        child: Text(
+          tr('正在打开相机…', 'Opening camera…'),
+          key: const ValueKey('remote-scan-opening'),
+          style: theme.textTheme.bodySmall,
+        ),
+      ),
+    if (_scanNotice.isNotEmpty)
+      Padding(
+        padding: const EdgeInsets.only(top: 8),
+        child: Semantics(
+          liveRegion: true,
+          child: Text(
+            _scanNotice,
+            key: const ValueKey('remote-scan-notice'),
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: theme.colorScheme.error,
+            ),
+          ),
+        ),
+      ),
+    const SizedBox(height: 16),
+
+    Align(
+      alignment: Alignment.centerLeft,
+      child: TextButton.icon(
+        key: const ValueKey('remote-manual-invitation'),
+        onPressed: _busy
+            ? null
+            : () {
+                if (_manualInvitation) {
+                  FocusManager.instance.primaryFocus?.unfocus();
+                }
+                setState(() => _manualInvitation = !_manualInvitation);
+              },
+        icon: Icon(
+          _manualInvitation ? Icons.expand_less : Icons.content_paste_outlined,
+          size: 16,
+        ),
+        label: Text(
+          _manualInvitation
+              ? tr('收起手动输入', 'Hide manual entry')
+              : tr('手动粘贴邀请', 'Paste invitation manually'),
+        ),
+      ),
+    ),
+    if (_manualInvitation) ...[
+      TextField(
+        key: const ValueKey('remote-invitation'),
+        controller: _invite,
+        onChanged: (_) => setState(_forgetScanned),
+        enabled: !_busy,
+        obscureText: true,
+        autocorrect: false,
+        enableSuggestions: false,
+        enableIMEPersonalizedLearning: false,
+        maxLines: 1,
+        inputFormatters: [
+          FilteringTextInputFormatter.singleLineFormatter,
+          LengthLimitingTextInputFormatter(2048),
+        ],
+        decoration: InputDecoration(
+          labelText: tr('一次性邀请', 'One-time invitation'),
+          hintText: tr('粘贴 Mac 生成的完整邀请', 'Paste full invitation from Mac'),
+          prefixIcon: const Icon(Icons.key_outlined),
+        ),
+      ),
+    ],
+    if (_candidateEndpoint case final endpoint?)
+      Padding(
+        padding: const EdgeInsets.only(top: 8),
+        child: Text(
+          tr(
+            '已识别邀请：$endpoint。确认是你的 Mac 后再配对。',
+            'Invitation recognized: $endpoint. Confirm this is your Mac before pairing.',
+          ),
+          key: ValueKey(
+            _scanned ? 'remote-scanned-endpoint' : 'remote-manual-endpoint',
+          ),
+          style: theme.textTheme.bodySmall,
+        ),
+      ),
+
+    if (_manualInvitation || _scanned || _invite.text.isNotEmpty) ...[
+      const SizedBox(height: 12),
+      TextField(
+        key: const ValueKey('remote-device-name'),
+        controller: _name,
+        onChanged: (_) => setState(() => _nameEdited = true),
+        enabled: !_busy,
+        maxLength: 64,
+        maxLines: 1,
+        decoration: InputDecoration(
+          labelText: tr('设备名称', 'Device name'),
+          counterText: '',
+        ),
+      ),
+      CheckboxListTile(
+        key: const ValueKey('remote-remember'),
+        contentPadding: EdgeInsets.zero,
+        controlAffinity: ListTileControlAffinity.leading,
+        value: _remember,
+        onChanged: _busy ? null : (v) => setState(() => _remember = v == true),
+        title: Text(tr('记住本机授权', 'Remember this device')),
+        subtitle: Text(
+          tr(
+            '保存在系统钥匙串，24 小时内可手动重连。不勾选时，退出后本次授权不保留。',
+            'Saved to Keychain for manual reconnect within 24 hours. Without this, exiting discards this authorization.',
+          ),
+        ),
+      ),
+      const SizedBox(height: 8),
+      FilledButton(
+        key: const ValueKey('remote-pair'),
+        onPressed: _busy || _invite.text.isEmpty || _name.text.trim().isEmpty
+            ? null
+            : _pair,
+        child: Text(tr('配对并连接', 'Pair and connect')),
+      ),
+    ],
+  ];
+
   Widget _connection() {
     final theme = Theme.of(context),
         temporary = _temporary?.isLiveAt(_clock()) == true;
@@ -1442,184 +1734,56 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 460),
         child: ListView(
-          padding: const EdgeInsets.all(24),
+          controller: _connectionScroll,
+          padding: const EdgeInsets.fromLTRB(22, 24, 22, 24),
           children: [
-            const SizedBox(height: 12),
-            Align(
-              alignment: Alignment.centerLeft,
-              child: Image.asset(
-                'assets/axis_mark.png',
-                width: 48,
-                height: 48,
-                errorBuilder: (_, _, _) =>
-                    const Icon(Icons.hub_outlined, size: 42),
-              ),
-            ),
-            const SizedBox(height: 16),
-            Text(
-              tr('连接你的 Mac', 'Connect to your Mac'),
-              style: theme.textTheme.headlineSmall,
-            ),
-            const SizedBox(height: 8),
-            Text(
-              tr(
-                '已经配对？先连接原授权，不需要重新扫码。',
-                'Already paired? Reconnect the original authorization first, without scanning.',
-              ),
-            ),
-            const SizedBox(height: 8),
-            if (temporary)
-              FilledButton(
-                key: const ValueKey('remote-restore-temporary'),
-                onPressed: _busy ? null : () => _restore(temporary: true),
-                child: Text(tr('重新连接（本次授权）', 'Reconnect this authorization')),
-              ),
-            FilledButton.icon(
-              key: const ValueKey('remote-restore-saved'),
-              onPressed: _busy ? null : () => _restore(temporary: false),
-              icon: const Icon(Icons.link),
-              label: Text(tr('使用已保存授权', 'Use saved authorization')),
-            ),
-            if (_restoreFeedback && _notice.isNotEmpty)
-              _connectionNotice(theme.textTheme, theme.colorScheme),
-            const Divider(height: 28),
-            Text(
-              tr('首次配对 / 新授权', 'First pairing / new authorization'),
-              style: theme.textTheme.titleMedium,
-            ),
-            const SizedBox(height: 4),
-            Text(
-              tr(
-                '在 Mac 天枢生成一次性邀请并保持同一 Wi-Fi。重复配对会创建新的设备授权。',
-                'Create a one-time invitation in Axis on Mac and use the same Wi-Fi. Pairing again creates a new device authorization.',
-              ),
-              style: theme.textTheme.bodySmall,
-            ),
-            const SizedBox(height: 8),
-            OutlinedButton.icon(
-              key: const ValueKey('remote-scan-qr'),
-              onPressed: _busy ? null : _scanInvite,
-              icon: const Icon(Icons.qr_code_scanner),
-              label: Text(tr('扫描配对二维码', 'Scan pairing QR')),
-            ),
-            const SizedBox(height: 4),
-            Text(
-              tr(
-                '只扫描你自己信任的 Mac 上 Axis 显示的二维码。',
-                'Only scan the QR shown by Axis on your own trusted Mac.',
-              ),
-              style: theme.textTheme.bodySmall,
-            ),
-            if (_scanning)
-              Padding(
-                padding: const EdgeInsets.only(top: 8),
-                child: Text(
-                  tr('正在打开相机…', 'Opening camera…'),
-                  key: const ValueKey('remote-scan-opening'),
-                  style: theme.textTheme.bodySmall,
+            Row(
+              children: [
+                Image.asset(
+                  'assets/axis_mark.png',
+                  width: 40,
+                  height: 40,
+                  errorBuilder: (_, _, _) =>
+                      const Icon(Icons.hub_outlined, size: 40),
                 ),
-              ),
-            if (_scanNotice.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.only(top: 8),
-                child: Semantics(
-                  liveRegion: true,
+                const SizedBox(width: 10),
+                Expanded(
                   child: Text(
-                    _scanNotice,
-                    key: const ValueKey('remote-scan-notice'),
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: theme.colorScheme.error,
-                    ),
+                    tr('连接你的 Mac', 'Connect to your Mac'),
+                    style: theme.textTheme.headlineSmall,
                   ),
                 ),
-              ),
-            const SizedBox(height: 16),
-            TextField(
-              key: const ValueKey('remote-invitation'),
-              controller: _invite,
-              onChanged: (_) => setState(_forgetScanned),
-              enabled: !_busy,
-              obscureText: true,
-              autocorrect: false,
-              enableSuggestions: false,
-              enableIMEPersonalizedLearning: false,
-              maxLines: 1,
-              inputFormatters: [
-                FilteringTextInputFormatter.singleLineFormatter,
-                LengthLimitingTextInputFormatter(2048),
               ],
-              decoration: InputDecoration(
-                labelText: tr('一次性邀请', 'One-time invitation'),
-                hintText: tr(
-                  '粘贴 Mac 生成的完整邀请',
-                  'Paste full invitation from Mac',
-                ),
-                prefixIcon: const Icon(Icons.key_outlined),
-              ),
             ),
-            if (_scannedEndpoint case final endpoint?)
-              Padding(
-                padding: const EdgeInsets.only(top: 8),
-                child: Text(
-                  tr(
-                    '已识别邀请：$endpoint。确认是你的 Mac 后再配对。',
-                    'Invitation recognized: $endpoint. Confirm this is your Mac before pairing.',
-                  ),
-                  key: const ValueKey('remote-scanned-endpoint'),
-                  style: theme.textTheme.bodySmall,
-                ),
-              ),
             const SizedBox(height: 12),
-            TextField(
-              key: const ValueKey('remote-device-name'),
-              controller: _name,
-              onChanged: (_) => setState(() => _nameEdited = true),
-              enabled: !_busy,
-              maxLength: 64,
-              maxLines: 1,
-              decoration: InputDecoration(
-                labelText: tr('设备名称', 'Device name'),
-                counterText: '',
+            Text(
+              tr(
+                '当前仅支持同一可信局域网：Mac 可以用网线，手机可以用 Wi-Fi。不支持跨互联网连接。',
+                'On a shared trusted local network: Mac can use Ethernet and phone Wi-Fi. Internet-wide connections are not supported here.',
               ),
+              style: theme.textTheme.bodySmall,
             ),
-            CheckboxListTile(
-              key: const ValueKey('remote-remember'),
-              contentPadding: EdgeInsets.zero,
-              controlAffinity: ListTileControlAffinity.leading,
-              value: _remember,
-              onChanged: _busy
-                  ? null
-                  : (v) => setState(() => _remember = v == true),
-              title: Text(tr('记住本机授权', 'Remember this device')),
-              subtitle: Text(
-                tr(
-                  '保存在系统钥匙串，24 小时内可手动重连。不勾选时，退出后本次授权不保留。',
-                  'Saved to Keychain for manual reconnect within 24 hours. Without this, exiting discards this authorization.',
-                ),
+            const SizedBox(height: 14),
+            _connectionJourneys(),
+            if (_notice.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Semantics(
+                label: _restoreFeedback
+                    ? tr('重连反馈', 'Reconnect feedback')
+                    : tr('连接反馈', 'Connection feedback'),
+                child: _connectionNotice(theme.textTheme, theme.colorScheme),
               ),
-            ),
-            const SizedBox(height: 8),
-            FilledButton(
-              key: const ValueKey('remote-pair'),
-              onPressed:
-                  _busy || _invite.text.isEmpty || _name.text.trim().isEmpty
-                  ? null
-                  : _pair,
-              child: Text(tr('配对并连接', 'Pair and connect')),
-            ),
-            if (!_restoreFeedback && _notice.isNotEmpty)
-              _connectionNotice(theme.textTheme, theme.colorScheme),
-            TextButton(
-              key: const ValueKey('remote-forget'),
-              onPressed: _busy ? null : _forget,
-              child: Text(tr('忘记本机授权', 'Forget local authorization')),
-            ),
-
+            ],
             if (_busy)
               const Padding(
-                padding: EdgeInsets.only(top: 12),
+                padding: EdgeInsets.only(top: 10),
                 child: LinearProgressIndicator(),
               ),
+            const SizedBox(height: 20),
+            if (_newDevice)
+              ..._pairJourney(theme)
+            else
+              ..._restoreJourney(temporary, theme),
           ],
         ),
       ),

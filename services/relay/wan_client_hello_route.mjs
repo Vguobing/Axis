@@ -20,15 +20,16 @@ class Reader{
   finish(){if(!this.done())invalid();}
 }
 const grease=v=>((v>>8)&0xff)===(v&0xff)&&(v&0x0f0f)===0x0a0a;
-function sni(data,domain,routes){
+function sni(data,domain,routes,controlHost){
   const ext=new Reader(data),names=new Reader(ext.vector16());ext.finish();
   if(names.u8()!==0)invalid();const bytes=names.vector16();names.finish();
   if(bytes.length<1||bytes.length>253||bytes.some(x=>x>127))invalid();
   const host=bytes.toString('ascii'),suffix='.'+domain;
+  if(controlHost!==null&&host===controlHost)return Object.freeze({state:'control'});
   if(!host.endsWith(suffix))invalid();const route=host.slice(0,-suffix.length);
-  if(!isRoute(route)||!routes.has(route)||host!==route+suffix)invalid();return route;
+  if(!isRoute(route)||!routes.has(route)||host!==route+suffix)invalid();return Object.freeze({state:'route',routeId:route});
 }
-function parseHello(body,domain,routes){
+function parseHello(body,domain,routes,controlHost){
   const r=new Reader(body);if(r.u16()!==0x0303)invalid();r.take(32);
   if(r.vector8().length>32)invalid();const ciphers=r.vector16();if(ciphers.length<2||ciphers.length%2!==0)invalid();
   const compression=r.vector8();if(compression.length!==1||compression[0]!==0)invalid();
@@ -38,7 +39,7 @@ function parseHello(body,domain,routes){
     // ECH (current + obsolete encrypted/SNI codepoint) and pre-auth early
     // data cannot be transparently routed with this narrowly scoped profile.
     if(type===0xfe0d||type===0xffce||type===0x002a)invalid();
-    if(type===0)route=sni(value,domain,routes);
+    if(type===0)route=sni(value,domain,routes,controlHost);
     if(type===0x002b){const outer=new Reader(value),versions=new Reader(outer.vector8());outer.finish();let allowed=false;const vset=new Set();
       while(!versions.done()){const v=versions.u16();if(vset.has(v))invalid();vset.add(v);if(v===0x0303||v===0x0304)allowed=true;else if(!grease(v))invalid();}
       if(!allowed)invalid();
@@ -47,7 +48,12 @@ function parseHello(body,domain,routes){
   // TLS1.2 clients may omit supported_versions; legacy_version must be 0x0303.
   if(route===null)invalid();return route;
 }
-export function createWANClientHelloRouteParser({policy,routes,timeoutMs=1500,clock=()=>performance.now()}={}){
+// Existing route-only lane retains exactly its previous public result/API.
+export function createWANClientHelloRouteParser(options={}){return createParser(options,false);}
+// Separate explicit front-door classifier; control is a routing hint, not
+// registration authority. Both lanes preserve exact original bytes once.
+export function createWANIngressHelloClassifier(options={}){return createParser(options,true);}
+function createParser({policy,routes,timeoutMs=1500,clock=()=>performance.now()}={},allowControl){
   const p=createWANPolicy(policy);
   if(!Array.isArray(routes)||routes.length<1||routes.length>WAN_CLIENT_HELLO_LIMITS.maxRoutes||!routes.every(isRoute)||new Set(routes).size!==routes.length||typeof clock!=='function'||!Number.isSafeInteger(timeoutMs)||timeoutMs<1||timeoutMs>WAN_CLIENT_HELLO_LIMITS.maxDeadlineMs)invalid();
   const registered=new Set(routes),raw=Buffer.alloc(RAW_MAX),hello=Buffer.alloc(HELLO_MAX+4);
@@ -57,7 +63,7 @@ export function createWANClientHelloRouteParser({policy,routes,timeoutMs=1500,cl
   function erase(){raw.fill(0);hello.fill(0);used=helloUsed=0;}
   function reject(){state='denied';result=denied;erase();return denied;}
   function feed(chunk){
-    if(state!=='need_more')return state==='route'?reject():denied;
+    if(state!=='need_more')return state==='route'||state==='control'?reject():denied;
     if(!current()||!Buffer.isBuffer(chunk)||chunk.length===0||chunk.length>RAW_MAX-used)return reject();
     chunk.copy(raw,used);used+=chunk.length;
     try{
@@ -72,16 +78,16 @@ export function createWANClientHelloRouteParser({policy,routes,timeoutMs=1500,cl
           // ClientHello must be the only handshake message in its final
           // record; later already received TCP bytes remain unchanged in raw.
           if(helloUsed!==expected||!current())invalid();
-          const routeId=parseHello(hello.subarray(4,expected),p.routeDomain,registered);
-          if(!current())invalid();state='route';result=Object.freeze({state,routeId});hello.fill(0);return result;
+          const hint=parseHello(hello.subarray(4,expected),p.routeDomain,registered,allowControl?p.controlHost:null);
+          if(!current())invalid();state=hint.state;result=hint;hello.fill(0);return result;
         }
       }
       return need;
     }catch{return reject();}
   }
   function takeReplay(){
-    if(state!=='route'||replayTaken||!current()){reject();return null;}
+    if((state!=='route'&&state!=='control')||replayTaken||!current()){reject();return null;}
     replayTaken=true;const out=Buffer.from(raw.subarray(0,used));erase();state='consumed';result=denied;return out;
   }
-  return Object.freeze({feed,takeReplay,close:reject,status:()=>state==='need_more'||state==='route'?(!current()?reject():result):denied});
+  return Object.freeze({feed,takeReplay,close:reject,status:()=>state==='need_more'||state==='route'||state==='control'?(!current()?reject():result):denied});
 }

@@ -1,8 +1,9 @@
 # Mac 本地原生账户 · 签名预检和原生输入/元数据通道
 
-本页记录实际 SDK 构建、源码与 fake presenter 验证。**尚未注册
-Flutter MethodChannel / Runner / Xcode target；没有启动窗口、真实
-Keychain、实际 profile 内容、用户 Apple 账号或 provider query。**
+本页记录实际 SDK 构建、源码与 fake presenter 验证。**Runner 已注册
+默认关闭的 metadata MethodChannel，Xcode target 直接引用 native source；
+尚无启用工厂/用户入口，没有启动窗口、真实 Keychain、实际 profile
+内容、用户 Apple 账号或 provider query。**
 没有修改现有签名或权限配置。当前 ad-hoc Debug 不能启用。
 
 ## 真实运行进程签名预检（只读 metadata）
@@ -36,9 +37,11 @@ Keychain item OS 验证仍是硬门。Apple
 
 ## 真实 native-local metadata dispatcher 源码
 
-`AxisNativeLocalProviderChannel.swift` 未来由 Mac Runner 注册为
-`axis/native-local-provider-v1`。本次只是独立 @MainActor dispatcher，
-不依赖 Flutter/native app target，也不构造实际 store/vault/broker。
+`AxisNativeLocalProviderChannel.swift` 由 Mac Runner 的
+`AxisNativeLocalProviderFlutterBridge.swift` 注册为
+`axis/native-local-provider-v1`。Dispatcher 独立 @MainActor，可无 Flutter
+编译测试；生产 bridge 只使用其默认 initializer，不构造实际
+store/vault/broker，也不传入 presenter 或 trusted factory。
 默认 availability 为 unavailable（固定 reason），其他调用全部拒绝，
 包括启动、前后台和关闭，均无 DB/Keychain/provider I/O。测试只显式
 注入前一阶段真实 controller + 临时 SQLite/fake items/fake transport。
@@ -64,8 +67,9 @@ Keychain item OS 验证仍是硬门。Apple
   Bind 还需要独立原生安全输入的 Save 操作，refresh 是单独一次官方
   balance GET consent，不授权推理、账号切换或付费。
 - Fake presenter 回调忽略 invalidation 时，旧 generation 确认仍不能
-  触发 mutation。正式接入必须在实际 app/窗口 lifecycle 调用
-  `foregroundChanged` / `close`；不能仅靠 JS/Dart 页面生命周期。
+  触发 mutation。Runner bridge 已连接实际 app/window 活动、退出、最小化与关闭通知，
+  同步 invalidation；每次 method call 再确认前台窗口状态。当前
+  无启用 factory；未来实际已授权候选仍需锁屏及 lifecycle 验收。
 
 ## 原生 secure sheet（编译，未实际打开）
 
@@ -110,3 +114,25 @@ cleanup（不枚举其它凭据），实际 native UI 与生命周期。只有�
 保存；另行明确授权一次官方 balance GET，不调用推理、不自动刷新、
 不消费 Work/Codex 额度。Developer Program membership 实际状态未知，
 不查询用户账户或证书，不自动购买。
+
+## Runner inert registration 与 typed Dart boundary
+
+- Xcode Runner target 引用现有九个 Native Swift 原文件及一个 bridge 文件，
+  不复制源码、不修改 Info.plist、entitlements、签名设置或现有其他通道。
+  在注册阶段只创建不可用的 dispatcher；真正只读 self preflight 仅
+  在明确调用 `availability` 时执行。默认/未验证 profile 不触及 native
+  ledger、vault、Keychain、sheet 或网络。没有 Flutter workbench 入口。
+- `lib/native_local_provider_api.dart` 独立类型化封装，不参与生产 UI；
+  明确 availability 给出 ready 的本地 scope 才允许后续单次显式调用，
+  每次重新检查同一 scope，严格验证返回 version/source/scope、对象字段、
+  UUID/epoch、历史 receipt 与原 action、精确金额字符串、固定来源/currency。
+  不接 key/native ref/token，不以状态或列表推断执行成功，不自动重试/
+  自动 refresh，错误读取返回 null、可能已执行的结果为 unknown。
+- Fake Flutter channel 测试覆盖 default unavailable、scope 更换拒绝、
+  malformed/foreign metadata、禁止额外 key/ref、精确余额、丢结果后显式
+  read-only lookup、拒绝自动再提交、显式 refresh。实际 SDK Runner
+  Swift source typecheck 及一次性 arm64 Mach-O 可执行链接使用现有
+  FlutterMacOS.framework（未执行该产物），PBX lint/相对
+  路径检查；不安装、不启动 app，不签名。独立 native 14 组测试仍使用
+  temporary fixture/fake items/transport/presenter。实际 UI 跨进程/
+  Window 交互和 signed profile factory、真实 OS group proof 等仍未验证。
