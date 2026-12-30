@@ -20,6 +20,23 @@ void main() {
     testWidgets('settings visual ${size.width} en=$en dark=$dark', (
       tester,
     ) async {
+      const buildInfoChannel = MethodChannel('axis/build-info');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(buildInfoChannel, (call) async {
+        return switch (call.method) {
+          'get' => {
+            'version': '0.0.128',
+            'build': '128',
+            'channel': 'local-development',
+          },
+          'checkUpdate' => {'state': 'unconfigured'},
+          _ => null,
+        };
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(buildInfoChannel, null),
+      );
       tester.view.physicalSize = size;
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.resetPhysicalSize);

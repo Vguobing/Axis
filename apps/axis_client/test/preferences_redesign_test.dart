@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:axis_client/preferences.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -67,7 +69,25 @@ void main() {
     double textScale = 1,
     required ValueChanged<ThemeMode> onTheme,
     required ValueChanged<bool> onLanguage,
+    Future<Object?> Function(MethodCall)? buildInfoMock,
   }) async {
+    const channel = MethodChannel('axis/build-info');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(
+      channel,
+      buildInfoMock ??
+          (call) async => switch (call.method) {
+            'get' => {
+              'version': '0.0.128',
+              'build': '128',
+              'channel': 'local-development',
+            },
+            'checkUpdate' => {'state': 'unconfigured'},
+            _ => null,
+          },
+    );
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
     tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
@@ -238,6 +258,105 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+  testWidgets('version and update deadlines ignore late native replies', (
+    tester,
+  ) async {
+    final metadata = Completer<Object?>();
+    final update = Completer<Object?>();
+    final calls = <String>[];
+    await open(
+      tester,
+      const Size(1250, 900),
+      mac: true,
+      onTheme: (_) {},
+      onLanguage: (_) {},
+      buildInfoMock: (call) {
+        calls.add(call.method);
+        return switch (call.method) {
+          'get' => metadata.future,
+          'checkUpdate' => update.future,
+          _ => Future<Object?>.value(null),
+        };
+      },
+    );
+    await tester.tap(find.byKey(const ValueKey('axis-settings-section-guide')));
+    await tester.pump();
+    expect(calls, ['get']);
+    await tester.pump(const Duration(seconds: 2));
+    expect(find.textContaining('未知 · 构建 未知'), findsOneWidget);
+    metadata.complete({'version': '0.0.128', 'build': '128'});
+    await tester.pump();
+    expect(find.textContaining('v0.0.0128'), findsNothing);
+    expect(find.textContaining('未知 · 构建 未知'), findsOneWidget);
+
+    final check = find.widgetWithText(OutlinedButton, '检查更新');
+    await tester.ensureVisible(check);
+    await tester.pumpAndSettle();
+    await tester.tap(check);
+    await tester.pump();
+    expect(calls, ['get', 'checkUpdate']);
+    expect(find.text('正在检查'), findsOneWidget);
+    expect(tester.widget<OutlinedButton>(check).onPressed, isNull);
+    await tester.pump(const Duration(seconds: 2));
+    expect(find.text('无法核实更新渠道。'), findsOneWidget);
+    expect(tester.widget<OutlinedButton>(check).onPressed, isNotNull);
+    update.complete({'state': 'unconfigured'});
+    await tester.pump();
+    expect(find.text('无法核实更新渠道。'), findsOneWidget);
+    await tester.tap(find.widgetWithText(FilledButton, '完成'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('closing settings during native requests ignores late results', (
+    tester,
+  ) async {
+    final pending = <Completer<Object?>>[];
+    await open(
+      tester,
+      const Size(390, 620),
+      mac: false,
+      onTheme: (_) {},
+      onLanguage: (_) {},
+      buildInfoMock: (call) {
+        final result = Completer<Object?>();
+        pending.add(result);
+        return result.future;
+      },
+    );
+    final guide = find.byKey(const ValueKey('axis-settings-section-guide'));
+    await tester.tap(guide);
+    await tester.pumpAndSettle();
+    final check = find.widgetWithText(OutlinedButton, '检查更新');
+    await tester.ensureVisible(check);
+    await tester.pumpAndSettle();
+    await tester.tap(check);
+    await tester.pump();
+    expect(pending, hasLength(2));
+    expect(find.text('正在检查'), findsOneWidget);
+    await tester.tap(find.widgetWithText(FilledButton, '完成'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('axis-preferences')), findsNothing);
+    await tester.pump(const Duration(seconds: 2));
+    pending[0].complete({'version': '0.0.128', 'build': '128'});
+    pending[1].complete({'state': 'unconfigured'});
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    await tester.tap(find.text('Open test settings'));
+    await tester.pumpAndSettle();
+    await tester.tap(guide);
+    await tester.pumpAndSettle();
+    expect(pending, hasLength(3));
+    expect(find.text('尚未检查'), findsOneWidget);
+    expect(find.textContaining('v0.0.0128'), findsNothing);
+    await tester.tap(find.widgetWithText(FilledButton, '完成'));
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 2));
+    pending[2].complete(null);
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets(
     '320px enlarged text, page scroll and window resize keep real controls reachable',
     (tester) async {
