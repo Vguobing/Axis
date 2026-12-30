@@ -205,3 +205,5 @@
 - 11:33 隔离真实 loopback TLS/SQLite v2-only bridge 源码与7新用例，相关54/54独立回归通过，协议能力、固定路径、旧 bearer 指定 bind、拒绝降级、same actor 轮换/回执、共享限流。尚未接真实 listener/control/helper/app，存量3条不变。手机镜像仍显示使用中，保存授权具体诊断等本人空闲锁屏。
 
 - 11:34 Swift↔Node P-256 exact v2 proof 互操作合成通过，实际 iPhoneOS SDK typecheck PASS；verify 已纳入原生脚本。正式 native Secure Enclave/Keychain adapter、channel 和 route/UI 未接。既有 iPhone 恢复诊断等锁屏，旧授权不动。
+
+- 11:38 安装级 Secure Enclave 不透明密钥封装、独立加法 Keychain slot adapter 合成3套及实际 iPhoneOS SDK typecheck PASS，verify 纳入。未注册实际 app/channel 或访问真实 Keychain；需可信 app group、真实硬件/保护属性复验。
