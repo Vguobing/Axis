@@ -101,6 +101,13 @@ void main() {
       await tester.pumpAndSettle();
       expect(api.calls, ['status']);
       expect(chip, findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('axis-conversation-route-label')),
+        findsOneWidget,
+      );
+      expect(find.text('本地演练（未调用 AI）'), findsOneWidget);
+      expect(find.text('DeepSeek API'), findsNothing);
+      expect(find.text('合成示例'), findsNothing);
       await tester.tap(chip);
       await tester.pumpAndSettle();
       expect(api.calls, ['status']);
@@ -122,6 +129,24 @@ void main() {
       await tester.pump();
     },
     skip: !Platform.isMacOS,
+  );
+  test(
+    'same target/scope rebind never authorizes an old detail token',
+    () async {
+      final fake = Fake(initialFresh: true),
+          controller = LocalModelStatusController();
+      controller.bind(fake, fake.localInventoryScope!, () => true);
+      await Future<void>.delayed(Duration.zero);
+      final old = controller.identity;
+      controller.clear();
+      controller.bind(fake, fake.localInventoryScope!, () => true);
+      await Future<void>.delayed(Duration.zero);
+      expect(controller.isCurrent(old), false);
+      expect(controller.isCurrent(controller.identity), true);
+      await controller.refreshConfirmed(old);
+      expect(fake.calls, ['status', 'status']);
+      controller.dispose();
+    },
   );
   for (final theme in [Brightness.light, Brightness.dark]) {
     testWidgets(

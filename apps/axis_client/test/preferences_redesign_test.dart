@@ -131,6 +131,9 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('复制 / 粘贴 / 剪切'), findsOneWidget);
       expect(find.text('Cmd+Q'), findsOneWidget);
+      expect(find.text('Cmd+Enter'), findsOneWidget);
+      expect(find.text('Shift+Enter'), findsOneWidget);
+      expect(find.text('在输入框换行'), findsOneWidget);
       expect(find.text('连续按两次退出（主机继续运行）'), findsOneWidget);
       await tester.tap(
         find.byKey(const ValueKey('axis-settings-section-guide')),

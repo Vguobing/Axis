@@ -10,6 +10,8 @@ import 'axis_api.dart';
 import 'local_model_status.dart';
 import 'message_markup.dart';
 import 'message_content.dart';
+import 'provider_usage_presentation.dart';
+import 'provider_usage_bar.dart';
 import 'mutation_recovery.dart';
 import 'text_input_shortcut_policy.dart';
 import 'workspace_layout.dart';
@@ -2458,15 +2460,48 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
     );
   }
 
+  bool get _supportsShiftSend =>
+      widget.integratedMacChrome ||
+      {
+        TargetPlatform.macOS,
+        TargetPlatform.windows,
+        TargetPlatform.linux,
+      }.contains(defaultTargetPlatform);
+
   Widget composerActions({required bool compact, required bool desktop}) {
-    final hint = Text(
-      desktop
-          ? tr('Cmd+Enter 发送 · 勿输入密钥', 'Cmd+Enter Send · No secrets')
-          : tr('勿输入密钥', 'Do not enter secrets'),
-      maxLines: 2,
-      overflow: TextOverflow.ellipsis,
-      style: type.labelSmall?.copyWith(color: colors.onSurfaceVariant),
+    final hintText = desktop || widget.integratedMacChrome
+        ? (_supportsShiftSend
+              ? tr(
+                  'Cmd/Shift+Enter 发送 · Enter 换行 · 勿输入密钥',
+                  'Cmd/Shift+Enter send · Enter newline · No secrets',
+                )
+              : tr('Cmd+Enter 发送 · 勿输入密钥', 'Cmd+Enter Send · No secrets'))
+        : tr('勿输入密钥', 'Do not enter secrets');
+    final hint = Tooltip(
+      message: hintText,
+      child: Text(
+        hintText,
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
+        style: type.labelSmall?.copyWith(color: colors.onSurfaceVariant),
+      ),
     );
+    final routeHint = desktop || widget.integratedMacChrome
+        ? Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              ConversationRouteBadge(
+                route: ConversationRoutePresentation.localDemo(
+                  fresh: widget.fresh,
+                ),
+                english: widget.english,
+              ),
+              const SizedBox(height: 3),
+              hint,
+            ],
+          )
+        : hint;
     Widget approvalControl(bool short) {
       final fullLabel = pendingApproval != null
           ? tr('重试原审批请求', 'Retry approval request')
@@ -2508,19 +2543,29 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
           approvalControl(short),
         ValueListenableBuilder<TextEditingValue>(
           valueListenable: composer,
-          builder: (context, value, _) => FilledButton.icon(
-            key: const ValueKey('send'),
-            onPressed:
-                canMutate &&
-                    sessionBindingMatches &&
-                    pendingApproval == null &&
-                    pendingCreate == null &&
-                    (unsent != null || value.text.trim().isNotEmpty)
-                ? send
-                : null,
-            icon: const Icon(Icons.arrow_upward, size: 17),
-            label: Text(
-              unsent != null ? tr('重试原消息', 'Retry message') : tr('发送', 'Send'),
+          builder: (context, value, _) => Tooltip(
+            message: _supportsShiftSend
+                ? tr(
+                    '发送（Cmd+Enter 或 Shift+Enter）',
+                    'Send (Cmd+Enter or Shift+Enter)',
+                  )
+                : tr('发送', 'Send'),
+            child: FilledButton.icon(
+              key: const ValueKey('send'),
+              onPressed:
+                  canMutate &&
+                      sessionBindingMatches &&
+                      pendingApproval == null &&
+                      pendingCreate == null &&
+                      (unsent != null || value.text.trim().isNotEmpty)
+                  ? send
+                  : null,
+              icon: const Icon(Icons.arrow_upward, size: 17),
+              label: Text(
+                unsent != null
+                    ? tr('重试原消息', 'Retry message')
+                    : tr('发送', 'Send'),
+              ),
             ),
           ),
         ),
@@ -2532,7 +2577,7 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
         if (!compact && constraints.maxWidth >= 520) {
           return Row(
             children: [
-              Expanded(child: hint),
+              Expanded(child: routeHint),
               const SizedBox(width: 8),
               buttons,
             ],
@@ -2543,7 +2588,7 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
           children: [
             buttons,
             if (!compact)
-              Padding(padding: const EdgeInsets.only(top: 3), child: hint),
+              Padding(padding: const EdgeInsets.only(top: 3), child: routeHint),
           ],
         );
       },
@@ -3273,6 +3318,35 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
     )) {
       return KeyEventResult.ignored;
     }
+    bool sendReady() {
+      final body = composer.text.trim();
+      return composerFocus.hasFocus &&
+          canMutate &&
+          showConversation &&
+          sessionBindingMatches &&
+          pendingApproval == null &&
+          pendingCreate == null &&
+          (unsent != null || (body.isNotEmpty && body.length <= 2000));
+    }
+
+    if (_supportsShiftSend &&
+        composerFocus.hasFocus &&
+        (const SingleActivator(
+              LogicalKeyboardKey.enter,
+              shift: true,
+              includeRepeats: true,
+            ).accepts(event, keyboard) ||
+            const SingleActivator(
+              LogicalKeyboardKey.numpadEnter,
+              shift: true,
+              includeRepeats: true,
+            ).accepts(event, keyboard))) {
+      // Explicit alternate send. No duplicate/repeat and no fallback newline
+      // when the send is locked, empty or otherwise unavailable. IME handled
+      // above and plain Return remains the editor's newline.
+      if (event is KeyDownEvent && sendReady()) unawaited(send());
+      return KeyEventResult.handled;
+    }
     if (event is! KeyDownEvent) return KeyEventResult.ignored;
     if (searchFocus.hasFocus &&
         searchController.text.isNotEmpty &&
@@ -3291,14 +3365,7 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
       focusSearch();
       return KeyEventResult.handled;
     }
-    final body = composer.text.trim();
-    if (composerFocus.hasFocus &&
-        canMutate &&
-        showConversation &&
-        sessionBindingMatches &&
-        pendingApproval == null &&
-        pendingCreate == null &&
-        (unsent != null || (body.isNotEmpty && body.length <= 2000)) &&
+    if (sendReady() &&
         const SingleActivator(
           LogicalKeyboardKey.enter,
           meta: true,

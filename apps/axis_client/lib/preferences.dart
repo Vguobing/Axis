@@ -368,7 +368,11 @@ class _AxisPreferencesState extends State<AxisPreferences> {
       ]),
       _shortcut(tr('全选 / 撤销', 'Select all / Undo'), ['Cmd+A', 'Cmd+Z']),
       _shortcut(tr('搜索项目与会话', 'Search projects and chats'), ['Cmd+F']),
-      _shortcut(tr('在输入框发送消息', 'Send from composer'), ['Cmd+Enter']),
+      _shortcut(tr('在输入框发送消息', 'Send from composer'), [
+        'Cmd+Enter',
+        'Shift+Enter',
+      ]),
+      _shortcut(tr('在输入框换行', 'New line in composer'), ['Enter']),
       _shortcut(tr('打开设置', 'Open settings'), ['Cmd+,']),
       _shortcut(tr('关闭对话框', 'Close dialog'), ['Esc']),
       _shortcut(tr('连续按两次退出（主机继续运行）', 'Press twice to quit (host continues)'), [

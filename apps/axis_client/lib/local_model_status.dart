@@ -4,6 +4,8 @@ import 'package:material_ui/material_ui.dart';
 
 import 'axis_api.dart';
 import 'local_model_inventory.dart';
+import 'provider_usage_presentation.dart';
+import 'provider_usage_bar.dart';
 
 typedef _Binding = ({AxisApi api, LocalInventoryScope scope});
 
@@ -11,24 +13,26 @@ typedef _Binding = ({AxisApi api, LocalInventoryScope scope});
 // is no periodic daemon refresh, no persisted data and no automatic retry.
 class LocalModelStatusController extends ChangeNotifier {
   _Binding? _binding;
+  Object? _identity;
   bool Function()? _current;
   int _epoch = 0;
   bool _disposed = false;
   bool loading = false, failed = false;
   LocalModelInventory? inventory;
   Timer? _clock;
-  Object? get identity => _binding;
+  Object? get identity => _identity;
   bool get bound => _binding != null;
   void bind(AxisApi api, LocalInventoryScope scope, bool Function() current) {
     final next = (api: api, scope: scope);
     if (_binding == next) return;
     clear();
     _binding = next;
+    final identity = _identity = Object();
     _current = current;
     // Local presentation clock only, never polls a host or daemon.
     var lastStale = false;
     _clock = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (!isCurrent(next)) {
+      if (!isCurrent(identity)) {
         clear();
         return;
       }
@@ -38,13 +42,14 @@ class LocalModelStatusController extends ChangeNotifier {
         notifyListeners();
       }
     });
-    unawaited(_read(refresh: false, expected: next));
+    unawaited(_read(refresh: false, expected: identity));
   }
 
   void clear() {
     _epoch++;
     _binding?.api.cancelLocalModelInventory();
     _binding = null;
+    _identity = null;
     _current = null;
     _clock?.cancel();
     _clock = null;
@@ -57,7 +62,7 @@ class LocalModelStatusController extends ChangeNotifier {
   bool isCurrent(Object? expected) =>
       !_disposed &&
       expected != null &&
-      expected == _binding &&
+      identical(expected, _identity) &&
       (_current?.call() ?? false);
   Future<void> readCached(Object? expected) =>
       _read(refresh: false, expected: expected);
@@ -122,92 +127,28 @@ class LocalModelStatusBar extends StatelessWidget {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: controller,
     builder: (ctx, _) {
-      if (!controller.isCurrent(controller.identity)) {
-        return const SizedBox.shrink();
-      }
-      final scheme = Theme.of(ctx).colorScheme,
-          style = Theme.of(ctx).textTheme.labelSmall;
-      return Material(
-        color: scheme.surfaceContainerLow,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Divider(height: 1),
-            SizedBox(
-              height: 31,
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 8),
-                child: Row(
-                  children: [
-                    Flexible(
-                      child: TextButton(
-                        key: const ValueKey('axis-local-model-usage'),
-                        style: TextButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(horizontal: 8),
-                          minimumSize: const Size(0, 28),
-                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                          foregroundColor: scheme.onSurface,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(5),
-                          ),
-                        ),
-                        onPressed: () => _details(ctx),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              Icons.memory_outlined,
-                              size: 14,
-                              color: scheme.onSurfaceVariant,
-                            ),
-                            const SizedBox(width: 6),
-                            Text(
-                              tr('本机', 'Local'),
-                              style: style?.copyWith(
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                            const SizedBox(width: 7),
-                            Flexible(
-                              child: Text(
-                                label(),
-                                style: style?.copyWith(
-                                  color: scheme.onSurfaceVariant,
-                                ),
-                                overflow: TextOverflow.ellipsis,
-                                maxLines: 1,
-                              ),
-                            ),
-                            const SizedBox(width: 3),
-                            Icon(
-                              Icons.expand_less,
-                              size: 13,
-                              color: scheme.onSurfaceVariant,
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 5),
-                    Flexible(
-                      child: Text(
-                        tr('剩余 — 未知', 'Remaining — unknown'),
-                        style: style?.copyWith(color: scheme.onSurfaceVariant),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ],
-        ),
+      final scope = controller.identity;
+      if (!controller.isCurrent(scope)) return const SizedBox.shrink();
+      final entry = ProviderUsageEntry.verifiedCatalogue(
+        inventory: controller.inventory,
+        loading: controller.loading,
+        failed: controller.failed,
+        now: DateTime.now(),
+      );
+      return ProviderUsageBar(
+        entries: [entry],
+        english: english,
+        changes: controller,
+        isCurrent: () => controller.isCurrent(scope),
+        onInspect: (key) {
+          if (key == entry.key && controller.isCurrent(scope)) {
+            _details(ctx, scope);
+          }
+        },
       );
     },
   );
-  void _details(BuildContext context) {
-    final scope = controller.identity;
+  void _details(BuildContext context, Object? scope) {
     if (!controller.isCurrent(scope)) return;
     showDialog<void>(
       context: context,
