@@ -395,3 +395,5 @@
 
 ## 2026-12-30 23:25 · 0128全量复验与恢复研发
 - 固定6eb0f51 Node375/3跳过、原Flutter389/5失败（测试mock缺失），独立续跑31 native全通过；补2份测试及超时/销毁两用例后根完整归档+单独待审齿轮源398/398、analyze无问题。当前实装仍07bf90a，真实原生齿轮及本机真实聊天helper研发进行中。
+
+- 23:27 本机聊天helper第三阶段源码与专属wire已静态/合成9/9通过；实际受信receiver、签名manifest、opaque v6 bridge 未接，默认硬拒，尚不能用户真实聊天。见 docs/LOCAL_CHAT_PREVIEW.md。
