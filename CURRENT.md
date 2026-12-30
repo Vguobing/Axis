@@ -211,3 +211,5 @@
 - 11:40 关键真实证据：iPhone 新版已实际显示完整型号 iPhone 15 Pro Max，旧授权恢复报固定 sync_invalid（Keychain 返回同步属性类型异常），确认此调用尚未连接 Mac，保持原3条授权。独立修复需证明精确非同步项及无同步变体，不凭类型猜测。主机 opt-in v2 admin/lifecycle 源码75相关隔离 PASS，默认不启用，真实 DB 无迁移；原生/Dart 客户端继续独立开发。
 
 - 11:46–11:49 **首次物理 iPhone 局域网恢复、双向消息、A0/B1 与断开重连完整演练通过**。真实 sync_invalid 针对性兼容仍坚持 exact非同步属性和无同步项双检，native fake 与 SDK、Dart10、同签名实际更新通过。镜像亲自恢复第一条原授权，无新配对；完整型号真实展示；手机收到 Mac 测试并回发一次；真实手机拒绝A=0、批准B=1，断开重连同 actor 历史保持，Mac可信实际日志复核同3条旧记录、效果0/1、无模型。镜像已关闭。未做真实撤销、24h后的长期续期、异网或正式引擎，重复设备身份v2仍待端到端集成。
+
+- 11:50 原生 v2 enrollment-only typed TLS lane 真实隔离3/3、Swift3组合成、SDK typecheck PASS，旧 V1 12/12原生TLS回归；当前 Flutter channel仍legacyV1（真实闭环已验）。需接 v2 authenticated workspace/state、native 安全 credential 持久化、可信 UI/原生channel和 Mac 明确 opt-in；禁止自动切真实host或去重。

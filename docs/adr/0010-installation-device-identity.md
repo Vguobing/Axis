@@ -53,3 +53,7 @@
 ### 11:41 Dart 版本/设备签发时间严格契约
 
 新独立 remote_enrollment_v2.dart + test：严格 compact JSON（roundtrip 拒绝重键、精确字段/版本/类型与合法 v4 actor/base64url）、显式 v2 capability/已核验 native pin scope、先已知身份/一次性显式请求、旧 bearer 仅 exact legacy bind path、同 actor rotate/bind 保持创建时间，credentialIssuedAt+24h 分开、scope/原生公钥指纹/凭据记录核对；拒绝未知/降级/自动重新配对。负责人复跑6/6 PASS，Node 固定向量与 Dart digest/fingerprint 一致。未替代真实 native P-256 验证/TLS attestation、实际已认证 actor snapshot、持久化/UI，未接 production wire。
+
+### 11:50 原生 v2-only pinned HTTPS enrollment session
+
+原生 AxisPinnedRemoteTransport 新增 immutable opt-in enrollmentV2 lane，existing Flutter channel 仍固定 default .legacyV1，不引入旧通道降级。新版 lane 仅 public health/identity 与精确 pair-v2 / bind-legacy-v2，无普通工作台业务路径；两者 journal header、先公有 preflight 无秘密、确认前后 pinned scope/health、sign proof/旧 bearer 必须针对原 scope 和 actor、单次提交，POST 后任何不确定不自动重复、无 HTTP/redirect/fallback；receipt 与实际 actor state/安全存储分开。新 typed native enrollment session 未注册 app；严格原始 JSON escaped/duplicate 解析及回执绑定、整体 deadline/close/late 处理。根复跑 Swift3合成、真实 iPhoneOS SDK typecheck、实际 disposable v2 HTTPS fixture3/3；独立 Agent 既有 v1 native channel/scope 与真实 v1 TLS 12/12 PASS。现有实机恢复 A0/B1 v1 亦已过。正式 v2 仍需实际受控持久凭据的读取/签发后保存、native proof/channel可信UI、v2 普通 authenticated workspace route lane & actor-state verification、Mac 版本门与真实设备绑定迁移；不能把当前 enrollment-only session 直接当完整客户端发布。
