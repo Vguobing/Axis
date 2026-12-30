@@ -24,20 +24,20 @@ function phone(){
     return {invitation,name,publicKey:pub,signature:sign('sha256',enrollmentTranscript(invitation,pub,name),{key:privateKey,dsaEncoding:'ieee-p1363'}).toString('base64url')};
   }};
 }
-async function fixture(t,{version=2,migrate=true}={}){
+async function fixture(t,{version=2,migrate=true,legacyCount=0}={}){
   const dir=mkdtempSync(join(tmpdir(),'axis-v2-https-disposable-')),path=join(dir,'dispose.sqlite'),admin=randomBytes(32).toString('base64url');
   const keyPath=join(dir,'key.pem'),certPath=join(dir,'cert.pem');
   execFileSync('openssl',['req','-x509','-newkey','rsa:2048','-sha256','-nodes','-days','1','-subj','/CN=Axis isolated v2 test','-addext','subjectAltName=IP:127.0.0.1','-keyout',keyPath,'-out',certPath],{stdio:'ignore'});
   const key=readFileSync(keyPath),certificate=readFileSync(certPath);
   let at=1_800_000_000_000,scope,store,bridge;
-  async function start(port=0){
+  async function start(port=0,mode=version){
     store=new AxisStore(path,admin,{clock:()=>at});
-    if(version===2&&migrate)migrateRemoteDeviceIdentityV2(store,{backupBeforeMigration:s=>{
+    if(mode===2&&migrate)migrateRemoteDeviceIdentityV2(store,{backupBeforeMigration:s=>{
       const backup=join(dir,'backup-'+randomUUID()+'.sqlite');closeSync(openSync(backup,'wx',0o600));
       s.db.prepare('VACUUM INTO ?').run(backup);const fd=openSync(backup,'r+');try{fsyncSync(fd);}finally{closeSync(fd);}return true;
     }});
     scope=null;
-    bridge=(version===2?createRemoteStoreBridgeV2:createRemoteStoreBridge)({store,key,certificate,getScope:()=>scope,allowTestLoopback:true});
+    bridge=(mode===2?createRemoteStoreBridgeV2:createRemoteStoreBridge)({store,key,certificate,getScope:()=>scope,allowTestLoopback:true});
     bridge.server.listen(port,'127.0.0.1');await once(bridge.server,'listening');
     scope=Object.freeze({endpoint:'https://127.0.0.1:'+bridge.server.address().port,tlsFingerprint:certificateFingerprint(certificate),
       runtimeId:store.runtimeId,journalId:store.journalId});
@@ -46,7 +46,13 @@ async function fixture(t,{version=2,migrate=true}={}){
     if(bridge){bridge.closeEnrollment();await closeRemoteTransport(bridge.server);bridge=null;}
     if(store){store.close();store=null;}
   }
-  t.after(async()=>{await stop();rmSync(dir,{recursive:true,force:true});});await start();
+  t.after(async()=>{await stop();rmSync(dir,{recursive:true,force:true});});
+  const legacy=[];
+  if(legacyCount){
+    await start(0,1);
+    for(let i=0;i<legacyCount;i++)legacy.push(store.issueRemoteDevice(label,scope));
+    const port=Number(new URL(scope.endpoint).port);await stop();await start(port);
+  }else await start();
   function remote(method,path,options={},override=scope){
     return pinnedRemoteRequest(override,{certificate,method,path,allowTestLoopback:true,historyEnabled:true,pairingVersion:version,...options});
   }
@@ -82,7 +88,7 @@ async function fixture(t,{version=2,migrate=true}={}){
     });
   }
   const issue=(options,bearer=admin)=>bridge.issueInvitation(bearer,options);
-  return {admin,remote,raw,issue,get store(){return store;},get scope(){return scope;},get bridge(){return bridge;},
+  return {admin,remote,raw,issue,legacy,get store(){return store;},get scope(){return scope;},get bridge(){return bridge;},
     advance:delta=>at+=delta,changeScope:value=>{scope=value;},
     restart:async()=>{const port=Number(new URL(scope.endpoint).port);await stop();await start(port);}};
 }
@@ -148,8 +154,8 @@ test('actual HTTPS v2 enroll, receipt continuity through same-actor rotation and
 });
 
 test('legacy bearer only reaches explicit exact-target bind route; never ordinary API or generic new pair',async t=>{
-  const f=await fixture(t),p=phone();
-  const old=f.store.issueRemoteDevice(label,f.scope),wrong=f.store.issueRemoteDevice(label,f.scope);
+  const f=await fixture(t,{legacyCount:2}),p=phone();
+  const [old,wrong]=f.legacy;
   assert.equal((await f.remote('GET','/api/state',{token:old.token})).status,401);
   const session=f.store.db.prepare('SELECT session_id FROM workspace_sessions LIMIT 1').get().session_id;
   const msg={requestId:randomUUID(),body:'legacy recorded request'},sent=f.store.workbench.send(f.store.auth(old.token,{remoteScope:f.scope}),session,msg);

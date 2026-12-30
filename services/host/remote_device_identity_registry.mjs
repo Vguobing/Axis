@@ -1,4 +1,4 @@
-// Additive v2 identity registry boundary; not connected to any host routes.
+// V2 identity registry boundary; explicit host opt-in only.
 // Accepts an existing trusted AxisStore only, never opens paths/listeners.
 // Callers must hold the real single-host lock, take a consistent private
 // backup before first migration, and supply authoritative frozen TLS scope.
@@ -54,20 +54,33 @@ function assertStore(store){
   if(!(store?.db instanceof DatabaseSync)||!hex(store.runtimeId)||!hex(store.journalId)||typeof store.clock!=='function'||
      typeof store.transaction!=='function'||typeof store.auth!=='function'||typeof store.admin!=='function')fail('invalid_store');
   const {db}=store;
-  if(db.prepare('PRAGMA user_version').get().user_version!==2||db.prepare('PRAGMA foreign_keys').get().foreign_keys!==1||
+  if(![2,3].includes(db.prepare('PRAGMA user_version').get().user_version)||db.prepare('PRAGMA foreign_keys').get().foreign_keys!==1||
     db.prepare("SELECT value FROM axis_metadata WHERE key='journal_id'").get()?.value!==store.journalId||
     db.prepare('PRAGMA table_info(devices)').all().map(c=>c.name).join(',')!=='id,name,role,token_hash,created_at,expires_at,revoked_at')
     fail('invalid_store_schema');
 }
 function schemaRow(db){return db.prepare('SELECT type,sql FROM sqlite_schema WHERE name=?').get(TABLE);}
 function markerRow(db){return db.prepare('SELECT value FROM axis_metadata WHERE key=?').get(MARKER);}
+// The additive tables alone are not a safe downgrade boundary: old host
+// binaries accept user_version=2 and do not know the V2-only listener policy.
+// Set version 3 atomically with the exact schema and marker. A supported
+// version and all durable evidence must agree; never silently repair partial
+// or pre-release identity state. For old v0/v1/v2 stores without metadata,
+// the ordinary journal migration can still proceed.
+export function assertRemoteIdentitySchemaVersion(db){
+  const version=db.prepare('PRAGMA user_version').get().user_version;
+  const definition=schemaRow(db);
+  const metadata=db.prepare("SELECT type FROM sqlite_schema WHERE name='axis_metadata'").get();
+  const marker=metadata?.type==='table'?markerRow(db):undefined;
+  if(version===3){
+    if(definition?.type!=='table'||definition.sql!==CREATE||marker?.value!=='1')fail('invalid_identity_schema');
+    return;
+  }
+  if(![0,1,2].includes(version)||definition||marker)fail('invalid_identity_schema');
+}
 function migrationNeeded(db){
-  const definition=schemaRow(db),marker=markerRow(db);
-  if(!definition&&!marker)return true;
-  // A lone marker or table is corruption, never a fresh migration. Rebuilding
-  // a missing index table would erase all installation/revocation tombstones.
-  if(definition?.type!=='table'||definition.sql!==CREATE||marker?.value!=='1')fail('invalid_identity_schema');
-  return false;
+  assertRemoteIdentitySchemaVersion(db);
+  return db.prepare('PRAGMA user_version').get().user_version===2;
 }
 function verifySchemaAndRows(store){
   const {db}=store;
@@ -88,7 +101,8 @@ function verifySchemaAndRows(store){
 // return true. Registry cannot certify backup durability or host ownership;
 // production integration must wire this under the existing runtime lock.
 // Existing malformed schema or a lost table/marker fails closed, not
-// rebuilt. user_version=2 intentionally unchanged for additive compatibility.
+// rebuilt. user_version=3 is the deliberate old-binary downgrade barrier;
+// the private pre-migration backup remains at version 2.
 // IMPORTANT: Old v1 enrollment still inserts unrelated actor IDs, with no
 // installation key. Production must choose and advertise explicit v1 support
 // or denial and prevent v2 clients from falling back to generic v1 enrollment.
@@ -102,6 +116,7 @@ export function migrateRemoteDeviceIdentityV2(store,{backupBeforeMigration}={}){
     if(migrationNeeded(store.db)){
       store.db.exec(CREATE);
       store.db.prepare('INSERT INTO axis_metadata(key,value) VALUES(?,?)').run(MARKER,'1');
+      store.db.exec('PRAGMA user_version=3');
     }
     verifySchemaAndRows(store);
   });

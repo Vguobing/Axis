@@ -4,6 +4,7 @@ import { openSync, closeSync, fsyncSync } from 'node:fs';
 import { WorkbenchStore } from './workbench.mjs';
 import { runtimeIdentity } from './lifecycle.mjs';
 import { validateRemoteEndpoint } from './remote_pairing.mjs';
+import { assertRemoteIdentitySchemaVersion } from './remote_device_identity_registry.mjs';
 
 export class Fault extends Error {
   constructor(status, code, message) { super(message); this.status=status; this.code=code; }
@@ -21,7 +22,7 @@ const publicDevice = d=>({id:d.id,name:d.name,role:d.role,createdAt:d.created_at
 const actionOut = a=>({id:a.id,sessionId:a.session_id,kind:a.kind,title:a.title,description:a.description,revision:a.revision,digest:a.digest,status:a.status,createdAt:a.created_at,decidedAt:a.decided_at,decidedBy:a.decided_by});
 // A journal's persisted identity belongs to its SQLite contents, not its
 // address, process or administrator credential. Keep the existing v2 schema
-// version for older clients and hosts: the additional table is compatible.
+// version for old hosts until explicit remote V2 preparation raises it to 3.
 const validJournal=v=>typeof v==='string'&&/^[0-9a-f]{64}$/.test(v);
 function preJournalBackup(db,path){
   if(path===':memory:')return;
@@ -42,12 +43,13 @@ export class AxisStore {
     try{
     this.db.exec('PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=2000;');
     const version=this.db.prepare('PRAGMA user_version').get().user_version;
-    if(![0,1,2].includes(version))throw Error('Unsupported database version');
+    if(![0,1,2,3].includes(version))throw Error('Unsupported database version');
+    assertRemoteIdentitySchemaVersion(this.db);
     const metadata=this.db.prepare("SELECT type FROM sqlite_schema WHERE name='axis_metadata'").get();
     let journalId;
     if(metadata){
       // A damaged prior identity is not a fresh journal. Never overwrite it.
-      if(version!==2||metadata.type!=='table')throw Error('Invalid journal metadata');
+      if(![2,3].includes(version)||metadata.type!=='table')throw Error('Invalid journal metadata');
       journalId=this.db.prepare("SELECT value FROM axis_metadata WHERE key='journal_id'").get()?.value;
       if(!validJournal(journalId))throw Error('Invalid journal identity');
     }else if(version===2){
@@ -160,6 +162,11 @@ export class AxisStore {
     const scopeDigest=this.#remoteScopeDigest(scope);
     if(!scopeDigest)fail(403,'scope_denied','Remote enrollment scope denied');
     return this.transaction(()=>{
+      // Defense in depth: even a stale V1 bridge cannot create a new remote
+      // actor after the durable opt-in policy. Legacy local pairing is separate.
+      assertRemoteIdentitySchemaVersion(this.db);
+      if(this.db.prepare('PRAGMA user_version').get().user_version!==2)
+        fail(409,'remote_protocol_mismatch','This journal requires explicit V2 enrollment');
       const id='remote-'+randomUUID(),token=secret(),current=this.clock(),expiresAt=current+24*60*60*1000;
       this.db.prepare('INSERT INTO devices(id,name,role,token_hash,created_at,expires_at) VALUES(?,?,?,?,?,?)').run(id,name,'approver',hash(token),current,expiresAt);
       this.db.prepare('INSERT INTO axis_metadata(key,value) VALUES(?,?)').run('remote_scope:'+id,scopeDigest);

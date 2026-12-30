@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { AxisStore,Fault } from './store.mjs';
 import { privateDirectory,privateFile,assertRuntimeFiles,acquireRuntimeLock,makeHostIdentity } from './lifecycle.mjs';
 import { createRemoteControlGate,executeRemoteControl } from './remote_control.mjs';
+import { readRemoteDeviceAuthorizationsV2 } from './remote_device_list_v2.mjs';
 import { createRemoteListenerManager } from './remote_listener.mjs';
 import { loadOrCreateRemoteCertificate } from './remote_certificate.mjs';
 const LIMIT=16*1024;
@@ -35,7 +36,7 @@ export function createServer(storeOrProvider,{identity:identityProvider=()=>null
       // Never sign an identity for a journal other than the actual open store.
       if(identity?.journalId!=null&&identity.journalId!==store.journalId)
         throw new Fault(503,'journal_identity_mismatch','Host journal identity could not be confirmed');
-      if(m==='GET'&&p==='/api/health')return reply(res,200,{ok:true,protocol:1,mode:'local-demo-marker',host:'127.0.0.1',capabilities:['workbench-v1','request-recovery-v1','history-v1',...(identity?['host-proof-v1']:[]),...(identity?.journalId?['journal-proof-v1']:[]),...(identity?.journalId&&remoteManagerProvider?['remote-control-v1',...(enableEnrollmentV2?['remote-control-v2']:[])]:[])]});
+      if(m==='GET'&&p==='/api/health')return reply(res,200,{ok:true,protocol:1,mode:'local-demo-marker',host:'127.0.0.1',capabilities:['workbench-v1','request-recovery-v1','history-v1',...(identity?['host-proof-v1']:[]),...(identity?.journalId?['journal-proof-v1']:[]),...(identity?.journalId&&remoteManagerProvider?['remote-control-v1',...(enableEnrollmentV2?['remote-control-v2','remote-device-list-v2']:[])]:[])]});
       if(m==='GET'&&p==='/api/host/identity'){
         if(!identity)throw new Fault(404,'not_found','Managed host identity unavailable');
         const nonce=url.searchParams.get('challenge');
@@ -60,7 +61,7 @@ export function createServer(storeOrProvider,{identity:identityProvider=()=>null
       // listener creation nor certificate generation occurs on host startup.
       // The path is exact (no queries, normalization, encoding, or aliases).
       if(p.startsWith('/api/host/remote/')){
-        const match=/^\/api\/host\/remote\/(status|interfaces|start|stop|invite|revoke|prepare-v2)$/.exec(req.url);
+        const match=/^\/api\/host\/remote\/(status|interfaces|start|stop|invite|revoke|prepare-v2|devices-v2)$/.exec(req.url);
         const countHeader=name=>req.rawHeaders.filter((_,i)=>i%2===0&&req.rawHeaders[i].toLowerCase()===name).length;
         if(m!=='POST'||!match||match[0]!==req.url||!identity||!identity.journalId||
            req.socket.localAddress!=='127.0.0.1'||req.socket.remoteAddress!=='127.0.0.1'||
@@ -75,6 +76,7 @@ export function createServer(storeOrProvider,{identity:identityProvider=()=>null
         const currentIdentity=identityProvider();
         if(currentIdentity!==identity)throw new Fault(403,'remote_control_denied','Local verified administrator confirmation required');
         const action=match[1],token=header.slice(7),params=remoteGate.authorize({token,identity:currentIdentity,store,action,data});
+        if(action==='devices-v2')return reply(res,200,readRemoteDeviceAuthorizationsV2(store,token));
         return reply(res,200,await executeRemoteControl(remoteManagerProvider?.(),token,action,params));
       }
       if(m==='POST'&&p==='/api/pair')return reply(res,201,store.pair(await body(req)));

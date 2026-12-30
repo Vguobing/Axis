@@ -57,3 +57,9 @@
 ### 11:50 原生 v2-only pinned HTTPS enrollment session
 
 原生 AxisPinnedRemoteTransport 新增 immutable opt-in enrollmentV2 lane，existing Flutter channel 仍固定 default .legacyV1，不引入旧通道降级。新版 lane 仅 public health/identity 与精确 pair-v2 / bind-legacy-v2，无普通工作台业务路径；两者 journal header、先公有 preflight 无秘密、确认前后 pinned scope/health、sign proof/旧 bearer 必须针对原 scope 和 actor、单次提交，POST 后任何不确定不自动重复、无 HTTP/redirect/fallback；receipt 与实际 actor state/安全存储分开。新 typed native enrollment session 未注册 app；严格原始 JSON escaped/duplicate 解析及回执绑定、整体 deadline/close/late 处理。根复跑 Swift3合成、真实 iPhoneOS SDK typecheck、实际 disposable v2 HTTPS fixture3/3；独立 Agent 既有 v1 native channel/scope 与真实 v1 TLS 12/12 PASS。现有实机恢复 A0/B1 v1 亦已过。正式 v2 仍需实际受控持久凭据的读取/签发后保存、native proof/channel可信UI、v2 普通 authenticated workspace route lane & actor-state verification、Mac 版本门与真实设备绑定迁移；不能把当前 enrollment-only session 直接当完整客户端发布。
+
+### 2026-12-30 12:00 · 防旧二进制降级与独立认证只读通道
+
+显式 `prepare-v2` 备份后同事务设置 `PRAGMA user_version=3` 和精确身份表、marker；普通 V1 / 预迁移备份留在2。三者不一致拒绝打开、不自动重建。上一版提交的实际 Host 在独立临时库测试确拒3、打开备份2；新版重开3。旧 V1 remote issuance/bridge 也拒绝3，真实运行库未动。恢复旧版只能由所有者明确选择恢复预迁移备份并承担迁移后新增数据损失，不自动回滚。
+
+`remote-device-list-v2` 独立本机 HMAC `[2]` 只读，必须已准备3；`createdAt` 与 `credentialIssuedAt` 分离，按主机观测时间显示 active/expired/revoked 授权状态，不是在线；不传输密钥/凭据，历史同名不合并。原生 authenticatedReadV2 lane 仅允许精确已验证 GET state，独立于 enrollmentV2 和 V1；真实合成 TLS + Swift 原始 state 到 Dart parser 互操作通过。Dart 管理/读取契约、隔离安全 vault（8代只增记录、同 actor 与 key、v1 从不读取或覆盖）测试通过。未接入真实 UI/Flutter channel，不启用 v2。24 小时 bearer 与长期安装授权/安全续期/有限代际回收是后续明确产品设计门。

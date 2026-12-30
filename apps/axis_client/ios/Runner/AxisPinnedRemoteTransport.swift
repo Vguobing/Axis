@@ -249,7 +249,8 @@ final class AxisPinnedRemoteTransport: @unchecked Sendable {
     // The existing Flutter bridge unconditionally constructs the default lane.
     // V2 is currently only for the isolated native enrollment session; it
     // has no general authenticated workspace route or legacy fallback.
-    enum Lane: Sendable { case legacyV1, enrollmentV2 }
+    // V2 read-only is a separate lane, with no enrollment or mutation route.
+    enum Lane: Sendable { case legacyV1, enrollmentV2, authenticatedReadV2 }
     let scope: AxisPinnedRemoteScope
     private let lane: Lane
     private let lock = NSLock()
@@ -261,6 +262,10 @@ final class AxisPinnedRemoteTransport: @unchecked Sendable {
     private enum Route { case publicRead, pair, approver, pairV2, bindLegacyV2 }
     private func route(_ method: String, _ path: String) -> Route? {
         if method == "GET" && ["/api/health", "/api/remote/identity"].contains(path) { return .publicRead }
+        if lane == .authenticatedReadV2 {
+            if method == "GET" && axisExactMatch(#"/api/state(?:\?sessionId=[a-zA-Z0-9-]{1,128})?"#, path) { return .approver }
+            return nil
+        }
         if lane == .enrollmentV2 {
             if method == "POST" && path == "/api/remote/pair-v2" { return .pairV2 }
             if method == "POST" && path == "/api/remote/bind-legacy-v2" { return .bindLegacyV2 }

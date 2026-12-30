@@ -1,4 +1,5 @@
 import { Fault } from './store.mjs';
+import { assertRemoteIdentitySchemaVersion } from './remote_device_identity_registry.mjs';
 import { RemotePairingInvitations, validateRemoteInvitation } from './remote_pairing.mjs';
 import { createRemoteTransport, certificateFingerprint, remoteRoute, parseRemoteHistoryPath } from './remote_transport.mjs';
 
@@ -10,6 +11,12 @@ export function createRemoteStoreBridge({ store, key, certificate, getScope, all
   const fingerprint = certificateFingerprint(certificate);
   function currentScope() {
     if (closed) return null;
+    // Never serve V1 requests for an explicitly prepared or inconsistent
+    // journal, even if an internal caller bypasses the listener manager.
+    try {
+      assertRemoteIdentitySchemaVersion(store.db);
+      if(store.db.prepare('PRAGMA user_version').get().user_version!==2)throw Error();
+    } catch { closed = true; invitations?.close(); return null; }
     const candidate = getScope();
     if (!candidate || !Object.isFrozen(candidate) || candidate.journalId !== store.journalId ||
         candidate.runtimeId !== store.runtimeId || candidate.tlsFingerprint !== fingerprint || (scope !== null && candidate !== scope)) {

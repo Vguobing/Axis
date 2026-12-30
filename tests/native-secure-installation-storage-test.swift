@@ -43,18 +43,24 @@ private final class FixtureItems: AxisInstallationItemAPI {
     var mutateQuery: ((Int, Bool, inout [String: Any]) -> Void)?, onAdd: (() -> Void)?
     var duplicateInventory = false, omitLocal = false, omitInventory = false
     var badQuery = false, wrongShape = false
+    var syncExists = false, syncStatus:OSStatus?, duplicateLocal = false, numericProofs=0
     func copy(_ query: [String: Any]) -> (OSStatus, Any?) {
         queries += 1
         let all = query[kSecMatchLimit as String] as? String == kSecMatchLimitAll as String
+        let sync = query[kSecAttrSynchronizable as String]
+        let syncOnly = (sync as? Bool) == true
+        let localOnly = all && sync == nil
         guard query[kSecClass as String] as? String == kSecClassGenericPassword as String,
               query[kSecAttrService as String] as? String == AxisSecureInstallationKeyStorage.service,
               query[kSecAttrAccessGroup as String] as? String == "FAKETEAM.org.axis.fixture",
               let account = query[kSecAttrAccount as String] as? String,
               query[kSecReturnAttributes as String] as? Bool == true,
-              all ? (query[kSecAttrSynchronizable as String] as? String == kSecAttrSynchronizableAny as String && query[kSecReturnData as String] == nil && query[kSecReturnPersistentRef as String] == nil) :
+              all ? ((sync as? String == kSecAttrSynchronizableAny as String || syncOnly || localOnly) && query[kSecReturnData as String] == nil && query[kSecReturnPersistentRef as String] == nil) :
                   (query[kSecAttrSynchronizable as String] == nil && query[kSecReturnData as String] as? Bool == true && query[kSecReturnPersistentRef as String] as? Bool == true && query[kSecMatchLimit as String] as? String == kSecMatchLimitOne as String)
         else { badQuery = true; return (errSecParam, nil) }
         if locked { return (errSecInteractionNotAllowed, nil) }
+        if syncOnly { numericProofs+=1; if let syncStatus {return(syncStatus,nil)};if !syncExists{return(errSecItemNotFound,nil)} }
+
         if let statusOverride { return (statusOverride, nil) }
         guard !(all ? omitInventory : omitLocal), var value = rows[account] else { return (errSecItemNotFound, nil) }
         if wrongShape { return (errSecSuccess, "invalid") }
@@ -62,7 +68,7 @@ private final class FixtureItems: AxisInstallationItemAPI {
         if all {
             value.removeValue(forKey: kSecValueData as String)
             value.removeValue(forKey: kSecValuePersistentRef as String)
-            return (errSecSuccess, duplicateInventory ? [value, value] : [value])
+            return (errSecSuccess, (duplicateInventory || (localOnly && duplicateLocal)) ? [value, value] : [value])
         }
         return (errSecSuccess, value)
     }
@@ -132,10 +138,24 @@ private func read(_ s: Scenario, _ n: AxisInstallationJournal) throws -> AxisSto
         try rejects(.syncMissing) { _ = try missing.store.read(n) }
         try rejects(.syncMissing) { _ = try missing.store.createIfAbsent(n) }
         try expect(missing.enclave.creates == 1 && missing.items.adds == 1, "no replacement of malformed record")
-        for (value, error) in [(NSNumber(value: 0) as Any, AxisSecureInstallationFailure.syncInvalid), (true as Any, .syncUnexpected)] {
+        for (value, error) in [("0" as Any, AxisSecureInstallationFailure.syncInvalid), (NSNumber(value:0.5) as Any,.syncInvalid), (NSNumber(value:1) as Any,.syncUnexpected), (true as Any, .syncUnexpected)] {
             let x = Scenario(); _ = try create(x, n); x.items.rows[tag]?[kSecAttrSynchronizable as String] = value
             try rejects(error) { _ = try x.store.read(n) }
         }
+        let numeric=Scenario(); _ = try create(numeric,n)
+        numeric.items.rows[tag]?[kSecAttrSynchronizable as String]=NSNumber(value:0)
+        _ = try read(numeric,n)
+        try expect(numeric.items.numericProofs >= 4 && !numeric.items.badQuery,"numeric zero exact local query proofs before/after data")
+        numeric.items.syncExists=true
+        try rejects(.syncUnexpected){_ = try numeric.store.read(n)}
+        numeric.items.syncExists=false;numeric.items.syncStatus=errSecInteractionNotAllowed
+        try rejects(.locked){_ = try numeric.store.read(n)}
+        numeric.items.syncStatus=nil;numeric.items.duplicateLocal=true
+        try rejects(.inventoryShape){_ = try numeric.store.read(n)}
+        numeric.items.duplicateLocal=false
+        numeric.items.rows[tag]?[kSecAttrSynchronizable as String]=false
+        numeric.items.mutateQuery={_, all, value in if !all {value[kSecAttrSynchronizable as String]=NSNumber(value:0)}}
+        _ = try read(numeric,n) // data-only representation difference
         for key in [kSecClass, kSecAttrService, kSecAttrAccount, kSecAttrAccessGroup, kSecAttrAccessible, kSecAttrGeneric] {
             let x = Scenario(); _ = try create(x, n); x.items.rows[tag]?[key as String] = "wrong"
             try rejects(.profile) { _ = try x.store.read(n) }

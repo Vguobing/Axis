@@ -66,7 +66,8 @@ test('additive migration backs up v1 rows and exact schema; old actors, journal,
   assert.equal(schema(backup,TABLE),undefined);
   assert.equal(backup.prepare('SELECT COUNT(*) AS n FROM devices').get().n,3);
   assert.equal(schema(f.store.db,'devices'),tableBefore);
-  assert.equal(f.store.db.prepare('PRAGMA user_version').get().user_version,2);
+  assert.equal(f.store.db.prepare('PRAGMA user_version').get().user_version,3);
+  assert.equal(backup.prepare('PRAGMA user_version').get().user_version,2);
   assert.equal(f.store.db.prepare('SELECT COUNT(*) AS n FROM events').get().n,events);
   assert.deepEqual(f.store.devices({role:'admin'}),before);
   migrateRemoteDeviceIdentityV2(f.store);assert.equal(f.backups.length,1);
@@ -100,7 +101,8 @@ test('durable same installation rotates after expiry/reopen while preserving act
 });
 
 test('legacy bind requires current exact bearer, unchanged scope and explicit admin; no ambiguous-name dedup or implicit privilege',t=>{
-  const f=fixture(t),scope=f.scope(),p=phone(),a=f.store.issueRemoteDevice(label,scope),b=f.store.issueRemoteDevice(label,scope),c=f.store.issueRemoteDevice(label,scope);
+  const f=fixture(t,{migrate:false}),scope=f.scope(),p=phone(),a=f.store.issueRemoteDevice(label,scope),b=f.store.issueRemoteDevice(label,scope),c=f.store.issueRemoteDevice(label,scope);
+  f.install();
   const receipt=oldReceipt(f,a.token,scope);
   assert.throws(()=>f.registry.issue(a.token,scope,{mode:'bind-legacy',target:a.device.id}),e=>e.status===401||e.status===403);
   const wrong=f.registry.issue(f.admin,scope,{mode:'bind-legacy',target:a.device.id});
@@ -207,15 +209,27 @@ test('concurrent separate database connections enrolling same public key commit 
   assert.equal(f.store.db.prepare(`SELECT generation FROM ${TABLE} WHERE actor_id=?`).get(first.device.id).generation,2);
 });
 
-test('unmodified v1 issue route creates independent actor even after a v2 bind; explicit compatibility policy is still required',t=>{
+test('V3 preparation disables legacy remote issuance; existing actors and receipts stay intact',t=>{
   const f=fixture(t),scope=f.scope(),a=phone(),bound=enroll(f,a);
-  const v1=f.store.issueRemoteDevice(label,scope);
-  assert.notEqual(v1.device.id,bound.device.id);
-  assert.equal(f.store.devices({role:'admin'}).length,2);
-  assert.equal(f.store.auth(v1.token,{remoteScope:scope}).id,v1.device.id);
+  assert.throws(()=>f.store.issueRemoteDevice(label,scope),e=>e.code==='remote_protocol_mismatch');
+  assert.equal(f.store.devices({role:'admin'}).length,1);
   assert.equal(f.store.auth(bound.token,{remoteScope:scope}).id,bound.device.id);
   assert.equal(f.store.db.prepare(`SELECT COUNT(*) AS n FROM ${TABLE}`).get().n,1);
   assert.throws(()=>enroll(f,a),/identity_exists/);
-  // The pure durable boundary cannot link a v1 bearer to a physical phone;
-  // production v2 client must never silently downgrade to this route.
+  // Retained legacy actors are not silently removed or bound.
+});
+
+// These corrupted versions exist only in disposable fixture copies. Never
+// reopen a partially migrated identity journal as ordinary V1.
+test('version-marker-table mismatch rejects on host store open without repair',t=>{
+  const f=fixture(t),g=fixture(t),h=fixture(t),k=fixture(t,{migrate:false});
+  f.store.db.exec('PRAGMA user_version=2');
+  g.store.db.prepare("DELETE FROM axis_metadata WHERE key='remote_device_identity_v2_schema'").run();
+  h.store.db.exec(`DROP TABLE ${TABLE}`);
+  k.store.db.exec('PRAGMA user_version=3');
+  for(const sample of [f,g,h,k]){
+    const before=sample.store.db.prepare('PRAGMA user_version').get().user_version;
+    assert.throws(()=>new AxisStore(sample.path,sample.admin),/invalid_identity_schema/);
+    assert.equal(sample.store.db.prepare('PRAGMA user_version').get().user_version,before);
+  }
 });

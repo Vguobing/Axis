@@ -6,7 +6,7 @@ import { runtimeIdentity } from './lifecycle.mjs';
 import { validateRemoteEndpoint } from './remote_pairing.mjs';
 import { Fault } from './store.mjs';
 
-const ACTIONS = new Set(['status','interfaces','start','stop','invite','revoke','prepare-v2']);
+const ACTIONS = new Set(['status','interfaces','start','stop','invite','revoke','prepare-v2','devices-v2']);
 const ENVELOPE = ['runtimeId','instanceId','port','journalId','nonce','issuedAt','action','params','proof'];
 const TTL=30_000, FUTURE_SKEW=5_000, NONCE_CAP=1024;
 const exact = (v,keys) => v!==null && typeof v==='object' && !Array.isArray(v) &&
@@ -25,6 +25,9 @@ function paramsBinding(action,params){
   if(!ACTIONS.has(action))deny();
   if(action==='status'||action==='interfaces'){
     if(!exact(params,[]))deny();return [];
+  }
+  if(action==='devices-v2'){
+    if(!exact(params,['pairingVersion'])||params.pairingVersion!==2)deny();return [2];
   }
   if(action==='prepare-v2'){
     if(!exact(params,['confirm','pairingVersion'])||params.confirm!==true||params.pairingVersion!==2)deny();

@@ -143,6 +143,7 @@ test('real opt-in disposable runtime: authenticated preparation makes a private 
   assert.ok(!JSON.stringify(prepared).includes(f.admin));
   assert.equal((await f.send('prepare-v2',p)).status,403);
   assert.equal(marker(f.host.store.db),'1');assert.equal(hasTable(f.host.store.db),true);
+  assert.equal(f.host.store.db.prepare('PRAGMA user_version').get().user_version,3);
   assert.equal(f.host.store.auth(legacy.token,{remoteScope:scope}).id,legacy.device.id);
   assert.equal(f.host.store.journalId,journal);
   assert.deepEqual((await f.send('status',f.proof('status'))).body.status,{state:'closed',reason:'not_started'});
@@ -152,6 +153,7 @@ test('real opt-in disposable runtime: authenticated preparation makes a private 
   if(process.platform!=='win32')assert.equal(statSync(backupPath).mode&0o777,0o600);
   const backup=new DatabaseSync(backupPath,{readOnly:true});
   assert.equal(hasTable(backup),false);assert.equal(marker(backup),undefined);
+  assert.equal(backup.prepare('PRAGMA user_version').get().user_version,2);
   assert.equal(backup.prepare('SELECT id FROM devices').get().id,legacy.device.id);
   assert.equal(backup.prepare("SELECT value FROM axis_metadata WHERE key='journal_id'").get().value,journal);
   backup.close();

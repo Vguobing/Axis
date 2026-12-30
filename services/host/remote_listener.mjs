@@ -76,14 +76,14 @@ export function createRemoteListenerManager({store,certificateProvider,networkIn
   const authorize=token=>{const actor=store.auth(token);store.admin(actor);return actor;};
   // Durable marker/table presence means this journal has selected v2-only
   // remote enrollment. Even a lost/partial schema must not silently reopen
-  // a v1 listener after the explicit migration (older binaries need their
-  // own compatibility guard before production deployment).
+  // a v1 listener after the explicit migration. Schema version 3 also blocks
+  // old binaries that only understand versions 0, 1 and 2.
   function v2Schema(){return store.db.prepare("SELECT type,sql FROM sqlite_schema WHERE name='axis_remote_device_identity_v2'").get();}
   function v2Marker(){return store.db.prepare("SELECT value FROM axis_metadata WHERE key='remote_device_identity_v2_schema'").get();}
-  function v2PolicyPresent(){return !!(v2Schema()||v2Marker());}
+  function v2PolicyPresent(){return store.db.prepare('PRAGMA user_version').get().user_version===3||!!(v2Schema()||v2Marker());}
   function v2PolicyReady(){
     const schema=v2Schema();
-    return enableEnrollmentV2&&v2PreparedSchema!==null&&schema?.type==='table'&&schema.sql===v2PreparedSchema&&v2Marker()?.value==='1';
+    return enableEnrollmentV2&&store.db.prepare('PRAGMA user_version').get().user_version===3&&v2PreparedSchema!==null&&schema?.type==='table'&&schema.sql===v2PreparedSchema&&v2Marker()?.value==='1';
   }
   function prepareEnrollmentV2(token){
     authorize(token);if(retired)unavailable();
