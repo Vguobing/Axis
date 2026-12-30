@@ -38,6 +38,18 @@ class NativeQAPlatform {
     }
   }
 
+  Future<bool> authorizeFixture(
+    NativeQABinding b, {
+    required bool explicit,
+  }) async {
+    if (!explicit) return false;
+    return await _call('authorizeFixture', {
+          'scope': b.scope,
+          'port': b.host.port,
+        }) ==
+        'available';
+  }
+
   Future<bool> available(NativeQABinding b) async =>
       await _call('availability', {'scope': b.scope, 'port': b.host.port}) ==
       'available';
@@ -64,6 +76,7 @@ class NativeQAFlow with WidgetsBindingObserver {
   bool _closed = false,
       _foreground = true,
       _active = false,
+      _authorized = false,
       _possiblyPrepared = false;
   Future<Object?>? _pending;
   Future<void>? _invalidation;
@@ -98,6 +111,11 @@ class NativeQAFlow with WidgetsBindingObserver {
       if (action == NativeQAAction.prepare ||
           action == NativeQAAction.start ||
           action == NativeQAAction.ticket) {
+        if (!_authorized) {
+          throw const FormatException(
+            'Explicit native fixture authorization required',
+          );
+        }
         final available = await platform.available(binding);
         if (!current() || !available) {
           throw const FormatException('Native QA unavailable');
@@ -105,6 +123,13 @@ class NativeQAFlow with WidgetsBindingObserver {
       }
       if (!current()) throw const FormatException('Native QA scope changed');
       if (action == NativeQAAction.prepare) _possiblyPrepared = true;
+      if (action == NativeQAAction.cancel) {
+        _authorized = false;
+        _ticket = null;
+        _possiblyPrepared = false;
+        await platform.cancel();
+        if (!current()) throw const FormatException('Native QA scope changed');
+      }
       final operation = api.nativeQA(
         action,
         binding,
@@ -129,6 +154,26 @@ class NativeQAFlow with WidgetsBindingObserver {
     }
   }
 
+  // Separate explicit native credential selection. No renderer receives
+  // or supplies token/path/config; no host mutation or launch here.
+  Future<bool> authorizeFixture({required bool explicit}) async {
+    if (!explicit || !_current || _active) return false;
+    _active = true;
+    _authorized = false;
+    final gen = _generation;
+    try {
+      final allowed = await platform.authorizeFixture(binding, explicit: true);
+      if (gen != _generation || !_current) {
+        if (gen == _generation) unawaited(invalidate());
+        return false;
+      }
+      _authorized = allowed;
+      return allowed;
+    } finally {
+      _active = false;
+    }
+  }
+
   Future<NativeQAResponse> status() =>
       _perform(NativeQAAction.status, explicit: false);
   Future<NativeQAResponse> prepare({required bool explicit}) =>
@@ -141,7 +186,7 @@ class NativeQAFlow with WidgetsBindingObserver {
       _perform(NativeQAAction.cancel, explicit: explicit);
   // Separate explicit UI click: consuming a host ticket never opens an app.
   Future<String> launch({required bool explicit}) async {
-    if (!_current || _active || !explicit || _ticket == null) {
+    if (!_current || _active || !_authorized || !explicit || _ticket == null) {
       throw const FormatException('Native QA launch unavailable');
     }
     final t = _ticket!;
@@ -150,6 +195,7 @@ class NativeQAFlow with WidgetsBindingObserver {
     final gen = _generation;
     try {
       final response = await platform.launch(t);
+      _authorized = false;
       if (gen != _generation || !_current) {
         if (gen == _generation) unawaited(invalidate());
         return 'launchUnknown';
@@ -157,11 +203,15 @@ class NativeQAFlow with WidgetsBindingObserver {
       // Native launch status is NOT execution completion. A declined or
       // uncertain native attempt stops the exact pending host receiver.
       if (response != 'launchRequested') {
+        // Seal cancellation attempt before any await; uncertain cancel
+        // never authorizes another send during later lifecycle changes.
+        _possiblyPrepared = false;
         try {
+          await platform.cancel();
           final cancellation = api.nativeQA(
             NativeQAAction.cancel,
             binding,
-            scopeCurrent: () => _current && gen == _generation,
+            scopeCurrent: () => api.nativeQAHostScope == binding.host,
             confirmed: true,
           );
           _pending = cancellation;
@@ -189,6 +239,7 @@ class NativeQAFlow with WidgetsBindingObserver {
     _generation++;
     _foreground = false;
     _ticket = null;
+    _authorized = false;
     final pending = _pending;
     api.cancelNativeQARequests();
     await platform.cancel();

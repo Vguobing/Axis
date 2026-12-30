@@ -8,7 +8,7 @@ import Darwin
     @MainActor static func main() throws {
         precondition(AxisNativeQAChannelConfig.load(bundle:.main)==nil)
         let argv=CommandLine.arguments
-        precondition(argv.count==3)
+        precondition(argv.count==6)
         let root=argv[1],socket=argv[2]
         let config=try JSONSerialization.jsonObject(with:Data(contentsOf:URL(fileURLWithPath:root+"/test-manifest.json"))) as! [String:Any]
         let manifest=try AxisNativeQAManifest(root:root,bundleID:config["bundleId"] as! String,digest:config["manifestDigest"] as! String,files:config["files"] as! [String:String])
@@ -23,6 +23,59 @@ import Darwin
             "inputDigest":AxisNativeQAScope.promptDigest,"manifestDigest":manifest.digest]
         let expected:AxisNativeQAScope;do{expected=try AxisNativeQAScope(scope)}catch{fatalError("scope validation failed")}
         var wall:Int64=1_800_000_000_000,mono:Double=100,opens=0,confirms=0
+        let dedicated=Bundle(url:URL(fileURLWithPath:argv[3]))!
+        let ordinary=Bundle(url:URL(fileURLWithPath:argv[4]))!
+        let wrongRoot=Bundle(url:URL(fileURLWithPath:argv[5]))!
+        precondition(AxisNativeQAChannelConfig.load(bundle:dedicated)?.scope==expected)
+        precondition(AxisNativeQAFixtureSelection.signedFixtureScope(bundle:dedicated)?.scope==expected)
+        precondition(AxisNativeQAChannelConfig.load(bundle:ordinary)==nil)
+        precondition(AxisNativeQAFixtureSelection.signedFixtureScope(bundle:ordinary)==nil)
+        precondition(AxisNativeQAChannelConfig.load(bundle:wrongRoot)?.scope==expected)
+        precondition(AxisNativeQAFixtureSelection.signedFixtureScope(bundle:wrongRoot)==nil)
+        let dedicatedPlist=URL(fileURLWithPath:argv[3]+"/Contents/Info.plist")
+        let originalProfile=try Data(contentsOf:dedicatedPlist)
+        var modifiedProfile=originalProfile;modifiedProfile.append(10)
+        try modifiedProfile.write(to:dedicatedPlist)
+        precondition(AxisNativeQAChannelConfig.load(bundle:dedicated)==nil)
+        try originalProfile.write(to:dedicatedPlist)
+        // Pure authorization lifecycle (no picker, credential, network).
+        var proofWall=wall,proofMono=mono,proofCalls:[AxisNativeQAProofPhase]=[],released=0
+        var callbacks:[(Bool)->Void]=[],results:[Bool]=[]
+        let auth=AxisNativeQAAuthorization(ttl:5,now:{proofWall},monotonic:{proofMono})
+        let fake=AxisNativeQAAuthorization.Credential(verify:{s,p,phase,reply in
+            precondition(s==expected&&p==8788);proofCalls.append(phase);callbacks.append(reply)
+        },invalidate:{released+=1})
+        auth.verify(scope:expected,port:8788,phase:.availability){results.append($0)}
+        precondition(results==[false]&&proofCalls.isEmpty)
+        let stale=auth.beginSelection()!;precondition(auth.beginSelection()==nil)
+        auth.invalidate();precondition(!auth.selectionCurrent(stale))
+        precondition(!auth.install(selection:stale,scope:expected,port:8788,credential:fake)&&released==1)
+        let selection=auth.beginSelection()!
+        precondition(auth.selectionCurrent(selection)&&auth.install(selection:selection,scope:expected,port:8788,credential:fake))
+        auth.expire(stale);precondition(auth.hasAuthorization(scope:expected,port:8788))
+        auth.verify(scope:expected,port:8789,phase:.availability){results.append($0)}
+        precondition(results==[false,false]&&proofCalls.isEmpty)
+        auth.verify(scope:expected,port:8788,phase:.availability){results.append($0)}
+        precondition(proofCalls==[.availability])
+        auth.verify(scope:expected,port:8788,phase:.launch){results.append($0)}
+        precondition(results.last==false&&proofCalls==[.availability]) // single flight
+        callbacks[0](true);precondition(results.last==true)
+        auth.verify(scope:expected,port:8788,phase:.launch){results.append($0)}
+        precondition(proofCalls==[.availability,.launch])
+        let count=results.count;callbacks[0](true);precondition(results.count==count) // old duplicate
+        auth.invalidate();precondition(results.last==false&&released==2)
+        let cancelledCount=results.count;callbacks[1](true);precondition(results.count==cancelledCount)
+        precondition(!auth.hasAuthorization(scope:expected,port:8788))
+        let expiring=auth.beginSelection()!
+        precondition(auth.install(selection:expiring,scope:expected,port:8788,credential:fake))
+        proofMono+=6;precondition(!auth.hasAuthorization(scope:expected,port:8788)&&released==3)
+        let rollback=auth.beginSelection()!
+        precondition(auth.install(selection:rollback,scope:expected,port:8788,credential:fake))
+        proofWall+=2000;precondition(auth.hasAuthorization(scope:expected,port:8788));proofWall-=1000;precondition(!auth.hasAuthorization(scope:expected,port:8788)&&released==4)
+        let revoked=auth.beginSelection()!
+        precondition(auth.install(selection:revoked,scope:expected,port:8788,credential:fake))
+        auth.verify(scope:expected,port:8788,phase:.launch){results.append($0)}
+        callbacks.last?(false);precondition(results.last==false&&released==5 && !auth.hasAuthorization(scope:expected,port:8788))
         let nonce=String(repeating:"e",count:64)
         let args=["1024","65535","23456","34567",socket,nonce]
         var ticket:[String:Any]=["bundleId":manifest.bundleID,"manifestDigest":manifest.digest,

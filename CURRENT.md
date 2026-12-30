@@ -318,3 +318,5 @@
 - 17:14 用户进一步明确设置中心设计：按 Orca 分组，布局（含快捷键）、手机连接与开发工具归入设置；主工作台移除冗余演示标签，正常产品措辞仍必须准确说明未接入AI的当前能力，不把固定脚本、合成数据或未知状态伪装为真实业务。专职UI Agent 已优先承接，待真实路径、合成截图、回归与集中安装验收。
 
 - 17:19 独立Dart账户夹具客户端：显式scope/临时admin key，本地runtime校验、单TCP匿名health与host+journal HMAC后才POST，禁止代理/重连/redirect；typed action、account/epoch/attempt/过期撤销（过期不准完成）、金额字符串/币种/时效/合成标记、拒绝未知字段与重复身份。已尝试写但无确证锁住新变更、只读可查，不重试；仅内存锁，正式持久账户变更恢复仍是发布门。根6/6独立复验和targeted Flutter analyze clean，实际临时managed HTTP与断线假peer/默认关闭host；无真实账户/Keychain/外部API或生产UI使用。下一步独立trusted native IPC与持久恢复边界方案。
+
+- 17:21 原生独立签名QA配置/显式选择接线：Verifier进入Runner目标；只有确切专用bundle ID、严格嵌套签名与sealed manifest/scope/runtime配置才可显式NSOpenPanel选择同一私有临时admin-token（不接受正式用户凭据、不记忆）。选择前availability不读文件/联网；旧picker完成先重验generation/foreground/config；5分钟wall+monotonic lease、失焦/关闭/撤销/expired失效，独立launch phase和人工NSAlert前后复验。Dart显式authorize→prepare→start→ticket→独立launch，取消先清本地，主机取消无确证不重试。合成签名outer profile接受、ordinary同flags/wrong runtime/tampered拒绝；负责人native5/5、Dart7/7与targeted analyze clean，专员实际Runner 9 Swift SDK Werror typecheck/pbx lint通过。未运行真实Picker/app/model，生产Info.plist/entitlements未改且默认不可用。下一步可复现专用夹具安全打包，仍不打开/运行模型。

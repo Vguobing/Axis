@@ -179,3 +179,17 @@ Full combined Xcode/Flutter assemble is reserved for coordinated
 product build (its existing shell phases would compile the mutable
 Flutter UI); no app build/installation/launch, real native verifier,
 model run, token read or production data change.
+
+
+### Dedicated fixture verifier integration update
+
+The earlier nil-verifier registration above describes the previous
+source stage. Current Runner now includes the dedicated fixture-only
+verifier and phase-aware native authorization channel. The ordinary
+signed product still returns unavailable before any token access or
+host contact because its bundle ID/test profile are absent. No
+production Info.plist or entitlement change. See
+`NATIVE_MODEL_FIXTURE_VERIFIER.md` for exact separately signed QA
+profile, explicit one-time native selection, current scope proofs,
+lifecycle/expiry/cancel fences, test evidence, and remaining actual
+native picker/launch/model acceptance gates.

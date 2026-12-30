@@ -261,6 +261,9 @@ final class AxisNativeModelQALauncher {
             }
         }
     }
+    static func preflight(raw:[String:Any],manifest:AxisNativeQAManifest,expected:AxisNativeQAScope,now:Int64)->Bool {
+        (try? AxisNativeQATicket(raw:raw,manifest:manifest,expected:expected,now:now)) != nil
+    }
     // Invoked only by a future verified desktop user-gesture handler.
     // Current scope must be revalidated by that trusted caller, not supplied
     // as a boolean from HTTP/Flutter. Ticket can't authorise itself.

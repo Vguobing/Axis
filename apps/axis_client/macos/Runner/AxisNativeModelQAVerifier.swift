@@ -114,17 +114,21 @@ enum AxisNativeQAFixtureSelection {
         else{return nil}
         return try? AxisNativeQAFixtureCredentialScope(root:root,scope:c.scope,port:c.port)
     }
-    static func selectExplicitly(bundle:Bundle,window:NSWindow,completion:@escaping(AxisNativeQAFixtureVerifier?)->Void){
-        guard let c=signedFixtureScope(bundle:bundle),NSApp.isActive,window.isVisible else{completion(nil);return}
+    static func selectExplicitly(bundle:Bundle,window:NSWindow,isCurrent:@escaping()->Bool,completion:@escaping(AxisNativeQAFixtureVerifier?)->Void){
+        guard isCurrent(),let c=signedFixtureScope(bundle:bundle),NSApp.isActive,window.isVisible else{completion(nil);return}
         let panel=NSOpenPanel();panel.canChooseDirectories=false;panel.canChooseFiles=true
         panel.allowsMultipleSelection=false;panel.resolvesAliases=false;panel.showsHiddenFiles=true
         panel.directoryURL=c.expectedFile.deletingLastPathComponent()
         panel.message="仅选择这次独立测试主机的 admin-token。只读、不保存，不接受正式主机令牌。"
         panel.prompt="仅本次授权"
         panel.beginSheetModal(for:window){response in
-            guard response == .OK,let url=panel.url else{completion(nil);return}
+            guard response == .OK,isCurrent(),NSApp.isActive,window.isVisible,let url=panel.url,
+                  let fresh=signedFixtureScope(bundle:bundle),fresh.root==c.root,fresh.scope==c.scope,fresh.port==c.port
+            else{completion(nil);return}
             let accessed=url.startAccessingSecurityScopedResource();defer{if accessed{url.stopAccessingSecurityScopedResource()}}
-            completion(try? AxisNativeQAFixtureVerifier(selected:url,credentialScope:c))
+            let verifier=try? AxisNativeQAFixtureVerifier(selected:url,credentialScope:c)
+            guard isCurrent() else{verifier?.invalidate();completion(nil);return}
+            completion(verifier)
         }
     }
 }

@@ -50,6 +50,72 @@ class Fixture {
   }
 }
 
+class CancelUncertainApi extends AxisApi {
+  final NativeQABinding binding;
+  int cancels = 0;
+  CancelUncertainApi(this.binding)
+    : super('http://127.0.0.1:${binding.host.port}');
+  @override
+  NativeQAHostScope? get nativeQAHostScope => binding.host;
+  @override
+  Future<NativeQAResponse> nativeQA(
+    NativeQAAction action,
+    NativeQABinding binding, {
+    required bool Function() scopeCurrent,
+    bool confirmed = false,
+  }) async {
+    if (action == NativeQAAction.cancel) {
+      cancels++;
+      throw const AxisApiError(
+        503,
+        'native_model_qa_unknown',
+        'Synthetic uncertain cancel',
+      );
+    }
+    final prepared = action == NativeQAAction.prepare;
+    final receipt = {
+      'source': 'disposable_native_qa_controller',
+      'technical': prepared ? 'prepared' : 'dispatch_committed',
+      'quality': 'not_evaluated',
+      'reason': prepared ? 'approved_fixture' : 'claimed',
+      'generated': null,
+      'eog': null,
+      'utf8': null,
+      'answerClass': null,
+      'published': false,
+    };
+    return NativeQAResponse.parse(
+      {
+        'version': 1,
+        'scope': {
+          'runtimeId': binding.host.runtimeId,
+          'instanceId': binding.host.instanceId,
+          'port': binding.host.port,
+          'journalId': binding.host.journalId,
+        },
+        'receipt': receipt,
+        if (action == NativeQAAction.ticket)
+          'ticket': {
+            'bundleId': 'com.axis.qa.localmodel.light-fixed.aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+            'manifestDigest': binding.manifestDigest,
+            'args': [
+              '1024',
+              '23456',
+              '34567',
+              '65535',
+              '/private/tmp/axis-offline-probe.AbCd12/proxy.sock',
+              'a' * 64,
+            ],
+            'scope': binding.scope,
+            'expiresAt': DateTime.now().millisecondsSinceEpoch + 60000,
+          },
+      },
+      binding,
+      action,
+    );
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   // Only our isolated actual loopback host, no Flutter test HTTP override.
@@ -77,7 +143,10 @@ void main() {
       final calls = <String>[];
       messenger.setMockMethodCallHandler(channel, (call) async {
         calls.add(call.method);
-        if (call.method == 'availability') return {'state': 'available'};
+        if (call.method == 'authorizeFixture' ||
+            call.method == 'availability') {
+          return {'state': 'available'};
+        }
         if (call.method == 'launch') {
           final args = Map<String, dynamic>.from(call.arguments as Map);
           expect(args.keys.toSet(), {'scope', 'port', 'ticket'});
@@ -97,6 +166,12 @@ void main() {
       expect((await flow.status()).receipt.technical, 'not_recorded');
       expect(calls, isEmpty);
       await expectLater(flow.prepare(explicit: false), throwsFormatException);
+      await expectLater(flow.prepare(explicit: true), throwsFormatException);
+      expect(calls, isEmpty);
+      expect(await flow.authorizeFixture(explicit: false), false);
+      expect(calls, isEmpty);
+      expect(await flow.authorizeFixture(explicit: true), true);
+      expect(calls, ['authorizeFixture']);
       expect(
         (await flow.prepare(explicit: true)).receipt.technical,
         'prepared',
@@ -142,6 +217,7 @@ void main() {
         binding: f.binding(),
         scopeCurrent: () => true,
       );
+      expect(await flow.authorizeFixture(explicit: true), false);
       await expectLater(flow.prepare(explicit: true), throwsFormatException);
       expect((await flow.status()).receipt.technical, 'not_recorded');
     },
@@ -185,7 +261,9 @@ void main() {
     final launchEntered = Completer<void>(),
         nativeResult = Completer<Map<String, dynamic>>();
     messenger.setMockMethodCallHandler(channel, (call) async {
-      if (call.method == 'availability') return {'state': 'available'};
+      if (call.method == 'authorizeFixture' || call.method == 'availability') {
+        return {'state': 'available'};
+      }
       if (call.method == 'launch') {
         launchEntered.complete();
         return nativeResult.future;
@@ -199,6 +277,7 @@ void main() {
       binding: b,
       scopeCurrent: () => current,
     );
+    expect(await flow.authorizeFixture(explicit: true), true);
     await flow.prepare(explicit: true);
     await flow.start(explicit: true);
     await flow.ticket(explicit: true);
@@ -279,5 +358,43 @@ void main() {
       () => NativeQAReceipt.parse({...diagnostic, 'content': 'arbitrary'}),
       throwsFormatException,
     );
+  });
+  test('uncertain host cancel after native refusal is not retried by later background/close', () async {
+    final hex = 'a' * 64;
+    final binding = NativeQABinding(
+      host: (runtimeId: hex, instanceId: hex, port: 8788, journalId: hex),
+      projectId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      sessionId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+      requestId: hex,
+      approvalId: hex,
+      manifestDigest: hex,
+    );
+    final api = CancelUncertainApi(binding);
+    addTearDown(api.close);
+    messenger.setMockMethodCallHandler(
+      channel,
+      (call) async => {
+        'state': call.method == 'launch'
+            ? 'launchUnknown'
+            : call.method == 'cancel'
+            ? 'cancelled'
+            : 'available',
+      },
+    );
+    final flow = NativeQAFlow(
+      api: api,
+      platform: NativeQAPlatform(channel: channel),
+      binding: binding,
+      scopeCurrent: () => true,
+    );
+    expect(await flow.authorizeFixture(explicit: true), true);
+    await flow.prepare(explicit: true);
+    await flow.start(explicit: true);
+    await flow.ticket(explicit: true);
+    expect(await flow.launch(explicit: true), 'launchUnknown');
+    expect(api.cancels, 1);
+    await flow.invalidate();
+    await flow.invalidate(closing: true);
+    expect(api.cancels, 1);
   });
 }

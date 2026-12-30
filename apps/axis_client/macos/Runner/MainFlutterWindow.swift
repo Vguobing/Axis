@@ -847,7 +847,7 @@ class MainFlutterWindow: NSWindow {
     // configuration enables export. No panel or file read occurs here.
     conversationExportChannel = AxisConversationExportChannel(
       window: self, messenger: flutterViewController.engine.binaryMessenger)
-    // Dormant by design: no native fixture verifier/token authority wired.
+    // Ordinary signed product has no dedicated QA profile; no token is selected/read.
     nativeModelQAChannel = AxisNativeModelQAChannel(window: self, messenger: flutterViewController.engine.binaryMessenger)
 
     // Explicit invocation only; no clipboard, files, network, cache or
