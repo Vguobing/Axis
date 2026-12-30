@@ -5,6 +5,7 @@ import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { AxisStore,Fault } from './store.mjs';
 import { privateDirectory,privateFile,assertRuntimeFiles,acquireRuntimeLock,makeHostIdentity } from './lifecycle.mjs';
+import { createDirectoryProjectAdminGate } from './directory_project_admin.mjs';
 import { createRemoteControlGate,executeRemoteControl } from './remote_control.mjs';
 import { readRemoteDeviceAuthorizationsV2 } from './remote_device_list_v2.mjs';
 import { createRemoteListenerManager } from './remote_listener.mjs';
@@ -21,10 +22,19 @@ function reply(res,status,obj){
   res.writeHead(status,{'content-type':'application/json; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff'});
   res.end(JSON.stringify(obj));
 }
-export function createServer(storeOrProvider,{identity:identityProvider=()=>null,onStopBegin=()=>{},onStop=()=>{},remoteManager:remoteManagerProvider=null,remoteClock=Date.now,enableEnrollmentV2=false}={}){
+export function createServer(storeOrProvider,{identity:identityProvider=()=>null,onStopBegin=()=>{},onStop=()=>{},remoteManager:remoteManagerProvider=null,remoteClock=Date.now,enableEnrollmentV2=false,directoryProjectAdmin=null,directoryClock=Date.now}={}){
   if(typeof enableEnrollmentV2!=='boolean'||(enableEnrollmentV2&&typeof remoteManagerProvider!=='function'))throw TypeError('Invalid enrollment control configuration');
+  if(directoryProjectAdmin!==null&&(typeof directoryProjectAdmin.dispatch!=='function'||typeof directoryProjectAdmin.close!=='function'))
+    throw TypeError('Invalid directory project admin configuration');
+  const directoryGate=createDirectoryProjectAdminGate({clock:directoryClock});
+  let directoryClosed=false;
+  const closeDirectory=()=>{
+    if(directoryClosed||!directoryProjectAdmin)return;
+    directoryClosed=true;
+    try{directoryProjectAdmin.close();}catch{console.error('Axis directory registry shutdown could not be confirmed');}
+  };
   const remoteGate=createRemoteControlGate({clock:remoteClock,enableEnrollmentV2});
-  return http.createServer({requestTimeout:10000,headersTimeout:5000,maxHeaderSize:8192}, async(req,res)=>{
+  const server=http.createServer({requestTimeout:10000,headersTimeout:5000,maxHeaderSize:8192}, async(req,res)=>{
     try{
       const store=typeof storeOrProvider==='function'?storeOrProvider():storeOrProvider;
       if(!store)throw new Fault(503,'host_starting','Host has not finished starting');
@@ -36,7 +46,7 @@ export function createServer(storeOrProvider,{identity:identityProvider=()=>null
       // Never sign an identity for a journal other than the actual open store.
       if(identity?.journalId!=null&&identity.journalId!==store.journalId)
         throw new Fault(503,'journal_identity_mismatch','Host journal identity could not be confirmed');
-      if(m==='GET'&&p==='/api/health')return reply(res,200,{ok:true,protocol:1,mode:'local-demo-marker',host:'127.0.0.1',capabilities:['workbench-v1','request-recovery-v1','history-v1',...(identity?['host-proof-v1']:[]),...(identity?.journalId?['journal-proof-v1']:[]),...(identity?.journalId&&remoteManagerProvider?['remote-control-v1',...(enableEnrollmentV2?['remote-control-v2','remote-device-list-v2']:[])]:[])]});
+      if(m==='GET'&&p==='/api/health')return reply(res,200,{ok:true,protocol:1,mode:'local-demo-marker',host:'127.0.0.1',capabilities:['workbench-v1','request-recovery-v1','history-v1',...(identity?['host-proof-v1']:[]),...(identity?.journalId?['journal-proof-v1']:[]),...(identity?.journalId&&remoteManagerProvider?['remote-control-v1',...(enableEnrollmentV2?['remote-control-v2','remote-device-list-v2']:[])]:[]),...(identity?.journalId&&!directoryClosed&&directoryProjectAdmin?.supportsStatus?['directory-project-status-v1',...(directoryProjectAdmin.supportsRegister?['directory-project-register-v1']:[])]:[])]});
       if(m==='GET'&&p==='/api/host/identity'){
         if(!identity)throw new Fault(404,'not_found','Managed host identity unavailable');
         const nonce=url.searchParams.get('challenge');
@@ -51,11 +61,33 @@ export function createServer(storeOrProvider,{identity:identityProvider=()=>null
         if(!identity.authorizeStop(data))throw new Fault(403,'stop_denied','Invalid or stale host stop proof');
         // Invalidate remote scope immediately on accepted host stop, before
         // HTTP response/draining sockets. No new remote start during drain.
+        closeDirectory();
         onStopBegin();
         let shutdownRequested=false;
         const shutdown=()=>{if(!shutdownRequested){shutdownRequested=true;onStop();}};
         res.once('finish',shutdown);res.once('close',shutdown);
         return reply(res,200,{accepted:true,instanceId:identity.instanceId});
+      }
+      // Separate default-disconnected local directory metadata surface.
+      // HTTP carries only opaque choice ID + digest; no path/identity input.
+      if(p.startsWith('/api/host/directory-projects/')){
+        const match=/^\/api\/host\/directory-projects\/(status|register)$/.exec(req.url);
+        const countHeader=name=>req.rawHeaders.filter((_,i)=>i%2===0&&req.rawHeaders[i].toLowerCase()===name).length;
+        if(!directoryProjectAdmin||directoryClosed||!directoryProjectAdmin.supportsStatus)
+          throw new Fault(404,'not_found','Directory administration unavailable');
+        if(m!=='POST'||!match||match[0]!==req.url||!identity||!identity.journalId||
+           req.socket.localAddress!=='127.0.0.1'||req.socket.remoteAddress!=='127.0.0.1'||
+           req.headers.host!==`127.0.0.1:${identity.port}`||req.headers['x-axis-journal-id']!==store.journalId||
+           ['host','authorization','x-axis-journal-id','content-type'].some(k=>countHeader(k)!==1)||
+           req.headers['content-type']!=='application/json')throw new Fault(403,'directory_admin_denied','Verified local project directory authorization required');
+        const header=req.headers.authorization;
+        if(typeof header!=='string'||header.length!==50||!header.startsWith('Bearer '))throw new Fault(403,'directory_admin_denied','Verified local project directory authorization required');
+        const data=await body(req,{canonical:true}),currentIdentity=identityProvider();
+        if(directoryClosed||currentIdentity!==identity)throw new Fault(403,'directory_admin_denied','Verified local project directory authorization required');
+        const action=match[1],token=header.slice(7),params=directoryGate.authorize({token,identity:currentIdentity,store,action,data});
+        // Controller independently checks current local admin and actual project;
+        // absent trusted native chooser is a denial, never HTTP-based approval.
+        return reply(res,200,directoryProjectAdmin.dispatch({token,identity:currentIdentity,store,action,params}));
       }
       // Remote control is a distinct, local-only action surface. Neither
       // listener creation nor certificate generation occurs on host startup.
@@ -126,6 +158,15 @@ export function createServer(storeOrProvider,{identity:identityProvider=()=>null
       reply(res,500,{error:'internal',message:'Host state could not be confirmed; refresh before taking any further action'});
     }
   });
+  // Opt-in sidecar releases before server drain and remains unavailable to
+  // in-flight requests. Ordinary production start supplies no controller.
+  if(directoryProjectAdmin){
+    const closeLocal=server.close.bind(server);
+    server.close=(...args)=>{closeDirectory();return closeLocal(...args);};
+    server.once('error',closeDirectory);
+    server.once('close',closeDirectory);
+  }
+  return server;
 }
 export function start({runtimeDir,port=8788,instanceId,enableEnrollmentV2=false}){
   if(typeof enableEnrollmentV2!=='boolean')throw new TypeError('Invalid enrollment control configuration');

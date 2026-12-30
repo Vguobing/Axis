@@ -63,3 +63,5 @@
 **12:54 追加验证**：iOS Runner V2 独立原生通道安全注册、前后台/锁机前置 gate，8组隔离测试及实际正常无签名 iOS Simulator 双架构 build 通过；当前无可信私有 access-group 配置，默认阻断，未改变 V1 或实际应用签名、安装、权限、配对记录。
 
 **13:00 追加验证**：独立受限 HTTPS bridge + opt-in outbound 连接器及逐块前置权限/额度检查，16项回环跨进程回归通过，生产公网 profile 默认硬拒绝。不转发管理端口，真实 WAN、手机接入和部署待完成。
+
+**13:05 追加验证**：目录登记元数据实际 opt-in host 路由临时 HTTP/SQLite联调及相关39项通过；生产默认不宣告、不建sidecar、无可信原生 chooser broker，尚不开放实际注册或文件/引擎授权。
