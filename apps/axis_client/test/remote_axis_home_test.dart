@@ -20,6 +20,26 @@ import 'remote_session_test.dart' as f;
 final _inviteText = jsonEncode(f.invitation.toJson());
 final _captureKey = GlobalKey();
 final _visualDir = Platform.environment['AXIS_REMOTE_HISTORY_QA_DIR'];
+final _approvalVisualDir = Platform.environment['AXIS_PHONE_APPROVAL_QA_DIR'];
+Future<void> _captureApproval(WidgetTester tester, String name) async {
+  if (_approvalVisualDir == null) return;
+  await tester.runAsync(() async {
+    final boundary =
+        _captureKey.currentContext!.findRenderObject()!
+            as RenderRepaintBoundary;
+    final image = await boundary.toImage(pixelRatio: 1);
+    try {
+      final data = await image.toByteData(format: ui.ImageByteFormat.png);
+      final directory = Directory(_approvalVisualDir!);
+      await directory.create(recursive: true);
+      await File('${directory.path}/$name.png')
+          .writeAsBytes(data!.buffer.asUint8List());
+    } finally {
+      image.dispose();
+    }
+  });
+}
+
 Future<void> _capture(WidgetTester tester) async {
   if (_visualDir == null) return;
   await tester.runAsync(() async {
@@ -102,7 +122,10 @@ final class _Fixture {
   final sent = <Map<String, dynamic>>[];
   final decisions = <Map<String, dynamic>>[];
   final messages = <Map<String, dynamic>>[];
-  bool failNextMessage = false, historyEnabled = false;
+  bool failNextMessage = false,
+      failNextDecision = false,
+      historyEnabled = false;
+  final additionalActions = <Map<String, dynamic>>[];
   int historyCalls = 0;
   Completer<RemoteWireResponse>? historyGate;
   void prepareHistory({bool supported = true}) {
@@ -191,7 +214,10 @@ final class _Fixture {
               'title': '测试会话',
               'updatedAt': f.clock,
               'messageCount': messages.length,
-              'pendingCount': action['status'] == 'pending' ? 1 : 0,
+              'pendingCount': [
+                action,
+                ...additionalActions,
+              ].where((a) => a['status'] == 'pending').length,
             },
             if (selection != 'session-one')
               {
@@ -211,7 +237,9 @@ final class _Fixture {
                       ? messages.sublist(messages.length - 100)
                       : messages,
                 ),
-          'actions': selection == 'session-one' ? [Map.of(action)] : [],
+          'actions': selection == 'session-one'
+              ? [...additionalActions.map((a) => Map.of(a)), Map.of(action)]
+              : [],
         };
         return f.jsonReply(200, state);
       }
@@ -245,6 +273,10 @@ final class _Fixture {
         final body =
             jsonDecode(utf8.decode(call.body!)) as Map<String, dynamic>;
         decisions.add(body);
+        if (failNextDecision) {
+          failNextDecision = false;
+          throw StateError('synthetic decision reply lost');
+        }
         final approve = body['choice'] == 'approve';
         final receipt = {
           ...f.decisionReceipt(),
@@ -266,15 +298,19 @@ final class _Fixture {
   Future<void> pump(
     WidgetTester tester, {
     bool visual = false,
+    bool approvalVisual = false,
+    bool english = false,
+    Size size = const Size(390, 844),
     Duration pollInterval = Duration.zero,
   }) async {
-    tester.view.physicalSize = const Size(390, 844);
+    tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
     ThemeData? theme;
-    if (visual && _visualDir != null) {
-      theme = AxisTheme.create(Brightness.dark);
+    if ((visual && _visualDir != null) ||
+        (approvalVisual && _approvalVisualDir != null)) {
+      theme = AxisTheme.create(english ? Brightness.light : Brightness.dark);
       await tester.runAsync(() async {
         final fontFile = File('/System/Library/Fonts/STHeiti Medium.ttc');
         if (await fontFile.exists()) {
@@ -301,7 +337,7 @@ final class _Fixture {
       debugShowCheckedModeBanner: false,
       theme: theme,
       home: RemoteAxisHome(
-        english: false,
+        english: english,
         pollInterval: pollInterval,
         now: () => f.clock,
         credentialStore: credentials,
@@ -311,7 +347,9 @@ final class _Fixture {
       ),
     );
     await tester.pumpWidget(
-      visual ? RepaintBoundary(key: _captureKey, child: app) : app,
+      visual || approvalVisual
+          ? RepaintBoundary(key: _captureKey, child: app)
+          : app,
     );
     await tester.pumpAndSettle();
   }
@@ -336,18 +374,34 @@ final class _Fixture {
 
   Future<void> pair(WidgetTester tester, {bool remember = false}) async {
     await openManual(tester);
-    await tester.enterText(
-      find.byKey(const ValueKey('remote-invitation')),
-      _inviteText,
-    );
+    final input = find.byKey(const ValueKey('remote-invitation'));
+    await tester.ensureVisible(input);
+    await tester.enterText(input, _inviteText);
     await tester.pumpAndSettle();
     if (remember) {
       await tester.ensureVisible(find.byKey(const ValueKey('remote-remember')));
       await tester.tap(find.byKey(const ValueKey('remote-remember')));
       await tester.pumpAndSettle();
     }
-    await tester.ensureVisible(find.byKey(const ValueKey('remote-pair')));
-    await tester.tap(find.byKey(const ValueKey('remote-pair')));
+    final pairButton = find.byKey(const ValueKey('remote-pair'));
+    if (pairButton.evaluate().isEmpty) {
+      await tester.scrollUntilVisible(
+        pairButton,
+        150,
+        scrollable: find.byType(Scrollable).first,
+      );
+    }
+    await tester.ensureVisible(pairButton);
+    await tester.pumpAndSettle();
+    if (pairButton.hitTestable().evaluate().isEmpty) {
+      await tester.scrollUntilVisible(
+        pairButton.hitTestable(),
+        120,
+        scrollable: find.byType(Scrollable).first,
+      );
+    }
+    expect(pairButton.hitTestable(), findsOneWidget);
+    await tester.tap(pairButton);
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('composer')), findsOneWidget);
   }
@@ -361,6 +415,463 @@ final class _Fixture {
 }
 
 void main() {
+  Map<String, dynamic> history(
+    String id,
+    String status,
+    Object? effect,
+    String title,
+  ) => {
+    ...f.decisionReceipt(),
+    'id': id,
+    'status': status,
+    'effectCount': effect,
+    'title': title,
+  }..remove('replayed');
+
+  testWidgets(
+    'phone approval list prioritizes pending, keeps honest historical effects and read-only complete evidence',
+    (tester) async {
+      final fixture = _Fixture();
+      fixture.additionalActions.addAll([
+        history('approved-history', 'succeeded', 1, '已批准历史'),
+        history('denied-history', 'rejected', 0, '已拒绝历史'),
+        history('contradictory', 'succeeded', 0, '矛盾主机记录'),
+      ]);
+      await fixture.pump(tester);
+      await fixture.pair(tester);
+      await tester.tap(find.text('审批'));
+      await tester.pumpAndSettle();
+      final wb = tester.widget<AxisWorkbench>(find.byType(AxisWorkbench));
+      expect((wb.data['actions'] as List).map((a) => a['id']).toList(), [
+        'action-one',
+        'approved-history',
+        'denied-history',
+        'contradictory',
+      ]);
+      expect(fixture.additionalActions.first['id'], 'approved-history');
+      expect(find.text('待处理请求'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('remote-approve-action-one')),
+        findsOneWidget,
+      );
+      final details = find.byKey(
+        const ValueKey('remote-approval-details-approved-history'),
+      );
+      await tester.ensureVisible(details);
+      await tester.tap(details);
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('remote-approval-details')),
+        findsOneWidget,
+      );
+      expect(
+        tester
+            .widget<Text>(find.byKey(const ValueKey('remote-evidence-target')))
+            .data,
+        'approved-history',
+      );
+      expect(
+        tester
+            .widget<Text>(find.byKey(const ValueKey('remote-evidence-session')))
+            .data,
+        'session-one',
+      );
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(const ValueKey('remote-evidence-revision')),
+            )
+            .data,
+        '1',
+      );
+      expect(
+        tester
+            .widget<Text>(find.byKey(const ValueKey('remote-evidence-digest')))
+            .data,
+        'c' * 64,
+      );
+      expect(
+        tester
+            .widget<Text>(find.byKey(const ValueKey('remote-evidence-count')))
+            .data,
+        '1',
+      );
+      expect(find.textContaining('主机已保存 1 条本地标记'), findsWidgets);
+      expect(fixture.decisions, isEmpty);
+      expect(fixture.outbox.puts, 0);
+      await tester.tap(
+        find.byKey(const ValueKey('remote-close-approval-details')),
+      );
+      await tester.pumpAndSettle();
+      final contrad = find.byKey(
+        const ValueKey('remote-approval-status-contradictory'),
+      );
+      if (contrad.evaluate().isEmpty) {
+        await tester.scrollUntilVisible(
+          contrad,
+          200,
+          scrollable: find.byType(Scrollable).first,
+        );
+      }
+      expect(tester.widget<Text>(contrad).data, '结果待核实');
+      expect(
+        find.byKey(const ValueKey('remote-approve-contradictory')),
+        findsNothing,
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'missing, contradictory, unsupported or too-long pending evidence blocks both decisions',
+    (tester) async {
+      final fixture = _Fixture();
+      fixture.action.remove('effectCount');
+      fixture.additionalActions.addAll([
+        history('nonzero', 'pending', 1, '效果次数矛盾'),
+        {
+          ...history('unsupported', 'pending', 0, '请运行外部命令'),
+          'kind': 'shell_command',
+        },
+        {...history('long', 'pending', 0, 'X' * 8193)},
+      ]);
+      await fixture.pump(tester);
+      await fixture.pair(tester);
+      await tester.tap(find.text('审批'));
+      await tester.pumpAndSettle();
+      for (final id in ['nonzero', 'unsupported', 'long', 'action-one']) {
+        final approve = find.byKey(ValueKey('remote-approve-$id'));
+        final reject = find.byKey(ValueKey('remote-reject-$id'));
+        if (approve.evaluate().isEmpty) {
+          await tester.scrollUntilVisible(
+            approve,
+            200,
+            scrollable: find.byType(Scrollable).first,
+          );
+        }
+        await tester.ensureVisible(approve);
+        expect(tester.widget<FilledButton>(approve).onPressed, isNull);
+        expect(tester.widget<OutlinedButton>(reject).onPressed, isNull);
+        expect(
+          tester
+              .widget<Text>(find.byKey(ValueKey('remote-approval-status-$id')))
+              .data,
+          '证据待核实',
+        );
+        await tester.tap(approve);
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('remote-decision-confirmation')),
+          findsNothing,
+        );
+      }
+      expect(fixture.decisions, isEmpty);
+      expect(fixture.outbox.puts, 0);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'host terminal snapshot with lost cleanup remains local original request, cannot reverse',
+    (tester) async {
+      final fixture = _Fixture();
+      fixture.outbox.failRemove = true;
+      await fixture.pump(tester);
+      await fixture.pair(tester);
+      await tester.tap(find.text('审批'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('remote-approve-action-one')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('remote-confirm-decision')));
+      await tester.pumpAndSettle();
+      expect(fixture.decisions, hasLength(1));
+      expect(fixture.outbox.entries, hasLength(1));
+      expect(fixture.action['status'], 'succeeded');
+      expect(find.text('原请求待核实'), findsOneWidget);
+      expect(find.text('等待确认'), findsOneWidget);
+      expect(find.textContaining('不要重复提交或反向决定'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('remote-approve-action-one')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('remote-reject-action-one')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('remote-recovery')).hitTestable(),
+        findsOneWidget,
+      );
+      await tester.tap(find.byKey(const ValueKey('remote-recovery')));
+      await tester.pumpAndSettle();
+      expect(find.text('原请求记录'), findsOneWidget);
+      expect(fixture.decisions, hasLength(1));
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'lost decision reply preserves exact original choice, query before explicitly retrying same key',
+    (tester) async {
+      final fixture = _Fixture();
+      fixture.failNextDecision = true;
+      await fixture.pump(tester);
+      await fixture.pair(tester);
+      await tester.tap(find.text('审批'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('remote-reject-action-one')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('remote-confirm-decision')));
+      await tester.pumpAndSettle();
+      expect(fixture.decisions, hasLength(1));
+      final entry = fixture.outbox.entries.single;
+      expect(
+        find.byKey(const ValueKey('remote-restore-temporary')),
+        findsOneWidget,
+      );
+      await tester.tap(find.byKey(const ValueKey('remote-restore-temporary')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('审批'));
+      await tester.pumpAndSettle();
+      expect(find.text('等待确认'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('remote-approve-action-one')),
+        findsNothing,
+      );
+      await tester.tap(find.byKey(const ValueKey('remote-recovery')));
+      await tester.pumpAndSettle();
+      final lookup = find.byKey(ValueKey('remote-lookup-${entry.requestId}'));
+      final retry = find.byKey(ValueKey('remote-retry-${entry.requestId}'));
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(ValueKey('remote-original-digest-${entry.requestId}')),
+            )
+            .data,
+        entry.digest,
+      );
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(ValueKey('remote-original-target-${entry.requestId}')),
+            )
+            .data,
+        contains(entry.target),
+      );
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(
+                ValueKey('remote-original-revision-${entry.requestId}'),
+              ),
+            )
+            .data,
+        contains(entry.revision.toString()),
+      );
+      expect(retry, findsNothing);
+      await tester.tap(lookup);
+      await tester.pumpAndSettle();
+      expect(fixture.decisions, hasLength(1));
+      await tester.tap(retry);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('原选择：拒绝后'), findsOneWidget);
+      expect(
+        tester
+            .widget<Text>(find.byKey(const ValueKey('remote-evidence-digest')))
+            .data,
+        entry.digest,
+      );
+      expect(
+        tester
+            .widget<Text>(find.byKey(const ValueKey('remote-evidence-target')))
+            .data,
+        entry.target,
+      );
+      expect(fixture.decisions, hasLength(1));
+      await tester.tap(find.byKey(const ValueKey('remote-confirm-retry')));
+      await tester.pumpAndSettle();
+      expect(fixture.decisions, hasLength(2));
+      expect(fixture.decisions.first, fixture.decisions.last);
+      expect(fixture.outbox.entries, isEmpty);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'stale verified snapshot does not claim current executed result',
+    (tester) async {
+      final fixture = _Fixture();
+      fixture.action['status'] = 'succeeded';
+      fixture.action['effectCount'] = 1;
+      await fixture.pump(tester);
+      await fixture.pair(tester);
+      await tester.tap(find.text('审批'));
+      await tester.pumpAndSettle();
+      expect(find.text('已批准'), findsOneWidget);
+      fixture.action['title'] =
+          123; // malformed new snapshot; old verified one retained, read-only.
+      await tester.tap(find.byTooltip('刷新主机'));
+      await tester.pumpAndSettle();
+      expect(find.text('状态待核实'), findsOneWidget);
+      expect(find.textContaining('上次主机记录：已批准'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('remote-approve-action-one')),
+        findsNothing,
+      );
+      expect(fixture.decisions, isEmpty);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  for (final english in [false, true]) {
+    testWidgets('normal phone approval journey english=$english', (
+      tester,
+    ) async {
+      final fixture = _Fixture();
+      fixture.action['title'] = english ? 'Confirm local marker' : '确认本地标记';
+      fixture.action['description'] = english
+          ? 'Record a single local marker after approval.'
+          : '批准后保存一条本地标记。';
+      fixture.additionalActions.addAll([
+        history(
+          'approved-history',
+          'succeeded',
+          1,
+          english ? 'Previous marker' : '上次本地标记',
+        ),
+        history(
+          'rejected-history',
+          'rejected',
+          0,
+          english ? 'Prior rejection' : '已拒绝记录',
+        ),
+      ]);
+      await fixture.pump(
+        tester,
+        english: english,
+        approvalVisual: true,
+        size: english ? const Size(320, 680) : const Size(390, 844),
+      );
+      await fixture.pair(tester);
+      await tester.tap(find.text(english ? 'Approvals' : '审批'));
+      await tester.pumpAndSettle();
+      final prefix = english ? 'phone-320-en-light' : 'phone-390-zh-dark';
+      await _captureApproval(tester, '$prefix-normal-list');
+      final approve = find.byKey(const ValueKey('remote-approve-action-one'));
+      await tester.ensureVisible(approve);
+      await tester.tap(approve);
+      await tester.pumpAndSettle();
+      expect(fixture.decisions, isEmpty);
+      await _captureApproval(tester, '$prefix-normal-confirm');
+      final confirm = find.byKey(const ValueKey('remote-confirm-decision'));
+      expect(confirm.hitTestable(), findsOneWidget);
+      await tester.tap(confirm);
+      await tester.pumpAndSettle();
+      expect(fixture.decisions.single['choice'], 'approve');
+      await _captureApproval(tester, '$prefix-normal-history');
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpAndSettle();
+    });
+  }
+
+  for (final english in [false, true]) {
+    testWidgets(
+      'phone approval visual and narrow full consent evidence english=$english',
+      (tester) async {
+        final fixture = _Fixture();
+        final title = english ? 'Review harmless marker' : '核对本地标记';
+        fixture.action['title'] =
+            '$title 🧑‍💻 ${String.fromCharCode(0x202e)}${'X' * 300}';
+        fixture.action['description'] =
+            'Untrusted literal text: <script>no action</script> https://example.invalid ${'测试' * 500}';
+        fixture.additionalActions.addAll([
+          history(
+            'approved-history',
+            'succeeded',
+            1,
+            english ? 'Previous marker' : '上次本地标记',
+          ),
+          history(
+            'rejected-history',
+            'rejected',
+            0,
+            english ? 'Prior rejection' : '已拒绝记录',
+          ),
+        ]);
+        await fixture.pump(
+          tester,
+          english: english,
+          approvalVisual: true,
+          size: english ? const Size(320, 680) : const Size(390, 844),
+        );
+        await fixture.pair(tester);
+        await tester.tap(find.text(english ? 'Approvals' : '审批'));
+        await tester.pumpAndSettle();
+        final prefix = english ? 'phone-320-en-light' : 'phone-390-zh-dark';
+        await _captureApproval(tester, '$prefix-approval-list');
+        final approve = find.byKey(const ValueKey('remote-approve-action-one'));
+        await tester.ensureVisible(approve);
+        await tester.tap(approve);
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('remote-decision-confirmation')),
+          findsOneWidget,
+        );
+        final rawTitle = tester
+            .widget<Text>(find.byKey(const ValueKey('remote-evidence-title')))
+            .data!;
+        expect(rawTitle, contains('🧑‍💻'));
+        expect(rawTitle, contains('${String.fromCharCode(0x5c)}u202e'));
+        expect(rawTitle, endsWith('X' * 300));
+        final raw = tester
+            .widget<Text>(
+              find.byKey(const ValueKey('remote-evidence-description')),
+            )
+            .data!;
+        expect(raw, endsWith('测试' * 500));
+        expect(raw, contains('<script>no action</script>'));
+        expect(
+          tester
+              .widget<Text>(
+                find.byKey(const ValueKey('remote-evidence-digest')),
+              )
+              .data,
+          'c' * 64,
+        );
+        expect(fixture.decisions, isEmpty);
+        await _captureApproval(tester, '$prefix-confirm-scope');
+        final digest = find.byKey(const ValueKey('remote-evidence-digest'));
+        await tester.ensureVisible(digest);
+        await tester.pumpAndSettle();
+        expect(digest.hitTestable(), findsOneWidget);
+        await _captureApproval(tester, '$prefix-confirm-binding');
+        expect(
+          find.byKey(const ValueKey('remote-confirm-decision')).hitTestable(),
+          findsOneWidget,
+        );
+        expect(tester.takeException(), isNull);
+        await tester.tap(
+          find.widgetWithText(TextButton, english ? 'Cancel' : '取消'),
+        );
+        await tester.pumpAndSettle();
+        expect(fixture.decisions, isEmpty);
+        final again = find.byKey(const ValueKey('remote-approve-action-one'));
+        await tester.ensureVisible(again);
+        await tester.tap(again);
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('remote-confirm-decision')));
+        await tester.pumpAndSettle();
+        expect(fixture.decisions.single['choice'], 'approve');
+        expect(fixture.outbox.entries, isEmpty);
+        await _captureApproval(tester, '$prefix-approval-result');
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox());
+        await tester.pumpAndSettle();
+      },
+    );
+  }
+
   testWidgets(
     'restore and first-pair routes are explicit; draft and opt-in persist without reads, camera or pairing',
     (tester) async {
@@ -601,7 +1112,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('确认拒绝'), findsOneWidget);
       expect(fixture.decisions, isEmpty);
-      await tester.tap(find.widgetWithText(FilledButton, '确认'));
+      await tester.tap(find.byKey(const ValueKey('remote-confirm-decision')));
       await tester.pumpAndSettle();
       expect(fixture.decisions.single['choice'], 'reject');
       expect(fixture.outbox.entries, isEmpty);
@@ -828,7 +1339,7 @@ void main() {
       await tester.tap(find.widgetWithText(OutlinedButton, '拒绝'));
       await tester.pumpAndSettle();
       expect(find.text('确认拒绝'), findsOneWidget);
-      await tester.tap(find.widgetWithText(FilledButton, '确认'));
+      await tester.tap(find.byKey(const ValueKey('remote-confirm-decision')));
       await tester.pump(const Duration(milliseconds: 250));
       expect(fixture.decisions, isEmpty);
       fixture.action['revision'] = (fixture.action['revision'] as int) + 1;

@@ -5,7 +5,7 @@ import 'dart:convert';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
-import 'approval_presentation.dart';
+import 'remote_approval_presentation.dart';
 import 'axis_api.dart' show Json, newDecisionId, AxisHistoryPage, AxisApiError;
 import 'mutation_recovery.dart';
 import 'native_remote_wire.dart';
@@ -1177,18 +1177,97 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
             : const MutationOutcome.rejected());
   }
 
-  bool _validAction(Json a) {
-    final rev = a['revision'], digest = a['digest'];
-    return a['id'] is String &&
-        RegExp(r'^[a-zA-Z0-9-]{1,128}$').hasMatch(a['id'] as String) &&
-        a['kind'] == 'demo_marker' &&
-        a['status'] == 'pending' &&
-        a['sessionId'] == _selected &&
-        rev is int &&
-        rev > 0 &&
-        digest is String &&
-        digest.length == 64 &&
-        RegExp(r'^[0-9a-f]{64}$').hasMatch(digest);
+  bool _validAction(Json a) => remoteApprovalCanDecide(a, _selected);
+
+  RemoteApprovalPresentation _approvalPresentation(Json a) =>
+      RemoteApprovalPresentation(
+        record: a,
+        selectedSession: _selected,
+        fresh: _fresh,
+        unconfirmed: _pending.any(
+          (e) => e.kind == RemoteOutboxKind.decision && e.target == a['id'],
+        ),
+        storageReady: _storageReady,
+        canWrite: _canWrite,
+        english: widget.english,
+      );
+
+  Future<bool> _confirmApproval(Json a, String choice) async {
+    if (_modal || !_canWrite || !_validAction(a)) return false;
+    _modal = true;
+    try {
+      final presentation = _approvalPresentation(a);
+      return await showDialog<bool>(
+            context: context,
+            builder: (ctx) {
+              _modalContext = ctx;
+              return AlertDialog(
+                key: const ValueKey('remote-decision-confirmation'),
+                title: Text(
+                  choice == 'approve'
+                      ? tr('确认批准', 'Confirm approval')
+                      : tr('确认拒绝', 'Confirm rejection'),
+                ),
+                content: SingleChildScrollView(
+                  child: _RemoteApprovalEvidence(
+                    presentation: presentation,
+                    choice: choice,
+                  ),
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(ctx, false),
+                    child: Text(tr('取消', 'Cancel')),
+                  ),
+                  FilledButton(
+                    key: const ValueKey('remote-confirm-decision'),
+                    onPressed: () => Navigator.pop(ctx, true),
+                    child: Text(
+                      choice == 'approve'
+                          ? tr('批准此项', 'Approve this action')
+                          : tr('拒绝此项', 'Reject this action'),
+                    ),
+                  ),
+                ],
+              );
+            },
+          ) ==
+          true;
+    } finally {
+      _modal = false;
+      _modalContext = null;
+    }
+  }
+
+  Future<void> _showApprovalDetails(Json a) async {
+    if (_modal) return;
+    _modal = true;
+    final presentation = _approvalPresentation(a);
+    try {
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) {
+          _modalContext = ctx;
+          return AlertDialog(
+            key: const ValueKey('remote-approval-details'),
+            title: Text(tr('审批证据', 'Approval evidence')),
+            content: SingleChildScrollView(
+              child: _RemoteApprovalEvidence(presentation: presentation),
+            ),
+            actions: [
+              TextButton(
+                key: const ValueKey('remote-close-approval-details'),
+                onPressed: () => Navigator.pop(ctx),
+                child: Text(tr('关闭', 'Close')),
+              ),
+            ],
+          );
+        },
+      );
+    } finally {
+      _modal = false;
+      _modalContext = null;
+    }
   }
 
   Future<void> _decide(Json a, String choice) async {
@@ -1199,13 +1278,7 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
         target = a['id'] as String,
         rev = a['revision'] as int,
         digest = a['digest'] as String;
-    final confirm = await _confirm(
-      choice == 'approve'
-          ? tr('确认批准', 'Confirm approval')
-          : tr('确认拒绝', 'Confirm rejection'),
-      '${approvalTitleForDisplay(a, widget.english)}\n\n${approvalDescriptionForDisplay(a, widget.english)}\n\n${tr('目标：', 'Target: ')}$target\n${tr('版本：', 'Revision: ')}$rev\n${tr('校验值：', 'Digest: ')}$digest\n\n${tr('仅处理此明确的本地记录请求，不调用 AI 或运行命令。', 'Only this exact local record request; no AI calls or commands.')}',
-      tr('确认', 'Confirm'),
-    );
+    final confirm = await _confirmApproval(a, choice);
     if (!confirm || !_current(epoch) || !_canWrite) return;
     bool intentMatches() {
       if (!_current(epoch, session) ||
@@ -1394,56 +1467,157 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
     }
   }
 
-  Widget _approval(Json a) {
-    final unresolved = _pending.any(
-      (e) => e.kind == RemoteOutboxKind.decision && e.target == a['id'],
-    );
-    final status = unresolved
-        ? tr('等待确认', 'Awaiting confirmation')
-        : switch (a['status']) {
-            'pending' => tr('待审批', 'Needs approval'),
-            'succeeded' => tr('已执行标记', 'Marker recorded'),
-            'rejected' => tr('已拒绝', 'Rejected'),
-            _ => tr('状态未知', 'Unknown'),
-          };
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(status, style: Theme.of(context).textTheme.labelMedium),
-            const SizedBox(height: 6),
-            Text(
-              approvalTitleForDisplay(a, widget.english),
-              style: Theme.of(context).textTheme.titleSmall,
+  Widget _approval(
+    Json a, {
+    required bool groupStart,
+    required RemoteApprovalGroup group,
+  }) {
+    final presentation = _approvalPresentation(a);
+    final colors = Theme.of(context).colorScheme;
+    final type = Theme.of(context).textTheme;
+    final attention = presentation.pending || presentation.unconfirmed;
+    final statusColor =
+        presentation.unconfirmed ||
+            !presentation.fresh ||
+            (presentation.pending && !presentation.locallyReviewable) ||
+            (!presentation.pending && !presentation.confirmedResult)
+        ? colors.error
+        : presentation.pending
+        ? colors.primary
+        : colors.onSurfaceVariant;
+    final groupLabel = switch (group) {
+      RemoteApprovalGroup.original => tr(
+        '原请求待核实',
+        'Original requests to check',
+      ),
+      RemoteApprovalGroup.pending => tr('待处理请求', 'Requests needing attention'),
+      RemoteApprovalGroup.history => tr('处理历史', 'Decision history'),
+    };
+    return Column(
+      key: ValueKey('remote-approval-${a['id']}'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (groupStart)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(6, 4, 6, 5),
+            child: Text(
+              groupLabel,
+              style: type.titleSmall?.copyWith(fontWeight: FontWeight.w600),
             ),
-            const SizedBox(height: 6),
-            Text(approvalDescriptionForDisplay(a, widget.english)),
-            if (a['status'] == 'pending' && !unresolved)
-              Padding(
-                padding: const EdgeInsets.only(top: 10),
-                child: Wrap(
-                  spacing: 8,
+          ),
+        Card(
+          margin: EdgeInsets.zero,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(12, 10, 12, 7),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
                   children: [
-                    OutlinedButton(
-                      onPressed: _canWrite && _validAction(a)
-                          ? () => _decide(a, 'reject')
-                          : null,
-                      child: Text(tr('拒绝', 'Reject')),
+                    Icon(
+                      presentation.unconfirmed ||
+                              !presentation.fresh ||
+                              (presentation.pending &&
+                                  !presentation.locallyReviewable) ||
+                              (!presentation.pending &&
+                                  !presentation.confirmedResult)
+                          ? Icons.help_outline
+                          : presentation.pending
+                          ? Icons.rule
+                          : presentation.successfulResult
+                          ? Icons.check_circle_outline
+                          : Icons.block_outlined,
+                      size: 16,
+                      color: statusColor,
                     ),
-                    FilledButton(
-                      onPressed: _canWrite && _validAction(a)
-                          ? () => _decide(a, 'approve')
-                          : null,
-                      child: Text(tr('批准', 'Approve')),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        presentation.statusLabel,
+                        key: ValueKey('remote-approval-status-${a['id']}'),
+                        style: type.labelMedium?.copyWith(
+                          color: statusColor,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
                     ),
                   ],
                 ),
-              ),
-          ],
+                const SizedBox(height: 6),
+                Text(
+                  presentation.summaryTitle,
+                  maxLines: attention ? 2 : 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: type.titleSmall,
+                ),
+                const SizedBox(height: 5),
+                if (attention &&
+                    presentation.marker &&
+                    !presentation.unconfirmed)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 5),
+                    child: Text(
+                      presentation.operationScope,
+                      style: type.bodySmall?.copyWith(
+                        color: colors.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                Text(
+                  presentation.resultSummary,
+                  key: ValueKey('remote-approval-summary-${a['id']}'),
+                  style: type.bodySmall?.copyWith(
+                    color: colors.onSurfaceVariant,
+                  ),
+                ),
+                if (presentation.showDecisionActions &&
+                    !presentation.decisionEnabled &&
+                    presentation.resultSummary != presentation.disabledReason)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 5),
+                    child: Text(
+                      presentation.disabledReason,
+                      style: type.bodySmall?.copyWith(color: colors.error),
+                    ),
+                  ),
+                if (presentation.showDecisionActions)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 9),
+                    child: Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        OutlinedButton(
+                          key: ValueKey('remote-reject-${a['id']}'),
+                          onPressed: presentation.decisionEnabled
+                              ? () => _decide(a, 'reject')
+                              : null,
+                          child: Text(tr('拒绝', 'Reject')),
+                        ),
+                        FilledButton(
+                          key: ValueKey('remote-approve-${a['id']}'),
+                          onPressed: presentation.decisionEnabled
+                              ? () => _decide(a, 'approve')
+                              : null,
+                          child: Text(tr('批准', 'Approve')),
+                        ),
+                      ],
+                    ),
+                  ),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton.icon(
+                    key: ValueKey('remote-approval-details-${a['id']}'),
+                    onPressed: _busy ? null : () => _showApprovalDetails(a),
+                    icon: const Icon(Icons.info_outline, size: 16),
+                    label: Text(tr('查看审批证据', 'View approval evidence')),
+                  ),
+                ),
+              ],
+            ),
+          ),
         ),
-      ),
+      ],
     );
   }
 
@@ -1818,17 +1992,39 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
                       : tr('审批决定', 'Approval decision'),
                 ),
                 Text(
-                  tr('目标：', 'Target: ') +
-                      (e.target.length > 12
-                          ? e.target.substring(0, 12)
-                          : e.target),
+                  tr('原目标：', 'Original target: ') + e.target,
+                  key: ValueKey('remote-original-target-${e.requestId}'),
+                  softWrap: true,
                 ),
-                if (e.kind == RemoteOutboxKind.decision)
+                if (e.kind == RemoteOutboxKind.decision) ...[
                   Text(
                     e.choice == 'approve'
                         ? tr('原选择：批准', 'Original choice: approve')
                         : tr('原选择：拒绝', 'Original choice: reject'),
                   ),
+                  Text(
+                    tr('原版本：', 'Original revision: ') + e.revision.toString(),
+                    key: ValueKey('remote-original-revision-${e.requestId}'),
+                  ),
+                  Text(tr('原校验值（完整）：', 'Full original digest:')),
+                  Text(
+                    e.digest,
+                    key: ValueKey('remote-original-digest-${e.requestId}'),
+                    softWrap: true,
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                  if (_notRecorded.contains(e.requestId) &&
+                      _retryAction(e) == null)
+                    Text(
+                      tr(
+                        '当前原审批绑定、状态或效果次数尚未核实，只能查询。请返回原会话核对，不会重复或反向提交。',
+                        'The original approval binding, state or effect count is unverified. Lookup only; return to the original conversation. No repeated or reverse decision.',
+                      ),
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: Theme.of(context).colorScheme.error,
+                      ),
+                    ),
+                ],
                 Text(
                   _notRecorded.contains(e.requestId)
                       ? tr(
@@ -1848,7 +2044,12 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
                     if (_notRecorded.contains(e.requestId))
                       FilledButton(
                         key: ValueKey('remote-retry-${e.requestId}'),
-                        onPressed: _canRecover ? () => _retry(e) : null,
+                        onPressed:
+                            _canRecover &&
+                                (e.kind == RemoteOutboxKind.message ||
+                                    _retryAction(e) != null)
+                            ? () => _retry(e)
+                            : null,
                         child: Text(tr('重试原请求', 'Retry original')),
                       ),
                   ],
@@ -1866,6 +2067,22 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
   );
   Widget _workbench() {
     final snapshot = _snapshot!, wb = snapshot['workbench'] as Json;
+    final unresolvedIds = _pending
+        .where((e) => e.kind == RemoteOutboxKind.decision)
+        .map((e) => e.target)
+        .toSet();
+    final orderedActions = remoteApprovalOrder(
+      (wb['actions'] as List).cast<Json>(),
+      unresolvedIds,
+    );
+    final displayWb = <String, dynamic>{...wb, 'actions': orderedActions};
+    final groupHeads = <String>{};
+    RemoteApprovalGroup? previousGroup;
+    for (final action in orderedActions) {
+      final group = remoteApprovalGroup(action, unresolvedIds);
+      if (group != previousGroup) groupHeads.add(action['id'] as String);
+      previousGroup = group;
+    }
     final actorId = (snapshot['device'] as Json)['id'] as String;
     final authEnding = actorId.substring(actorId.length - 6);
     return Column(
@@ -1938,7 +2155,7 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
               ? _recovery()
               : AxisWorkbench(
                   key: ValueKey('remote-workbench-$_workbenchGeneration'),
-                  data: wb,
+                  data: displayWb,
                   english: widget.english,
                   fresh: _fresh,
                   busy: _busy,
@@ -1950,10 +2167,7 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
                   sequence: snapshot['sequence'] as int,
                   notice: _notice,
                   noticeIsInformational: _informational,
-                  unconfirmedDecisionIds: _pending
-                      .where((e) => e.kind == RemoteOutboxKind.decision)
-                      .map((e) => e.target)
-                      .toSet(),
+                  unconfirmedDecisionIds: unresolvedIds,
                   historyScope: (
                     session: _session,
                     scope: _session?.scope,
@@ -1974,7 +2188,11 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
                   onRequestApproval: (_, _) async =>
                       const MutationOutcome.rejected(),
                   onSend: _send,
-                  approvalTile: _approval,
+                  approvalTile: (a) => _approval(
+                    a,
+                    groupStart: groupHeads.contains(a['id']),
+                    group: remoteApprovalGroup(a, unresolvedIds),
+                  ),
                 ),
         ),
       ],
@@ -2002,6 +2220,119 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
             ),
     ),
   );
+}
+
+// Passive plain text throughout. No Markdown, external links/images or
+// clipboard side effects. Every valid exact technical field is fully visible.
+class _RemoteApprovalEvidence extends StatelessWidget {
+  const _RemoteApprovalEvidence({
+    required this.presentation,
+    this.choice,
+    this.originalChoice = false,
+  });
+  final RemoteApprovalPresentation presentation;
+  final String? choice;
+  final bool originalChoice;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = presentation;
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final type = theme.textTheme;
+    Widget field(String name, String value, String key) => Padding(
+      padding: const EdgeInsets.only(top: 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            name,
+            style: type.labelMedium?.copyWith(color: colors.onSurfaceVariant),
+          ),
+          const SizedBox(height: 3),
+          Text(
+            value,
+            key: ValueKey('remote-evidence-$key'),
+            softWrap: true,
+            style: type.bodySmall,
+          ),
+        ],
+      ),
+    );
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(p.tr('实际操作范围', 'Actual operation scope'), style: type.titleSmall),
+        const SizedBox(height: 6),
+        Text(p.operationScope),
+        if (choice != null) ...[
+          const SizedBox(height: 8),
+          Text(
+            (originalChoice ? p.tr('原选择：', 'Original choice: ') : '') +
+                p.effectOfChoice(choice!),
+            style: type.titleSmall,
+          ),
+        ] else ...[
+          const SizedBox(height: 8),
+          Text(p.resultSummary),
+          Text(
+            p.tr('打开时的记录；不额外读取主机。', 'Record at opening; no extra host read.'),
+            style: type.bodySmall,
+          ),
+        ],
+        const Divider(height: 24),
+        Text(p.tr('主机提供的原始文字', 'Original host text'), style: type.titleSmall),
+        Text(
+          p.tr(
+            r'原文仅供阅读；不可见控制字符以 \uXXXX 显示，不作为操作指令。',
+            r'Host text is read-only. Invisible controls appear as \uXXXX; never treated as instructions.',
+          ),
+          style: type.bodySmall?.copyWith(color: colors.onSurfaceVariant),
+        ),
+        field(p.tr('主机原始标题', 'Original host title'), p.rawTitle, 'title'),
+        field(
+          p.tr('主机原始描述', 'Original host description'),
+          p.rawDescription,
+          'description',
+        ),
+        if (!p.fullTextReviewable)
+          Text(
+            p.tr(
+              '原文缺失、格式无效或超过审查上限，以上仅为有界预览；不能提交决定。',
+              'Original text is missing, malformed or exceeds the review limit; this is a bounded preview only. No decision allowed.',
+            ),
+            style: type.bodySmall?.copyWith(color: colors.error),
+          ),
+        const Divider(height: 24),
+        Text(
+          p.tr('精确授权绑定', 'Exact authorization binding'),
+          style: type.titleSmall,
+        ),
+        field(p.tr('操作类型', 'Operation kind'), p.rawKind, 'kind'),
+        field(p.tr('请求目标（ID）', 'Action target (ID)'), p.rawTarget, 'target'),
+        field(p.tr('会话（ID）', 'Conversation (ID)'), p.rawSession, 'session'),
+        field(p.tr('版本', 'Revision'), p.rawRevision, 'revision'),
+        field(p.tr('校验值（完整 Digest）', 'Full digest'), p.rawDigest, 'digest'),
+        field(
+          p.tr('主机记录的效果次数', 'Host-recorded effect count'),
+          p.countLabel,
+          'count',
+        ),
+        field(p.tr('创建时间', 'Created'), p.createdLabel, 'created'),
+        if (!p.pending)
+          field(p.tr('处理时间', 'Decided'), p.decidedLabel, 'decided'),
+        if (!p.bindingReviewable)
+          Text(
+            p.tr(
+              '绑定证据未通过核验；不可提交新决定。',
+              'Binding evidence is unverified; no new decision.',
+            ),
+            style: type.bodySmall?.copyWith(color: colors.error),
+          ),
+      ],
+    );
+  }
 }
 
 class _OriginalRetryDialog extends StatefulWidget {
@@ -2038,9 +2369,6 @@ class _OriginalRetryDialogState extends State<_OriginalRetryDialog> {
             entry.digest;
       } catch (_) {}
     }
-    final choice = entry.choice == 'approve'
-        ? tr('批准', 'Approve')
-        : tr('拒绝', 'Reject');
     return AlertDialog(
       title: Text(tr('重试原请求', 'Retry original request')),
       content: SingleChildScrollView(
@@ -2066,15 +2394,20 @@ class _OriginalRetryDialogState extends State<_OriginalRetryDialog> {
                 ),
               ),
             ] else ...[
-              Text(approvalTitleForDisplay(widget.action, widget.english)),
-              Text(
-                approvalDescriptionForDisplay(widget.action, widget.english),
-              ),
-              const SizedBox(height: 8),
-              Text(tr('原选择：', 'Original choice: ') + choice),
-              Text(tr('请求目标：', 'Target: ') + entry.target),
-              Text(tr('版本：', 'Revision: ') + entry.revision.toString()),
-              Text(tr('校验值：', 'Digest: ') + entry.digest),
+              if (widget.action case final action?)
+                _RemoteApprovalEvidence(
+                  presentation: RemoteApprovalPresentation(
+                    record: action,
+                    selectedSession: action['sessionId'] as String?,
+                    fresh: true,
+                    unconfirmed: true,
+                    storageReady: true,
+                    canWrite: false,
+                    english: widget.english,
+                  ),
+                  choice: entry.choice,
+                  originalChoice: true,
+                ),
             ],
           ],
         ),

@@ -69,3 +69,6 @@
 ### 18:35 补充：独立本机聊天日志与签名 QA
 - [本机聊天第二阶段](docs/LOCAL_CHAT_PREVIEW.md)：真实临时SQLite v6、同库精确授权/user/assistant/事件/回执、一次claim/burn、重开未知不重派；根7/7（含C）。仅合成adapter、局部重开，真实签名执行与跨进程runtime恢复/生产入口未接。
 - [签名门](docs/NATIVE-LOCAL-PROVIDER-SIGNING-GATE.md)：独立QA候选源码与真实SDK类型检查、7组fake/子进程/持久marker；不访问实际钥匙串、不创建签名、不启动候选，真实同组证明与人工授权待集中处理。
+
+### 18:37 手机审批与结果
+- [手机审批旅程](docs/REMOTE-PHONE-APPROVAL-JOURNEY.md)：原请求优先、精确操作影响与绑定、fresh/marker/count 证据及不重试；根42/42、专员190/190、14合成图，实际物理手机未升级。
