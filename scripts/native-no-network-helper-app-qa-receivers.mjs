@@ -12,7 +12,7 @@ import { createInterface } from 'node:readline';
 
 const app=process.argv[2];
 if(process.argv.length!==3||typeof app!=='string'||
- !/^\/private\/tmp\/axis-offline-app-qa\.[A-Za-z0-9]{6}\/AxisOfflineHelperQA\.app$/.test(app))
+ !/^(?:\/private\/tmp\/axis-offline-app-qa\.[A-Za-z0-9]{6}\/AxisOfflineHelperQA\.app|\/private\/tmp\/axis-local-model-qa\.[A-Za-z0-9]{6}\/AxisLocalModelQA\.app)$/.test(app))
   throw Error('Supply only the dedicated disposable QA app path from build script');
 const verified=spawnSync('/usr/bin/codesign',['--verify','--strict','--deep',app],{stdio:'ignore'});
 if(verified.status!==0)throw Error('QA app signature verification failed');

@@ -1,0 +1,39 @@
+#ifndef AXIS_LOCAL_MODEL_POLICY_H
+#define AXIS_LOCAL_MODEL_POLICY_H
+// One fixed existing public GGUF identity for the isolated QA experiment.
+// No local/private path, mutable model tag lookup, credentials, or download.
+#include <stdint.h>
+#include <sys/stat.h>
+#include <stdbool.h>
+#include <stddef.h>
+#define AXIS_MODEL_BYTES UINT64_C(4683074048)
+#define AXIS_MODEL_SHA256 "60e05f2100071479f596b964f89f510f057ce397ea22f2833a0cfe029bfc2463"
+#define AXIS_GIB UINT64_C(1073741824)
+#define AXIS_MODEL_WORKSPACE (AXIS_GIB + AXIS_GIB/2) // runtime + small context/batch
+#define AXIS_OS_RESERVE (2*AXIS_GIB)
+#define AXIS_REQUIRED_AVAILABLE (AXIS_MODEL_BYTES+AXIS_MODEL_WORKSPACE+AXIS_OS_RESERVE)
+#define AXIS_CONTEXT_TOKENS 512
+#define AXIS_GENERATION_TOKENS 32
+#define AXIS_THREADS 2
+#define AXIS_OUTPUT_BYTES 8192
+#define AXIS_SYNTHETIC_PROMPT "Return only the integer: 17 + 25 = ?"
+static inline bool axis_memory_gate(uint64_t total,uint64_t available){
+    return total>=AXIS_REQUIRED_AVAILABLE && available<=total && available>=AXIS_REQUIRED_AVAILABLE;
+}
+static inline bool axis_model_stat_same(const struct stat *a,const struct stat *b){
+    return a->st_dev==b->st_dev&&a->st_ino==b->st_ino&&a->st_size==b->st_size&&
+      a->st_mode==b->st_mode&&a->st_uid==b->st_uid&&a->st_nlink==b->st_nlink&&
+      a->st_mtimespec.tv_sec==b->st_mtimespec.tv_sec&&a->st_mtimespec.tv_nsec==b->st_mtimespec.tv_nsec&&
+      a->st_ctimespec.tv_sec==b->st_ctimespec.tv_sec&&a->st_ctimespec.tv_nsec==b->st_ctimespec.tv_nsec;
+}
+static inline bool axis_model_shape(const struct stat *s){
+    return S_ISREG(s->st_mode)&&s->st_nlink==1&&s->st_size>=0&&(uint64_t)s->st_size==AXIS_MODEL_BYTES;
+}
+static inline bool axis_synthetic_answer_pass(const char *bytes,size_t length,int generated,bool eog){
+    if(!bytes||length>AXIS_OUTPUT_BYTES||generated<=0||generated>AXIS_GENERATION_TOKENS||!eog)return false;
+    size_t first=0,last=length;
+    while(first<last&&(bytes[first]==' '||bytes[first]=='\t'||bytes[first]=='\r'||bytes[first]=='\n'))first++;
+    while(last>first&&(bytes[last-1]==' '||bytes[last-1]=='\t'||bytes[last-1]=='\r'||bytes[last-1]=='\n'))last--;
+    return last-first==2&&bytes[first]=='4'&&bytes[first+1]=='2';
+}
+#endif
