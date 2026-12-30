@@ -71,7 +71,7 @@ host 可信 Usage adapter → schema/范围/时钟校验 → 私有有界脱敏�
 | Anthropic · [Claude Code 合规](https://code.claude.com/docs/en/legal-and-compliance)、[status line](https://code.claude.com/docs/en/statusline)、[Usage/Cost Analytics](https://platform.claude.com/docs/en/manage-claude/usage-cost-analytics-api) | Axis 原生推理采用 Console API key/支持的云认证，服务商合规明确不允许第三方 app 提供 Claude.ai 登录/代理用户订阅凭据；预装或执行原版 Claude Code 有单独合同与不修改 binary/认证、用户自己付费条件，须再审。仅对获准且符合条件的原版会话，可评估官方 status-line 结构化用量（字段可能缺省，不能诱发推理或修改用户 statusline）；组织分析使用有权的独立凭据，不冒充个人订阅。禁止复制 Orca 的非公开 OAuth usage 路线、读取其他 CLI token 或启动账号查询来“试余额”。 |
 | Google Antigravity · [官方 usage 命令](https://antigravity.google/docs/cli/commands/usage/)、[套餐](https://antigravity.google/docs/plans/) | 当期官方文档给出 `agy usage`/`--json` 与模型群组配额、重置及支持的余额；优先受权、固定真实版本的非交互官方只读命令（不执行聊天 prompt），具体账户/版本仍需验证。Gemini API key 或部分 Cloud/企业登录方式不提供个人 quota summary，按真实能力显示。不得自动开启付费 overage 或积分购买。 |
 | Gemini CLI / Gemini API · [官方认证](https://geminicli.com/docs/get-started/authentication/)、[Gemini CLI 条款](https://geminicli.com/docs/resources/tos-privacy/)、[API limits](https://ai.google.dev/gemini-api/docs/rate-limits) | 官方条款限制第三方直接使用 CLI OAuth 访问 Code Assist 后端；不复制 Orca 的 OAuth 提取/内部 quota 请求。Axis 原生使用用户明确授予的 AI Studio API key 或 Vertex AI 合法范围；RPM/TPM/RPD 是项目+模型的多维速率窗，不把每个 key 当独立额度，官方项目级 Dashboard 和真实可访问计量才是凭据。不抓静态套餐表猜实时剩余。 |
-| DeepSeek · [官方余额 API](https://api-docs.deepseek.com/zh-cn/api/get-user-balance/) | 独立用户批准的 scoped API key 可验证 `GET /user/balance`，按真实返回币种/总余额/赠送和充值部分展示；用途仅余额的读取授权不意味着推理或充值授权。该响应是 API 预付余额，不推导模型订阅配额。对字段缺失/账户不允许/限流区别提示。 |
+| DeepSeek · [官方余额 API](https://api-docs.deepseek.com/zh-cn/api/get-user-balance/) | 独立用户明确授权的 API key 可验证（官方未证实能发行余额查询专用 key；仅 Axis 受限操作边界） `GET /user/balance`，按真实返回币种/总余额/赠送和充值部分展示；用途仅余额的读取授权不意味着推理或充值授权。该响应是 API 预付余额，不推导模型订阅配额。对字段缺失/账户不允许/限流区别提示。 |
 | 其它 CLI/套餐（OpenCode、Kimi、MiniMax、Cursor、Qwen、Copilot、GLM 等） | 产品支持可逐步扩展；本轮没有逐家验证官方可用权限，无法承诺具体登录/余额。Orca 有相应实现，也有本地日志、CLI、web session 等来源；其中 cookie 导入、读取已登录凭据或未公开 endpoint **不作为 Axis 默认合规方式**。逐家确认正式 OAuth/SDK/CLI、可读字段、认证与费用政策后才启用。 |
 
 Orca 来源代码 `src/main/rate-limits/providers/codex/codex-fetcher.ts` 确认通过 App Server probe，也含 backend fallback；`.../providers/deepseek/deepseek-fetcher.ts` 确认单独读取余额类型，`src/main/providers/accounts/provider-usage-policy.ts` 以 agent/可见栏调度轮询（不能直接照搬默认策略）。我们选明确获权的官方接口，不做 Orca 的私人 endpoint/凭据导入、默认广泛刷新、自动切账户或 reset credit 购买。基于用户的开发工作方式，先本机真实引擎→一个获权官方账户/只读用量→多账户与真实任务绑定→多 provider，不阻塞现有手机/项目/权威日志硬门。
@@ -92,3 +92,6 @@ Orca 来源代码 `src/main/rate-limits/providers/codex/codex-fetcher.ts` 确认
 
 ## 15:36 界面接线
 首个本机目录条目已经接入真实 Mac 工作台左下状态栏、账号额度明确未知、可点击范围详情和明确刷新确认。真实新主机/客户端运行态尚未更新；定向85项及负责人全量541项/23原生脚本与实际Mac候选构建通过。合成截图使用虚拟模型标识，绝非用户模型或真实余额。外部账户登入与用量仍未接。
+
+## 15:53 DeepSeek 首个外部只读适配候选
+独立 `deepseek_balance_contract.mjs`、`AxisDeepSeekPrivateBalance.swift` 与回归：Node 6/6、原生3组实际在macOS编译运行通过。可信授权/一次性consent/opaque ref、固定合法 GET、系统证书校验（仅编译，未实际公网验证）、无重定向和自动刷新、错误不传原文。官方 API key 可能同样能够付费推理，现无余额-only key 的官方证据；Axis仅计划通过私有、显式授权的 resolver 实施这个余额操作，UI/IPC不接触秘密。真实 resolver、实际 endpoint/TLS和凭据授权均未接，不应显示已登录、已支持额度或已测试真实余额。
