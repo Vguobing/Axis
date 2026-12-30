@@ -347,3 +347,5 @@
 
 - 17:51 桌面图标化精简（用户17:41 Orca实际参考）：设置齿轮/发送上箭头/已验证审批切换图标-only，真实非零待处理计数保留徽记、未知状态文字+上次值仍明显；hover/focus本地化准确功能和已存在快捷键（Cmd+, / Cmd+Option+1/2 / Cmd或Shift+Enter），未新增虚假快捷键，键盘语义可用/选中/禁用合并与焦点、手机44pt触达保留文字。未知/重试、审批创建、安全提示、项目名称与额度保持必要文字，不改变后端和权限。专员186广回归、19张中英深浅/窄窗/手机/unknown截图，根64/64及analyze clean，目视工具提示和状态。DESIGN持久规则，源码待综合打包（现装07bf90a）。
 - 17:51 TLS实际路径复审：旧Dart TLS remote_transport known stall 2项SKIP/实际失败不抹；正式Flutter RemoteAxisHome→RemoteSession NativeRemoteWire→Swift AxisPinnedRemoteTransport，原生真实临时loopback CLI四场景（初次/identity后×timeout/主动cancel）根4/4复验，对端检测后2–6ms关闭，probe仍活1.606–1.702s，无敏感请求；非实体iPhone/iOS runtime验收。新生产源码静态守卫根3/3防误导入/RemoteTransport.open，普通生产路由/传输源未改；PROTOCOL/ADR/验收矩阵已纠正历史分类，旧Dart失败不计通过，实体取消/背景切换/异网仍发行硬门。
+
+- 17:56 固定02e7f98独立私有archive全套verify exit0：Node347 PASS/3已知SKIP、Flutter386 PASS（合计733）、analyze clean、28原生脚本通过；实际Mac Debug build/独立host helper重封/strict-deep签名。无Axis/AxisHosthelper进程时精确签名+摘要、同卷stage后二次确认、保留旧版备份，替换稳定dist/Axis.app，不改用户runtime；按既有授权open -g，实际稳定路径进程运行、回环health真，host-manager身份ready/8788，新production capability仍仅workbench/history/journal/remote V1/local inventory，无provider/nativeQA实际功能。首次连接新首屏与图标化、hover快捷键已安装；个人真实GUI/物理快捷键/手机未复验。
