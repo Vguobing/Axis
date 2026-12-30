@@ -187,3 +187,5 @@
 - 用户报告扫码后配对成功、无法确认授权保存；真实 Mac 可信管理状态确认新增有效设备1台，私网 listener active。该提示在201及初次认证 state 接受后才出现；未证明钥匙串保存或实际双向会话。指定无害演练会话 Mac 测试标记已确认入日志一次，未调用 AI，等待手机看见及回复。保留现场，不重配、不撤销、不退出当前设备。
 - 发现 Security.framework generic password 查询 MatchLimitAll 与 ReturnData 组合不受支持，合成 mock 原来放行。修复为只枚举安全属性，再 MatchLimitOne 本机非同步精确读取属性/数据/持久引用，前后校验唯一同安全属性、access group/可用日期；禁止覆盖或自动清除。显式返回 sync=false 仍必须验证，真实 iPhone Keychain 返回形状及错误码未核实。新增 failure/冲突/已提交但 readback 失败/迟到重复等合成回归；原生3套 PASS、真实 iPhoneOS ARM64 SDK 类型检查 PASS、23 Dart/Flutter 相关用例 PASS、analyze 无问题。用户指导：前台点击「重新连接（本次授权）」复用原 actor，不重扫。修复尚未安装到正在使用的手机。
 - 正式异网要求已按用户确认纳入 ADR0009/路线/发布门槛（f3cdd5b）；本次局域网成功不表示蜂窝网络、中继或外出连接已实现。
+
+- 10:47 后续：用户确认自主实机联调；af52fc5 同 profile/entitlement/strict 签名核实后原位更新到同一 iPhone，安装及启动请求成功。原已配对记录保留，当前手机真实持久授权恢复与双向会话尚待确认；不自动删除/撤销/重配。
