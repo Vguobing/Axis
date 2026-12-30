@@ -1,0 +1,29 @@
+# ADR 0010 · 安装级设备身份、授权恢复与可辨识机型
+
+日期：2026-12-30。状态：正式产品要求已确认，设计/合成验证阶段，生产迁移未实现。
+
+## 事实与问题
+
+用户指出同一部 iPhone 退出重开后无法进入、Mac 显示同名三个设备、希望显示完整产品型号。可信管理员统计证实三条仍有效同名远程授权；镜像亲自点击已保存授权复现一般连接错误，尚不知 Keychain 返回/恢复预检哪一阶段失败。v1 每次有效新邀请均创建新随机 actor，24 小时 bearer，安装级身份不在协议内；短期二维码不是持久设备身份。同名授权既可能来自一台多次配对，也可能是两部同型号手机，不能凭名字证明相同。不能删除审计历史或使真实不同设备互相冒充，不能以成功扫码代替重新登录验收。
+
+## 角色分离与用户体验
+
+- 设备型号/自定义名称仅用于展示（例如 iPhone 15 Pro Max），来自设备官方已知 hardware model 映射，未知只显示系统通用机型，绝不伪造。禁止序列号/UDID/IDFV作为授权或网络标识。Mac 列表在 v1 明确称授权记录，展示状态、登记与到期时间、仅在需要的辨别信息；同名非同一身份；精确记录撤销仍由本人明确。
+- 手机已有授权优先恢复，并以最短清楚的文案区分：无保存、已过期、存储不可读/冲突、加密主机身份不匹配、连接超时、原设备被拒绝；不重复扫描、没有真实确认时不显示成功。真实授权保存必须安全存储且重开可读，不把程序前台内存配对视为持久授权。
+- v2 身份采用每个受信 host journal 对应安装实例 P-256 私钥（native Keychain ThisDeviceOnly，优先系统硬件保护；不可导出/非同步，可用性另验），65 字节 X9.63 public key＋SHA256 fingerprint，标准签名（协议明确固定编码），用于签名 host-issued 新随机 challenge 和完整域隔离绑定。签名/挑战绑定实际 scope、过期、目的、待操作 actor、邀请摘要，禁止重放、跨 journal/host/用途。
+- 新安装首配对必须显式受信管理员邀请和用户确认；唯一 installation fingerprint 绑定 active actor。重复持有同密钥且已有有效授权应提示已登记并使用现有授权，不自动创建第二 actor/返回 bearer；必要时管理员明确发起精确轮换，证明同一私钥且旧 actor 未撤销、journal 身份匹配，则原子旋转 bearer、保持同 actor/idempotency receipts，旧 bearer 立即无效。任何不确定提交先查证，不自动重试。
+- 丢失私钥/重新安装/撤销旧 actor：不允许名称或新密钥证明旧身份。只能明确受信管理员授权新身份/替换、旧记录保留审计，旧 outbox scope 独立，禁止把未知外部动作归属于新 actor 或自动重发。
+- 旧 v1 记录没有 installation 证明。仅当原 v1 bearer 经当前 host 验证且同时证明新安装私钥、管理员明确批准指定一条旧 actor，才添加绑定；否则保留独立历史，后续由用户确认精确废弃哪条授权。不能批量自动撤销或按名称合并。新增 registry/迁移持久化事务及反回拨；失效、撤销、重复并发、丢响应、替换/轮换均失败关闭。
+
+## 验收与实施顺序
+
+1. 原生安全凭据存取/恢复诊断（无需记录真实 token）、设备模型映射与清楚的桌面授权记录，客户端同一授权重开实测。现有设备不擅自撤销；无效授权只给新的精确操作说明。
+2. 隔离合成协议：新/原 actor、同名不同 key、同 key 并发、过期/错 scope/签名/重放、明确轮换及旧 bearer 无效、丢密钥、旧 v1 指定绑定、旧 outbox 原 actor 不改变等门槛；跨进程/事务和 SQLite schema 迁移另外测试。保持 v1 LAN 与 v2 路径明确分离，默认拒绝未知版本。
+3. 经独立安全审查才集成 host 与 iOS native 生成/签名、真实 Keychain、pin 及持久 registry；同一 iPhone 退出/重开、网络切换、非同型号两台、同型号两台、解除/重新配对、续期/轮换及后台状态均真实验证。若原生权限或无法恢复需要人类授权，集中验收，不让用户反复扫码操作。
+4. 正式异网应使用相同的身份、日志和审批契约（见 ADR0009），与当前 LAN-only 诊断独立，不开放 Mac 公网入站。
+
+此 ADR 没有引入真实权限扩张、修改 Keychain、重置现有账号、部署或真实引擎调用。架构需与后续协议实现和独立复审对齐。
+
+## 11:20 隔离协议证明（不接产品）
+新文件 services/host/remote_device_identity_contract.mjs、tests/remote_device_identity_contract.test.mjs 使用内存 SQLite 和真实标准 P-256 签名验证（raw IEEE-P1363 64 bytes），7/7 独立复跑通过。当前证明以随机短时一次性邀请作为签名 challenge；精确签名 transcript 使用 domain、mode/target、endpoint、TLS pin、runtime/journal、邀请哈希/过期、公钥和展示名换行分隔 UTF-8、无末尾换行。证明同 key generic duplicate 拒绝、相同展示名不同 key 仍分别登记、显式 rotate 同 actor 旧 bearer 失效且回执保留、同 journal 换 endpoint/pin 需要重新确认证明、撤销 tombstone、v1 指定有效 bearer+key+管理员 bind、过期及回拨失败关闭。区分 immutable device.createdAt 与 credentialIssuedAt，后者和 expiresAt 是新一轮24小时授权，绝不能继续用 v1 授权记录的创建时刻规则。
+未做生产持久数据库 migration、实际 iPhone 安装私钥/签名、公开 challenge 路径/限流/admin 证明接入、丢失私钥的新 actor 原子替换、多进程并发、真实钥匙串复启、实际旧设备清理或旧 outbox 迁移。先独立交付可验证的协议证明，再按照威胁模型和 native/host 精确兼容测试整合。
