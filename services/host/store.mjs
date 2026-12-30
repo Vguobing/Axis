@@ -35,7 +35,7 @@ function preJournalBackup(db,path){
   try{fsyncSync(fd);}finally{closeSync(fd);}
 }
 export class AxisStore {
-  constructor(path,adminToken,{clock=now}={}){
+  constructor(path,adminToken,{clock=now,allowInferencePublicationFixture=false}={}){
     if(typeof adminToken!=='string'||adminToken.length<32)throw Error('admin token too short');
     this.adminHash=hash(adminToken);this.clock=clock;
     Object.defineProperty(this,'runtimeId',{value:runtimeIdentity(adminToken),enumerable:true});
@@ -43,13 +43,28 @@ export class AxisStore {
     try{
     this.db.exec('PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=2000;');
     const version=this.db.prepare('PRAGMA user_version').get().user_version;
-    if(![0,1,2,3].includes(version))throw Error('Unsupported database version');
-    assertRemoteIdentitySchemaVersion(this.db);
+    const inferenceFixture=version===4&&allowInferencePublicationFixture===true;
+    if(allowInferencePublicationFixture!==false&&!inferenceFixture)throw Error('Invalid inference publication fixture');
+    if(![0,1,2,3].includes(version)&&!inferenceFixture)throw Error('Unsupported database version');
+    if(inferenceFixture){
+      // Only the isolated disposable fixture factory requests this option.
+      // Ordinary host startup and older versions refuse v4; never migrate
+      // an existing user journal or expose this fixture through demo routes.
+      const marker=this.db.prepare("SELECT value FROM axis_metadata WHERE key='inference_publication_fixture_v1'").get();
+      const journal=this.db.prepare("SELECT value FROM axis_metadata WHERE key='journal_id'").get();
+      if(!validJournal(journal?.value)||marker?.value!==journal.value||
+        ['axis_fixture_inference_approvals','axis_fixture_inference_publications'].some(name=>
+          this.db.prepare("SELECT type FROM sqlite_schema WHERE name=?").get(name)?.type!=='table')||
+        this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='axis_remote_device_identity_v2'").get()||
+        this.db.prepare("SELECT 1 FROM axis_metadata WHERE key='remote_device_identity_v2_schema'").get())
+        throw Error('Invalid inference publication fixture');
+    }else assertRemoteIdentitySchemaVersion(this.db);
+    Object.defineProperty(this,'inferencePublicationFixture',{value:inferenceFixture});
     const metadata=this.db.prepare("SELECT type FROM sqlite_schema WHERE name='axis_metadata'").get();
     let journalId;
     if(metadata){
       // A damaged prior identity is not a fresh journal. Never overwrite it.
-      if(![2,3].includes(version)||metadata.type!=='table')throw Error('Invalid journal metadata');
+      if((![2,3].includes(version)&&!inferenceFixture)||metadata.type!=='table')throw Error('Invalid journal metadata');
       journalId=this.db.prepare("SELECT value FROM axis_metadata WHERE key='journal_id'").get()?.value;
       if(!validJournal(journalId))throw Error('Invalid journal identity');
     }else if(version===2){
@@ -115,6 +130,7 @@ export class AxisStore {
     return hash(JSON.stringify(['axis/remote-device-scope/v1',scope.runtimeId,scope.journalId,scope.tlsFingerprint,scope.endpoint]));
   }
   auth(token,{remoteScope=null}={}){
+    if(this.inferencePublicationFixture)fail(403,'fixture_only','Inference publication fixture is not a host API');
     if(!token||typeof token!=='string'||token.length>128)fail(401,'unauthorized','Valid bearer token required');
     const h=hash(token);
     if(h===this.adminHash)return {id:'host-admin',name:'Host admin',role:'admin'};
@@ -205,6 +221,7 @@ export class AxisStore {
     });
   }
   snapshot(actor,selectedId=null){
+    if(this.inferencePublicationFixture)fail(403,'fixture_only','Inference publication fixture is not a demo snapshot');
     return this.transaction(()=>{
       const sessions=this.db.prepare('SELECT id,title,created_at AS createdAt FROM sessions ORDER BY created_at DESC,id LIMIT 100').all();
       const actions=this.db.prepare('SELECT a.*, (SELECT count(*) FROM effects e WHERE e.action_id=a.id) AS effect_count FROM actions a ORDER BY created_at DESC,title,id LIMIT 200').all()

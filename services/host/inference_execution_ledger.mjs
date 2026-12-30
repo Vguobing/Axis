@@ -1,5 +1,6 @@
-// Isolated metadata-only execution ledger. No provider, prompt, output text,
-// filesystem access, or route. The caller must own the SQLite connection and
+// Isolated execution ledger. Ordinary v2/v3 mode is metadata-only; only the
+// explicit disposable v4 fixture supports atomic publication callbacks. No
+// provider, prompt, filesystem access, or route. The caller must own the SQLite connection and
 // exclusive host lifecycle; reopening fences older ledger instances but cannot
 // stop external effects already started by them. SQLite commit precedes a
 // claim permit becoming visible; internal consumption is once-only and caller
@@ -8,7 +9,7 @@
 // An unknown result is not a safe retry. Cancellation is not proof of stop.
 // Exact DB backup rollback/cloning and hostile DB/host writers are outside
 // this boundary; production needs lifecycle fencing and anti-rollback policy.
-import {randomBytes} from 'node:crypto';
+import {randomBytes,createHash} from 'node:crypto';
 import {types} from 'node:util';
 
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
@@ -72,11 +73,35 @@ const rowOut = row => {
 };
 
 export function createInferenceExecutionLedger(options) {
-  const o=fields(options,['db','journalId','authorize','isCurrent','target']) ??
+  const o=fields(options,['db','journalId','authorize','isCurrent','target','publication']) ??
+    fields(options,['db','journalId','authorize','isCurrent','target']) ??
     fields(options,['db','journalId','authorize','isCurrent']);
   if(!o||!o.db||!valid(o.journalId,HEX)||typeof o.authorize!=='function'||typeof o.isCurrent!=='function')
     fail('invalid_configuration');
   const {db,journalId,authorize,isCurrent}=o;
+  // Only the explicitly marked v4 disposable journal can use transactional
+  // publication callbacks. Ordinary v2/v3 ledgers remain metadata-only.
+  const publication=Object.hasOwn(o,'publication')?fields(o.publication,['commit','read']):null;
+  if(Object.hasOwn(o,'publication')&&(!publication||typeof publication.commit!=='function'||typeof publication.read!=='function'))
+    fail('invalid_configuration');
+  const outputHash=text=>createHash('sha256').update(text,'utf8').digest('hex');
+  const validContent=text=>typeof text==='string'&&text.length<=8192&&Buffer.byteLength(text,'utf8')<=8192&&
+    Buffer.from(text,'utf8').toString('utf8')===text&&text.trim().length>0&&
+    !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/.test(text);
+  function publicationReceipt(binding,receipt){
+    if(!publication)return receipt;
+    const data=publication.read(binding,receipt);
+    if(types.isPromise(data)){try{Promise.prototype.then.call(data,undefined,()=>{});}catch{}fail('invalid_record');}
+    if(receipt.state!=='completed'){
+      if(data!==null)fail('invalid_record');
+      return receipt;
+    }
+    const r=fields(data,['messageId','messageSeq','eventSeq','content','source']);
+    if(!r||!valid(r.messageId,ID)||![r.messageSeq,r.eventSeq].every(n=>Number.isSafeInteger(n)&&n>0)||
+      r.source!=='synthetic_fixture'||!validContent(r.content)||outputHash(r.content)!==receipt.outputDigest)
+      fail('invalid_record');
+    return Object.freeze({...receipt,...r});
+  }
   // Legacy fixture compatibility, never a default provider or instruction to
   // dispatch. New trusted local configurations must pin the exact digest.
   const target=Object.hasOwn(o,'target')?fields(o.target,['engineId','modelId','modelDigest']):
@@ -97,7 +122,7 @@ export function createInferenceExecutionLedger(options) {
     const mode=db.prepare('PRAGMA journal_mode').get()?.journal_mode;
     const file=db.prepare('PRAGMA database_list').all().find(r=>r.name==='main')?.file;
     const metadata=db.prepare("SELECT type FROM sqlite_schema WHERE name='axis_metadata'").get();
-    if(![2,3].includes(version)||![2,3].includes(sync)||!['wal','delete','truncate','persist'].includes(mode)||
+    if((publication?version!==4||db.prepare("SELECT value FROM axis_metadata WHERE key='inference_publication_fixture_v1'").get()?.value!==journalId:![2,3].includes(version))||![2,3].includes(sync)||!['wal','delete','truncate','persist'].includes(mode)||
         !file||metadata?.type!=='table'||
         db.prepare("SELECT value FROM axis_metadata WHERE key='journal_id'").get()?.value!==journalId)
       fail('invalid_journal');
@@ -153,11 +178,11 @@ export function createInferenceExecutionLedger(options) {
       if(records.length>LIMIT) fail('invalid_schema');
       const ids=new Set(), approvals=new Set();
       for(const r of records) {
-        normalizeBinding({requestId:r.request_id,approvalId:r.approval_id,scope:{
+        const binding=normalizeBinding({requestId:r.request_id,approvalId:r.approval_id,scope:{
           actorId:r.actor_id,projectId:r.project_id,sessionId:r.session_id,engineId:r.engine_id},
           model:{id:r.model_id,digest:r.model_digest},inputDigest:r.input_digest});
         if(ids.has(r.request_id)||approvals.has(r.approval_id)) fail('invalid_schema');
-        ids.add(r.request_id);approvals.add(r.approval_id);rowOut(r);
+        ids.add(r.request_id);approvals.add(r.approval_id);publicationReceipt(binding,rowOut(r));
       }
       db.prepare("UPDATE axis_inference_executions SET state='not_dispatched', reason='reopened_before_claim' WHERE state='prepared'").run();
       db.prepare("UPDATE axis_inference_executions SET state='unknown', reason='reopened_after_claim' WHERE state='dispatch_committed'").run();
@@ -229,7 +254,7 @@ export function createInferenceExecutionLedger(options) {
     return transaction(()=>{
       authorized(context,'inspect-inference',b);
       const row=lookup(b);
-      return row?rowOut(row):Object.freeze({state:'not_recorded'});
+      return row?publicationReceipt(b,rowOut(row)):Object.freeze({state:'not_recorded'});
     });
   }
   function cancel(context,raw) {
@@ -244,24 +269,32 @@ export function createInferenceExecutionLedger(options) {
       return out; // terminal states immutable; does not send a stop signal
     });
   }
-  function settle(context,permit,raw) {
+  function settle(context,permit,raw,content) {
     const item=permits.get(permit);
     const b=item?.binding;
     const result=raw && fields(raw,['state','reason','outputDigest']);
     if(!b||!item.dispatchAuthorized) fail('invalid_permit');
     if(!result||!((result.state==='completed'&&['stop','length'].includes(result.reason)&&valid(result.outputDigest,HEX))||
       (result.state==='unknown'&&result.reason==='adapter_unknown'&&result.outputDigest===null))) fail('invalid_result');
+    if(publication?(result.state==='completed'?(!validContent(content)||outputHash(content)!==result.outputDigest):content!==undefined):content!==undefined)
+      fail('invalid_result');
     const out=transaction(()=>{
       authorized(context,'settle-inference',b,{current:false});
       const row=lookup(b);
       if(!row) fail('binding_unavailable');
       const old=rowOut(row);
-      if(old.state==='unknown') return old; // late completion cannot resurrect
+      if(old.state==='unknown') return publicationReceipt(b,old); // late completion cannot resurrect
       if(old.state!=='dispatch_committed') fail('state_conflict');
       // Current scope may have been revoked after send. Don't publish result.
       const current=synchronousTrue(isCurrent,context,Object.freeze({operation:'settle-inference',journalId,binding:b}));
-      return current?transition(b,'dispatch_committed',result.state,result.reason,result.outputDigest):
+      const receipt=current?transition(b,'dispatch_committed',result.state,result.reason,result.outputDigest):
         transition(b,'dispatch_committed','unknown','adapter_unknown');
+      if(publication&&receipt.state==='completed'){
+        // Callback is trusted local fixture code using this same SQLite
+        // connection; any write failure rolls back receipt and publication.
+        if(!synchronousTrue(publication.commit,b,Object.freeze({receipt,content})))fail('invalid_record');
+      }
+      return publicationReceipt(b,receipt);
     });
     permits.delete(permit);
     return out;

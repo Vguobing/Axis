@@ -3,9 +3,8 @@
 // No real provider, model files, project data, production route, default
 // endpoint, credential, or automatic replay. Callers must supply a private
 // disposable SQLite journal and trusted synchronous exact-scope authority.
-// The result text is only ephemeral in memory; durable receipt records its
-// digest. A crash between ledger completion and delivery loses the text and
-// cannot replay it. Unknown is not proof of provider stop or non-execution.
+// Ordinary fixture result text is ephemeral; explicit isolated v4 publication
+// can instead commit its exact body and receipt atomically and recover it. Unknown is not proof of provider stop or non-execution.
 import {createHash} from 'node:crypto';
 import {createInferenceExecutionLedger} from './inference_execution_ledger.mjs';
 import {createOllamaLocalFixtureAdapter} from './ollama_local_fixture_adapter.mjs';
@@ -58,7 +57,8 @@ const unknown=Object.freeze({state:'unknown',reason:'adapter_unknown',outputDige
 const unpublished=()=>Object.freeze({state:'unknown',reason:'receipt_unconfirmed',outputDigest:null,receiptConfirmed:false});
 
 export function createInferenceFixtureRunner(options){
-  const o=fields(options,['fixtureOnly','db','journalId','origin','modelDigest','timeoutMs','authorize','isCurrent']);
+  const o=fields(options,['fixtureOnly','db','journalId','origin','modelDigest','timeoutMs','authorize','isCurrent','publication'])??
+    fields(options,['fixtureOnly','db','journalId','origin','modelDigest','timeoutMs','authorize','isCurrent']);
   if(!o||o.fixtureOnly!==true||!valid(o.modelDigest,HEX)||!valid(o.journalId,HEX)||
       typeof o.authorize!=='function'||typeof o.isCurrent!=='function')fail('invalid_fixture_configuration');
   let active=null;
@@ -83,6 +83,7 @@ export function createInferenceFixtureRunner(options){
   const ledger=createInferenceExecutionLedger({
     db:o.db,journalId:o.journalId,authorize:o.authorize,isCurrent:o.isCurrent,
     target:{engineId:ENGINE,modelId:MODEL,modelDigest:o.modelDigest},
+    ...(Object.hasOwn(o,'publication')?{publication:o.publication}:{}),
   });
   function matches(a,intent){
     const r=intent.request, b=a.binding;
@@ -101,7 +102,7 @@ export function createInferenceFixtureRunner(options){
     const completed=completeEvidence(a,r);
     const expected=completed?Object.freeze({state:'completed',reason:r.truncated?'length':'stop',outputDigest:hash(r.content)}):unknown;
     try{
-      const receipt=ledger.settle(a.context,a.permit,expected);
+      const receipt=ledger.settle(a.context,a.permit,expected,completed&&Object.hasOwn(o,'publication')?r.content:undefined);
       if(completed&&receipt.state==='completed'&&receipt.reason===expected.reason&&
          receipt.outputDigest===expected.outputDigest){
         return Object.freeze({...receipt,receiptConfirmed:true,content:r.content,truncated:r.truncated});

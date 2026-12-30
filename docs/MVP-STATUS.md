@@ -65,3 +65,5 @@
 **13:00 追加验证**：独立受限 HTTPS bridge + opt-in outbound 连接器及逐块前置权限/额度检查，16项回环跨进程回归通过，生产公网 profile 默认硬拒绝。不转发管理端口，真实 WAN、手机接入和部署待完成。
 
 **13:05 追加验证**：目录登记元数据实际 opt-in host 路由临时 HTTP/SQLite联调及相关39项通过；生产默认不宣告、不建sidecar、无可信原生 chooser broker，尚不开放实际注册或文件/引擎授权。
+
+**13:22 追加验证**：独立 v4 synthetic_fixture 权威 journal 内原子写正文/回执/event，默认 host真实拒绝，普通 V2/V3 不变；间歇墙钟相等校验 bug 已真实复现和修复，保留时限，独立10轮76/76，根全量510 PASS /3 opt-in SKIP、20原生脚本 PASS。真实模型仍0调用、实际手机连接未改。
