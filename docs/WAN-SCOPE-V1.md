@@ -1,0 +1,30 @@
+# 独立异网 scope v1 · 仅纯协议候选（不启用）
+
+当前产品 V1 LAN 仍按已验证私网 IP / TLS pin / journal / actor 运行。新异网协议没有进入现有 listener、iOS scope parser、UI、Keychain 或用户数据库。本阶段不创建 DNS、证书、公网服务，也没有真实手机连接。真实网络、托管费用及运营者另行批准。
+
+## 可信配置与路由
+
+配置 `routeDomain`, `controlHost`, `outerTlsFingerprint` 只能来自未来本机和客户端的受信配置/签名发行，不接受二维码或普通请求自行改写。两个 DNS 名必须为独立命名空间：`controlHost` 不等于 routeDomain，也不处于其子域中。只允许小写 ASCII canonical DNS label，不使用 IP、wildcard、Unicode/IDNA、尾点、local/localhost/onion。示例全为预留 `.example`，不向网络解析。
+
+scope exact `{v:1,routeId,endpoint,innerTlsFingerprint,runtimeId,journalId}`。routeId 为 128-bit 随机非零小写 hex，不是令牌、不授予访问权；endpoint 必须逐字为 `https://<routeId>.<trusted routeDomain>:443`，显式 443，不接受别名、通配、明文、userinfo、query、fragment、额外路径、URI 编码或缺省端口拼写。内层 leaf SHA256 pin 与外层控制 TLS pin 必须不同；`expectedWANInnerDNS` 导出唯一期望 DNS SAN，但**实际证书解析、SAN/信任/TLS 仍未实现**。内层证书由 Mac 所有，私钥不可交中继。
+
+外层控制同样固定 `https://<trusted controlHost>:443`。下一步考虑 bounded ClientHello/SNI 直通：phone 用标准 TLS 到唯一 route DNS，relay 转发密文字节；host 先经独立 TLS 注册再附着专属 Mac loopback HTTPS bridge。relay 可观察 route/时间/大小，不能据此取得业务权限。不是以 route 字符串代替授权；DNS IP 变化不是身份变化，route/域名/inner certificate pin 变化必须显式重新确认。
+
+## 两类绝不互换的证明
+
+采用 UTF-8 compact JSON array 固定顺序，无多余字段。数组中字段全部固定 ASCII 或安全整数。这里只定义规范化 bytes，不是签名权限、nonce消费或生产身份验证。
+
+| 证明 | 精确 transcript | 期限与角色 |
+|---|---|---|
+| 内层安装设备 | `["axis/wan-device-proof/v1",1,routeId,endpoint,innerTlsFingerprint,runtimeId,journalId,actorId,installationFingerprint,intent,nonce,issuedAt,expiresAt]` | `actorId` canonical remote UUID v4，installation fingerprint 和 challenge nonce 64 hex，intent 只能 authenticate/renew，最长60秒；未来持久 P-256 安装私钥签名并在 host 内层原子验签/烧 challenge，核查 actor 未撤销及 grant/generation。 |
+| 外层中继注册 | `["axis/wan-relay-registration/v1",1,routeId,controlEndpoint,outerTlsFingerprint,registrationId,nonce,issuedAt,expiresAt]` | 独立 registrationId、nonce 64hex，最长30秒；使用独立 provisioned 32-byte hex key 做 HMAC-SHA256。不会纳入 inner runtime、journal、actor、安装 key fingerprint 或旧 bearer。 |
+
+两类都要求 `issuedAt <= now < expiresAt`、正的安全整数毫秒、严格上限，不因时间过期而回退旧协议。外层 HMAC 是候选纯算法：必须在未来通过安全配置、短期 credential lifetime、单次 nonce、服务器绑定身份、轮换及撤销保证 key 独立；32-byte hex 格式不同于现有 bearer 不等于独立密钥得到证明。Dart HMAC 仅用于纯跨语言向量，不意味着 phone 应获得 host registration key。实际 raw JSON 入口仍须限长、拒重复 key/非法数字拼写、先固定 scope 后再证明，不将 Map parser 当作 wire gate。
+
+当前 V2 registry 一个 actor 只有一条现有 endpoint/pin scope；不能把该 host 的临时 LAN scope、旧 token 或真实 DB 迁移到 WAN。先用 disposable V3 host 新 WAN scope；后续若同 actor 同时允许 LAN+WAN，需独立版本化授权模型及安全审查，保留原 journal/receipt/actor，不能静默改写现有授权。外层重连仅重建连接，未知业务请求用原键查证，绝不重发 mutation。
+
+## 核验与参考
+
+`services/relay/wan_scope_contract.mjs` + `apps/axis_client/lib/wan_scope_contract.dart` 是独立纯 contract；`node --test tests/wan_scope_contract.test.mjs` 通过实际 Dart CLI 与 Node 比较完整 transcript bytes、digest/MAC 及严格拒绝向量。没有使用真实 key、DNS、网络或 TLS；native Swift DNS/SAN/channel 与实际部署是独立下一步。
+
+仅设计参考：本机 Orca 源码 `stablyai/orca` revision `392dfc48ba07cee8aadec3bd084bc99389529d92`，MIT（Copyright 2026 Lovecast Inc.），核对根 LICENSE。`src/shared/remote-runtime/relay/client/relay-e2ee-link.ts` 内外层凭据分离；`paired-e2ee-v2-physical-channel.ts` 有界队列与状态；`cloud/packages/relay-contract/src/protocol-limits.ts` admission/TTL/heartbeat；`cloud/apps/relay-edge/src/splice-relay.ts` slot隔离。未复制源代码、品牌或服务地址、凭据。Orca 自身 WebSocket/E2EE、Cloudflare Durable Object/Postgres/JWT 等依赖与 Axis 标准 TLS/SQLite/Flutter 不兼容整体移植；其 pairing-ticket 失败回退旧 code 也不符合 Axis 失败关闭。故仅借鉴边界，不复用其云服务，不承诺同等实际网络能力。
