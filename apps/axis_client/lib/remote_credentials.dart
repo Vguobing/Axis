@@ -27,13 +27,32 @@ const _codes = {
   'unavailable',
   'storage_denied',
 };
+const _stages = {
+  'metadata_status',
+  'metadata_shape',
+  'metadata_profile',
+  'single_status',
+  'single_shape',
+  'single_profile',
+  'metadata_changed',
+  'record_decode',
+  'record_time',
+  'add_status',
+  'sync_missing',
+  'sync_invalid',
+  'sync_unexpected',
+  'accessibility_mismatch',
+};
+bool isSafeRemoteCredentialStage(String stage) => _stages.contains(stage);
+
 final _tokenPattern = RegExp(r'[A-Za-z0-9_-]{43}');
 
 bool isSafeRemoteCredentialErrorCode(String code) => _codes.contains(code);
 
 final class RemoteCredentialException implements Exception {
-  const RemoteCredentialException(this.code);
+  const RemoteCredentialException(this.code, {this.stage});
   final String code;
+  final String? stage;
   @override
   String toString() =>
       'Remote credentials: ${_codes.contains(code) ? code : 'storage_denied'}';
@@ -148,7 +167,16 @@ final class NativeRemoteCredentials implements RemoteCredentialsStore {
     try {
       return await channel.invokeMethod<Object?>(method, arguments);
     } on PlatformException catch (error) {
-      _denied(_codes.contains(error.code) ? error.code : 'storage_denied');
+      final stage = error.details;
+      throw RemoteCredentialException(
+        _codes.contains(error.code) ? error.code : 'storage_denied',
+        stage:
+            _codes.contains(error.code) &&
+                stage is String &&
+                _stages.contains(stage)
+            ? stage
+            : null,
+      );
     } on MissingPluginException {
       _denied('unavailable');
     } catch (_) {

@@ -72,11 +72,13 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
     with WidgetsBindingObserver {
   final _invite = TextEditingController();
   static const _qrChannel = MethodChannel('axis/remote-qr-scan');
+  static const _modelChannel = MethodChannel('axis/remote-credentials');
   bool _scanning = false, _scanned = false;
   String _scanNotice = '';
   int _scanGeneration = 0;
   Timer? _scanExpiry;
   final _name = TextEditingController(text: 'iPhone');
+  bool _nameEdited = false, _restoreFeedback = false;
   late final RemoteCredentialsStore _credentials =
       widget.credentialStore ?? NativeRemoteCredentials(now: _clock);
   late final RemoteOutboxStore _outbox =
@@ -126,8 +128,29 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    unawaited(_loadModelLabel());
     if (widget.pollInterval > Duration.zero) {
       _timer = Timer.periodic(widget.pollInterval, (_) => _startPoll());
+    }
+  }
+
+  Future<void> _loadModelLabel() async {
+    try {
+      // Only a presentation label; no credential load, unique device ID,
+      // user-assigned device name, or new connection is requested.
+      final label = await _modelChannel.invokeMethod<String>('modelLabel');
+      if (!mounted ||
+          _nameEdited ||
+          _busy ||
+          _connected ||
+          label == null ||
+          label.length > 64 ||
+          !RegExp(r'^(?:iPhone|iPad)(?: [A-Za-z0-9 ()-]+)?$').hasMatch(label)) {
+        return;
+      }
+      setState(() => _name.text = label);
+    } catch (_) {
+      // Unknown/unavailable model: keep the editable generic label.
     }
   }
 
@@ -294,6 +317,7 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
       _storageReady = false;
       _showRecovery = false;
       _remember = false;
+      _restoreFeedback = false;
       _notice =
           notice ??
           tr('已断开。未确认记录保留。', 'Disconnected. Unconfirmed records retained.');
@@ -393,6 +417,7 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
     _invite.clear();
     setState(() {
       _scanning = true;
+      _restoreFeedback = false;
       _forgetScanned();
       _notice = '';
     });
@@ -468,6 +493,7 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
 
   Future<void> _pair() async {
     if (_busy) return;
+    _restoreFeedback = false;
     _forgetScanned();
     final RemoteInvitation invite;
     try {
@@ -608,32 +634,155 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
     });
   }
 
+  String _savedLoadFailure(Object error) {
+    if (error is TimeoutException) {
+      return tr(
+        '读取本机已保存授权超时。请保持手机解锁后重试；不要重复扫码。',
+        'Reading saved authorization timed out. Keep the phone unlocked and retry; do not scan again.',
+      );
+    }
+    final message = switch (error is RemoteCredentialException
+        ? error.code
+        : '') {
+      'expired' => tr(
+        '本机已保存授权已过期（24 小时）或手机时间不一致。请先在 Mac 检查旧设备，确需新授权时再手动配对。',
+        'Saved authorization expired (24 hours) or the phone clock differs. Check the old device on Mac before intentionally pairing again.',
+      ),
+      'locked' => tr(
+        '系统钥匙串当前被锁定。请保持手机解锁，再使用已保存授权；不需要扫码。',
+        'The system Keychain is locked. Keep the phone unlocked and try saved authorization again; do not scan.',
+      ),
+      'conflict' => tr(
+        '本机已保存授权记录发生冲突。请先在 Mac 检查旧设备，不要重复扫码或随意移除授权。',
+        'Saved authorization records conflict. Check the old device on Mac; do not rescan or remove authorization casually.',
+      ),
+      'corrupt' || 'invalid_input' => tr(
+        '本机已保存授权无法校验（记录格式或安全属性不符合预期）。请先在 Mac 检查旧设备，不要重复扫码或随意移除授权。',
+        'Saved authorization cannot be validated (record format or security attributes differ). Check the old device on Mac; do not rescan or remove authorization casually.',
+      ),
+      'unavailable' => tr(
+        '系统钥匙串暂不可用，尚未连接 Mac。请保持手机解锁后重试；不要重复扫码。',
+        'The system Keychain is unavailable; Mac has not been contacted. Keep the phone unlocked and retry; do not scan again.',
+      ),
+      _ => tr(
+        '无法读取本机已保存授权（钥匙串读取失败），尚未连接 Mac。请检查后重试；不要重复扫码。',
+        'Unable to read saved authorization (Keychain read failed); Mac has not been contacted. Check and retry; do not scan again.',
+      ),
+    };
+    final stage = error is RemoteCredentialException ? error.stage : null;
+    if (stage == null || !isSafeRemoteCredentialStage(stage)) return message;
+    // Only a native allowlisted stage, never native message/details or data.
+    return '$message ${tr('诊断阶段：', 'Diagnostic stage: ')}$stage。';
+  }
+
+  String _restoreConnectionFailure(Object error, {required bool beforeBearer}) {
+    final code = error is RemoteTransportException ? error.code : '';
+    return switch (code) {
+      'network_denied' || 'deadline' => tr(
+        beforeBearer
+            ? '已读取授权，但无法连接 Mac 或连接超时（尚未提交授权）。请检查同一 Wi-Fi、本地网络权限及 Mac 连接状态。'
+            : '已读取授权，但与 Mac 同步时网络失败或超时。请检查网络后手动重连，不需要重复扫码。',
+        beforeBearer
+            ? 'Authorization read, but connecting to Mac failed or timed out (not submitted). Check the same Wi-Fi, local network permission, and Mac connection.'
+            : 'Authorization read, but syncing with Mac failed or timed out. Check the network and explicitly reconnect; do not scan again.',
+      ),
+      'trust_denied' || 'identity_denied' || 'redirect_denied' => tr(
+        '已读取授权，但无法验证 Mac 的加密身份。请先核对原 Mac 和连接范围；不要重复扫码。',
+        'Authorization read, but Mac’s encrypted identity could not be verified. Check the original Mac and connection scope; do not scan again.',
+      ),
+      'actor_denied' => tr(
+        'Mac 的授权身份或会话状态未通过验证。请先在 Mac 的手机与设备检查原授权，勿重复配对。',
+        'Mac authorization identity or session state could not be verified. Check the original authorization under Phone & devices; do not pair repeatedly.',
+      ),
+      _ => tr(
+        beforeBearer
+            ? '已读取授权，但连接 Mac 的身份预检失败。请核对 Mac 后手动重试；不要重复扫码。'
+            : 'Mac 重连后的会话同步失败。原授权保留，请手动重连或在 Mac 检查原设备。',
+        beforeBearer
+            ? 'Authorization read, but Mac identity preflight failed. Check Mac and retry explicitly; do not scan again.'
+            : 'Session sync after reconnect failed. Original authorization retained; reconnect explicitly or check the original device on Mac.',
+      ),
+    };
+  }
+
   Future<void> _restore({required bool temporary}) async {
     if (_busy) return;
+    _restoreFeedback = true;
     if (_scanned) {
       _forgetScanned();
       _invite.clear();
     }
     await _serial<void>((epoch) async {
-      final record = temporary
-          ? _temporary
-          : await _credentials.load().timeout(const Duration(seconds: 7));
+      RemoteCredentialRecord? record;
+      try {
+        record = temporary
+            ? _temporary
+            : await _credentials.load().timeout(const Duration(seconds: 7));
+      } catch (error) {
+        if (_current(epoch)) _say(_savedLoadFailure(error));
+        return;
+      }
       if (!_current(epoch)) return;
-      if (record == null || !record.isLiveAt(_clock())) {
-        _say(tr('没有有效授权，请在 Mac 配对。', 'No valid authorization. Pair from Mac.'));
+      if (record == null) {
+        _say(
+          tr(
+            temporary
+                ? '本次临时授权已失效，请先试用已保存授权。'
+                : '本机没有已保存授权。首次配对时需勾选记住本机授权；请先在 Mac 检查已有设备，再决定是否新配对。',
+            temporary
+                ? 'This temporary authorization is no longer available. Try saved authorization first.'
+                : 'No saved authorization on this device. Choose Remember this device on initial pairing; check existing devices on Mac before pairing again.',
+          ),
+        );
+        return;
+      }
+      if (!record.isLiveAt(_clock())) {
+        _say(_savedLoadFailure(const RemoteCredentialException('expired')));
         return;
       }
       final session = widget.sessionFactory(record.scope);
       _install(session);
-      await session.open();
+      try {
+        await session.open();
+      } catch (error) {
+        if (_current(epoch, session)) {
+          await _failed(
+            epoch,
+            message: _restoreConnectionFailure(error, beforeBearer: true),
+          );
+        }
+        return;
+      }
       if (!_current(epoch, session)) {
         await session.close();
         return;
       }
-      final state = await session.restoreCredentials(_LoadedRecord(record));
-      if (!_current(epoch, session)) return;
-      if (state == null) throw const RemoteTransportException('actor_denied');
-      await _acceptState(epoch, session, state);
+      try {
+        final state = await session.restoreCredentials(_LoadedRecord(record));
+        if (!_current(epoch, session)) return;
+        if (state != null && [401, 403, 409].contains(state.status)) {
+          await _failed(
+            epoch,
+            message: tr(
+              'Mac 拒绝原授权（可能已撤销、过期或连接范围变化）。请先检查原设备，不要重复扫码。',
+              'Mac rejected the original authorization (possibly revoked, expired or scope changed). Check the original device; do not scan again.',
+            ),
+          );
+          return;
+        }
+        if (state == null) throw const RemoteTransportException('actor_denied');
+        await _acceptState(epoch, session, state);
+      } catch (error) {
+        if (_current(epoch, session)) {
+          await _failed(
+            epoch,
+            message: error is RemoteCredentialException
+                ? _savedLoadFailure(error)
+                : _restoreConnectionFailure(error, beforeBearer: false),
+          );
+        }
+        return;
+      }
       if (_current(epoch, session)) {
         _temporary = record;
       }
@@ -682,6 +831,7 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
       tr('忘记授权', 'Forget authorization'),
     );
     if (!confirm || !_current(epoch) || _busy) return;
+    _restoreFeedback = false;
     await _serial<void>((epoch) async {
       try {
         await _credentials
@@ -1270,6 +1420,20 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
     );
   }
 
+  Widget _connectionNotice(TextTheme theme, ColorScheme colors) => Padding(
+    padding: const EdgeInsets.only(top: 8),
+    child: Semantics(
+      liveRegion: true,
+      child: Text(
+        _notice,
+        key: const ValueKey('remote-connection-notice'),
+        style: theme.bodySmall?.copyWith(
+          color: _informational ? colors.onSurface : colors.error,
+        ),
+      ),
+    ),
+  );
+
   Widget _connection() {
     final theme = Theme.of(context),
         temporary = _temporary?.isLiveAt(_clock()) == true;
@@ -1298,11 +1462,39 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
             const SizedBox(height: 8),
             Text(
               tr(
-                '在 Mac 的 Axis 中开启局域网连接并生成一次性邀请。手机与 Mac 需在同一私有网络。',
-                'Enable local-network access in Axis on Mac and create a one-time invitation. Keep both devices on the same private network.',
+                '已经配对？先连接原授权，不需要重新扫码。',
+                'Already paired? Reconnect the original authorization first, without scanning.',
               ),
             ),
-            const SizedBox(height: 16),
+            const SizedBox(height: 8),
+            if (temporary)
+              FilledButton(
+                key: const ValueKey('remote-restore-temporary'),
+                onPressed: _busy ? null : () => _restore(temporary: true),
+                child: Text(tr('重新连接（本次授权）', 'Reconnect this authorization')),
+              ),
+            FilledButton.icon(
+              key: const ValueKey('remote-restore-saved'),
+              onPressed: _busy ? null : () => _restore(temporary: false),
+              icon: const Icon(Icons.link),
+              label: Text(tr('使用已保存授权', 'Use saved authorization')),
+            ),
+            if (_restoreFeedback && _notice.isNotEmpty)
+              _connectionNotice(theme.textTheme, theme.colorScheme),
+            const Divider(height: 28),
+            Text(
+              tr('首次配对 / 新授权', 'First pairing / new authorization'),
+              style: theme.textTheme.titleMedium,
+            ),
+            const SizedBox(height: 4),
+            Text(
+              tr(
+                '在 Mac 天枢生成一次性邀请并保持同一 Wi-Fi。重复配对会创建新的设备授权。',
+                'Create a one-time invitation in Axis on Mac and use the same Wi-Fi. Pairing again creates a new device authorization.',
+              ),
+              style: theme.textTheme.bodySmall,
+            ),
+            const SizedBox(height: 8),
             OutlinedButton.icon(
               key: const ValueKey('remote-scan-qr'),
               onPressed: _busy ? null : _scanInvite,
@@ -1380,7 +1572,7 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
             TextField(
               key: const ValueKey('remote-device-name'),
               controller: _name,
-              onChanged: (_) => setState(() {}),
+              onChanged: (_) => setState(() => _nameEdited = true),
               enabled: !_busy,
               maxLength: 64,
               maxLines: 1,
@@ -1400,8 +1592,8 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
               title: Text(tr('记住本机授权', 'Remember this device')),
               subtitle: Text(
                 tr(
-                  '有效期内可手动重连，保存在系统钥匙串。',
-                  'Explicit reconnect during validity; saved to Keychain.',
+                  '保存在系统钥匙串，24 小时内可手动重连。不勾选时，退出后本次授权不保留。',
+                  'Saved to Keychain for manual reconnect within 24 hours. Without this, exiting discards this authorization.',
                 ),
               ),
             ),
@@ -1414,33 +1606,8 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
                   : _pair,
               child: Text(tr('配对并连接', 'Pair and connect')),
             ),
-            if (_notice.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.only(top: 8),
-                child: Semantics(
-                  liveRegion: true,
-                  child: Text(
-                    _notice,
-                    key: const ValueKey('remote-connection-notice'),
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: _informational
-                          ? theme.colorScheme.onSurface
-                          : theme.colorScheme.error,
-                    ),
-                  ),
-                ),
-              ),
-            if (temporary)
-              OutlinedButton(
-                key: const ValueKey('remote-restore-temporary'),
-                onPressed: _busy ? null : () => _restore(temporary: true),
-                child: Text(tr('重新连接（本次授权）', 'Reconnect this authorization')),
-              ),
-            OutlinedButton(
-              key: const ValueKey('remote-restore-saved'),
-              onPressed: _busy ? null : () => _restore(temporary: false),
-              child: Text(tr('使用已保存授权', 'Use saved authorization')),
-            ),
+            if (!_restoreFeedback && _notice.isNotEmpty)
+              _connectionNotice(theme.textTheme, theme.colorScheme),
             TextButton(
               key: const ValueKey('remote-forget'),
               onPressed: _busy ? null : _forget,
@@ -1534,6 +1701,8 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
   );
   Widget _workbench() {
     final snapshot = _snapshot!, wb = snapshot['workbench'] as Json;
+    final actorId = (snapshot['device'] as Json)['id'] as String;
+    final authEnding = actorId.substring(actorId.length - 6);
     return Column(
       children: [
         Padding(
@@ -1541,9 +1710,22 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
           child: Row(
             children: [
               Expanded(
-                child: Text(
-                  tr('手机审批设备', 'Phone approver'),
-                  style: Theme.of(context).textTheme.labelMedium,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      tr('手机审批设备', 'Phone approver'),
+                      style: Theme.of(context).textTheme.labelMedium,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    Text(
+                      '${tr('授权尾号', 'Auth ending')} …$authEnding',
+                      key: const ValueKey('remote-auth-ending'),
+                      style: Theme.of(context).textTheme.labelSmall,
+                    ),
+                  ],
                 ),
               ),
               TextButton(

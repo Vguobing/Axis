@@ -5,9 +5,45 @@ import Foundation
 import CoreFoundation
 import Security
 import LocalAuthentication
+import Darwin
 #if !AXIS_REMOTE_CREDENTIAL_TEST
 import Flutter
 #endif
+
+// Presentation only: Apple's Xcode CoreSimulator DeviceTypes profile.plist
+// modelIdentifier/representedModelIdentifiers map to their bundle name. The
+// model is not an installation identity; no UDID, serial, user-defined device
+// name or vendor identifier is read. Unknown/future hardware remains generic.
+enum AxisDeviceModelLabel {
+    private static let iPhones: [String: String] = [
+        "iPhone8,1": "iPhone 6s", "iPhone8,2": "iPhone 6s Plus", "iPhone8,4": "iPhone SE (1st generation)",
+        "iPhone9,1": "iPhone 7", "iPhone9,3": "iPhone 7", "iPhone9,2": "iPhone 7 Plus", "iPhone9,4": "iPhone 7 Plus",
+        "iPhone10,1": "iPhone 8", "iPhone10,4": "iPhone 8", "iPhone10,2": "iPhone 8 Plus", "iPhone10,5": "iPhone 8 Plus",
+        "iPhone10,3": "iPhone X", "iPhone10,6": "iPhone X",
+        "iPhone11,2": "iPhone XS", "iPhone11,4": "iPhone XS Max", "iPhone11,6": "iPhone XS Max", "iPhone11,8": "iPhone XR",
+        "iPhone12,1": "iPhone 11", "iPhone12,3": "iPhone 11 Pro", "iPhone12,5": "iPhone 11 Pro Max", "iPhone12,8": "iPhone SE (2nd generation)",
+        "iPhone13,1": "iPhone 12 mini", "iPhone13,2": "iPhone 12", "iPhone13,3": "iPhone 12 Pro", "iPhone13,4": "iPhone 12 Pro Max",
+        "iPhone14,2": "iPhone 13 Pro", "iPhone14,3": "iPhone 13 Pro Max", "iPhone14,4": "iPhone 13 mini", "iPhone14,5": "iPhone 13", "iPhone14,6": "iPhone SE (3rd generation)",
+        "iPhone14,7": "iPhone 14", "iPhone14,8": "iPhone 14 Plus", "iPhone15,2": "iPhone 14 Pro", "iPhone15,3": "iPhone 14 Pro Max",
+        "iPhone15,4": "iPhone 15", "iPhone15,5": "iPhone 15 Plus", "iPhone16,1": "iPhone 15 Pro", "iPhone16,2": "iPhone 15 Pro Max",
+        "iPhone17,1": "iPhone 16 Pro", "iPhone17,2": "iPhone 16 Pro Max", "iPhone17,3": "iPhone 16", "iPhone17,4": "iPhone 16 Plus", "iPhone17,5": "iPhone 16e",
+        "iPhone18,1": "iPhone 17 Pro", "iPhone18,2": "iPhone 17 Pro Max", "iPhone18,3": "iPhone 17", "iPhone18,4": "iPhone Air", "iPhone18,5": "iPhone 17e",
+    ]
+
+    static func label(machine: String) -> String {
+        if machine.hasPrefix("iPad") { return "iPad" }
+        return iPhones[machine] ?? "iPhone"
+    }
+
+    static func current() -> String {
+        var info = utsname()
+        guard uname(&info) == 0 else { return "iPhone" }
+        let machine = withUnsafeBytes(of: &info.machine) { bytes in
+            String(bytes: bytes.prefix(while: { $0 != 0 }), encoding: .utf8)
+        }
+        return label(machine: machine ?? "")
+    }
+}
 
 enum AxisRemoteCredentialError: String, Error, Equatable {
     case invalidInput = "invalid_input"
@@ -17,6 +53,30 @@ enum AxisRemoteCredentialError: String, Error, Equatable {
     static func redacted(_ error: Error) -> Self {
         error as? Self ?? .storageDenied
     }
+}
+
+// Fixed stage codes only; never expose OSStatus, Keychain attributes, data,
+// persistent references or native exception descriptions to the UI.
+enum AxisRemoteCredentialStage: String {
+    case metadataStatus = "metadata_status", metadataShape = "metadata_shape", metadataProfile = "metadata_profile"
+    case singleStatus = "single_status", singleShape = "single_shape", singleProfile = "single_profile"
+    case metadataChanged = "metadata_changed", recordDecode = "record_decode", recordTime = "record_time"
+    case addStatus = "add_status"
+    case syncMissing = "sync_missing", syncInvalid = "sync_invalid", syncUnexpected = "sync_unexpected"
+    case accessibilityMismatch = "accessibility_mismatch"
+}
+struct AxisRemoteCredentialFailure: Error {
+    let code: AxisRemoteCredentialError
+    let stage: AxisRemoteCredentialStage?
+    static func redacted(_ error: Error) -> Self {
+        error as? Self ?? Self(code: AxisRemoteCredentialError.redacted(error), stage: nil)
+    }
+}
+
+private func credentialStage<T>(_ stage: AxisRemoteCredentialStage, _ operation: () throws -> T) throws -> T {
+    do { return try operation() }
+    catch let failure as AxisRemoteCredentialFailure { throw failure }
+    catch { throw AxisRemoteCredentialFailure(code: AxisRemoteCredentialError.redacted(error), stage: stage) }
 }
 
 private func credentialExact(_ value: Any?, _ keys: Set<String>) throws -> [String: Any] {
@@ -228,10 +288,19 @@ final class AxisRemoteCredentialStore: @unchecked Sendable {
             else { throw AxisRemoteCredentialError.corrupt }
         }
         guard item[kSecAttrService as String] as? String == Self.service,
-              item[kSecAttrAccount as String] as? String == Self.account,
-              item[kSecAttrAccessible as String] as? String == kSecAttrAccessibleWhenUnlockedThisDeviceOnly as String,
-              credentialBoolean(item[kSecAttrSynchronizable as String]) == false
+              item[kSecAttrAccount as String] as? String == Self.account
         else { throw AxisRemoteCredentialError.corrupt }
+        guard item[kSecAttrAccessible as String] as? String == kSecAttrAccessibleWhenUnlockedThisDeviceOnly as String
+        else { throw AxisRemoteCredentialFailure(code: .corrupt, stage: .accessibilityMismatch) }
+        guard let flag = item[kSecAttrSynchronizable as String] else {
+            throw AxisRemoteCredentialFailure(code: .corrupt, stage: .syncMissing)
+        }
+        guard let sync = credentialBoolean(flag) else {
+            throw AxisRemoteCredentialFailure(code: .corrupt, stage: .syncInvalid)
+        }
+        guard !sync else {
+            throw AxisRemoteCredentialFailure(code: .corrupt, stage: .syncUnexpected)
+        }
         if let group = item[kSecAttrAccessGroup as String] {
             guard let text = group as? String, !text.isEmpty, text.utf8.count <= 512
             else { throw AxisRemoteCredentialError.corrupt }
@@ -257,15 +326,17 @@ final class AxisRemoteCredentialStore: @unchecked Sendable {
         query[kSecReturnAttributes as String] = true
         let (status, result) = api.copyMatching(query)
         if status == errSecItemNotFound { return nil }
-        guard status == errSecSuccess else { throw statusError(status) }
+        guard status == errSecSuccess else {
+            throw AxisRemoteCredentialFailure(code: statusError(status), stage: .metadataStatus)
+        }
         guard let items = result as? [[String: Any]], items.count == 1 else {
-            throw AxisRemoteCredentialError.corrupt
+            throw AxisRemoteCredentialFailure(code: .corrupt, stage: .metadataShape)
         }
         let item = items[0]
         guard item[kSecValueData as String] == nil,
               item[kSecValuePersistentRef as String] == nil
-        else { throw AxisRemoteCredentialError.corrupt }
-        return try validatedMetadata(item)
+        else { throw AxisRemoteCredentialFailure(code: .corrupt, stage: .metadataShape) }
+        return try credentialStage(.metadataProfile) { try validatedMetadata(item) }
     }
 
     private func readItem() throws -> Item? {
@@ -278,54 +349,58 @@ final class AxisRemoteCredentialStore: @unchecked Sendable {
         query[kSecReturnData as String] = true
         query[kSecReturnPersistentRef as String] = true
         let (status, result) = api.copyMatching(query)
-        if status == errSecItemNotFound { throw AxisRemoteCredentialError.conflict }
-        guard status == errSecSuccess else { throw statusError(status) }
+        if status == errSecItemNotFound { throw AxisRemoteCredentialFailure(code: .conflict, stage: .singleStatus) }
+        guard status == errSecSuccess else {
+            throw AxisRemoteCredentialFailure(code: statusError(status), stage: .singleStatus)
+        }
         guard let item = result as? [String: Any],
               let data = item[kSecValueData as String] as? Data,
               let ref = item[kSecValuePersistentRef as String] as? Data,
               !ref.isEmpty, ref.count <= 4096
-        else { throw AxisRemoteCredentialError.corrupt }
-        let observed = try validatedMetadata(item)
+        else { throw AxisRemoteCredentialFailure(code: .corrupt, stage: .singleShape) }
+        let observed = try credentialStage(.singleProfile) { try validatedMetadata(item) }
         guard observed == expected, try enumerateMetadata() == observed
-        else { throw AxisRemoteCredentialError.conflict }
+        else { throw AxisRemoteCredentialFailure(code: .conflict, stage: .metadataChanged) }
         return Item(data: data, persistentRef: ref, metadata: observed)
     }
 
     private func compare(_ existing: Item, record: AxisRemoteCredentialRecord) throws {
         // Expired records are not silently replaced, even when still
         // structurally valid. Do not delete corrupt records to make room.
-        let stored = try AxisRemoteCredentialRecord.decode(existing.data)
+        let stored = try credentialStage(.recordDecode) { try AxisRemoteCredentialRecord.decode(existing.data) }
         guard stored == record else { throw AxisRemoteCredentialError.conflict }
     }
 
     func load() throws -> AxisRemoteCredentialRecord? {
         lock.lock(); defer { lock.unlock() }
         guard let item = try readItem() else { return nil }
-        let record = try AxisRemoteCredentialRecord.decode(item.data)
-        try record.checkLive(now: clock(), reading: true)
+        let record = try credentialStage(.recordDecode) { try AxisRemoteCredentialRecord.decode(item.data) }
+        try credentialStage(.recordTime) { try record.checkLive(now: clock(), reading: true) }
         return record
     }
 
     func save(_ record: AxisRemoteCredentialRecord) throws {
         lock.lock(); defer { lock.unlock() }
-        try record.checkLive(now: clock(), reading: false)
+        try credentialStage(.recordTime) { try record.checkLive(now: clock(), reading: false) }
         if let existing = try readItem() {
             try compare(existing, record: record)
-            try record.checkLive(now: clock(), reading: false)
+            try credentialStage(.recordTime) { try record.checkLive(now: clock(), reading: false) }
             return // idempotent exact record; never update in place
         }
         var query = selector()
         query[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
         query[kSecValueData as String] = try record.encoded()
         let status = api.add(query)
-        guard status == errSecSuccess || status == errSecDuplicateItem else { throw statusError(status) }
+        guard status == errSecSuccess || status == errSecDuplicateItem else {
+            throw AxisRemoteCredentialFailure(code: statusError(status), stage: .addStatus)
+        }
         // Re-read and verify attributes + exact bytes. A concurrent duplicate
         // never authorizes replacement; if no item remains, fail closed.
         guard let actual = try readItem() else {
             throw status == errSecDuplicateItem ? AxisRemoteCredentialError.conflict : AxisRemoteCredentialError.storageDenied
         }
         try compare(actual, record: record)
-        try record.checkLive(now: clock(), reading: false)
+        try credentialStage(.recordTime) { try record.checkLive(now: clock(), reading: false) }
     }
 
     func forget() throws {
@@ -381,21 +456,30 @@ final class AxisRemoteCredentialsChannel {
                 guard let self, self.lifetime.isActive else {
                     reply(Self.error(.unavailable)); return
                 }
+                // A device-label request is independent of credential storage:
+                // handle it directly and never touch the Keychain.
+                if call.method == "modelLabel" {
+                    guard call.arguments == nil || call.arguments is NSNull else {
+                        reply(Self.error(.invalidInput)); return
+                    }
+                    reply(AxisDeviceModelLabel.current())
+                    return
+                }
                 do {
                     let command = try AxisRemoteCredentialCommand(method: call.method, arguments: call.arguments)
                     let store = self.store, lifetime = self.lifetime
                     self.queue.async {
-                        let result: Result<[String: Any]?, AxisRemoteCredentialError>
+                        let result: Result<[String: Any]?, AxisRemoteCredentialFailure>
                         do {
                             guard lifetime.isActive else { throw AxisRemoteCredentialError.unavailable }
                             result = .success(try store.execute(command))
-                        } catch { result = .failure(AxisRemoteCredentialError.redacted(error)) }
+                        } catch { result = .failure(AxisRemoteCredentialFailure.redacted(error)) }
                         DispatchQueue.main.async {
                             // A retired engine must not receive bearer bytes.
                             guard lifetime.isActive else { reply(Self.error(.unavailable)); return }
                             switch result {
                             case .success(let map): reply(map)
-                            case .failure(let error): reply(Self.error(error))
+                            case .failure(let error): reply(Self.error(error.code, stage: error.stage))
                             }
                         }
                     }
@@ -404,8 +488,8 @@ final class AxisRemoteCredentialsChannel {
         }
     }
 
-    private static func error(_ error: AxisRemoteCredentialError) -> FlutterError {
-        FlutterError(code: error.rawValue, message: nil, details: nil)
+    private static func error(_ error: AxisRemoteCredentialError, stage: AxisRemoteCredentialStage? = nil) -> FlutterError {
+        FlutterError(code: error.rawValue, message: nil, details: stage?.rawValue)
     }
 
     func dispose() {

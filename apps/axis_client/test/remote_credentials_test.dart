@@ -188,6 +188,31 @@ void main() {
         );
         await expectLater(store.load(), throwsA(credentialError(code)));
       }
+      reply = (call) => throw PlatformException(
+        code: 'corrupt',
+        message: fx.token,
+        details: 'metadata_profile',
+      );
+      await expectLater(
+        store.load(),
+        throwsA(
+          isA<RemoteCredentialException>()
+              .having((e) => e.code, 'code', 'corrupt')
+              .having((e) => e.stage, 'safe stage', 'metadata_profile'),
+        ),
+      );
+      reply = (call) =>
+          throw PlatformException(code: 'corrupt', details: fx.token);
+      await expectLater(
+        store.load(),
+        throwsA(
+          isA<RemoteCredentialException>().having(
+            (e) => e.stage,
+            'unknown stage stripped',
+            isNull,
+          ),
+        ),
+      );
       reply = (call) =>
           throw PlatformException(code: fx.token, message: fx.token);
       await expectLater(

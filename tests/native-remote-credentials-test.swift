@@ -10,10 +10,13 @@ private func check(_ ok: @autoclosure () -> Bool, _ label: String) throws {
     guard ok() else { throw Fixture.failed(label) }
 }
 private func denied(_ error: AxisRemoteCredentialError, _ label: String,
-                    _ action: () throws -> Void) throws {
+                    stage: AxisRemoteCredentialStage? = nil, _ action: () throws -> Void) throws {
     do { try action() }
     catch let actual as AxisRemoteCredentialError {
-        try check(actual == error, label); return
+        try check(actual == error && stage == nil, label); return
+    }
+    catch let actual as AxisRemoteCredentialFailure {
+        try check(actual.code == error && (stage == nil || actual.stage == stage), label); return
     }
     throw Fixture.failed(label)
 }
@@ -236,7 +239,7 @@ struct NativeRemoteCredentialTest {
         let bytes = try record.encoded(), otherBytes = try other.encoded()
         let api = FakeAPI(), store = AxisRemoteCredentialStore(api: api, clock: { live })
         api.items = [item(Data([0]))]
-        try denied(.corrupt, "malformed data load") { _ = try store.load() }
+        try denied(.corrupt, "malformed data load", stage: .recordDecode) { _ = try store.load() }
         try denied(.corrupt, "malformed data no overwrite") { try store.save(record) }
         try check(api.deletes.isEmpty && api.adds.isEmpty, "corrupt not deleted")
         try store.forget()
@@ -258,7 +261,7 @@ struct NativeRemoteCredentialTest {
             try check(api.deletes.count == 1, "metadata mismatch never delete")
         }
         api.items = [item(bytes), item(otherBytes, ref: Data([2]))]
-        try denied(.corrupt, "duplicate read") { _ = try store.load() }
+        try denied(.corrupt, "duplicate read", stage: .metadataShape) { _ = try store.load() }
         try denied(.corrupt, "duplicate save") { try store.save(record) }
         try denied(.corrupt, "duplicate forget") { try store.forget() }
         for (status, expected) in [(errSecInteractionNotAllowed, AxisRemoteCredentialError.locked),
@@ -305,7 +308,7 @@ struct NativeRemoteCredentialTest {
         api.plannedReads = [(errSecSuccess, [metadata(item(bytes))]), (errSecSuccess, modified)]
         try denied(.conflict, "metadata changed during read") { _ = try store.load() }
         api.plannedReads = [(errSecSuccess, [metadata(item(bytes))]), (errSecSuccess, [item(bytes)])]
-        try denied(.corrupt, "single read rejects array response") { _ = try store.load() }
+        try denied(.corrupt, "single read rejects array response", stage: .singleShape) { _ = try store.load() }
         for (key, value): (String, Any) in [
             (kSecClass as String, kSecClassInternetPassword),
             (kSecAttrService as String, "unexpected"),
@@ -315,17 +318,22 @@ struct NativeRemoteCredentialTest {
         ] {
             var changed = item(bytes); changed[key] = value
             api.plannedReads = [(errSecSuccess, [metadata(item(bytes))]), (errSecSuccess, changed)]
-            try denied(.corrupt, "single read independently verifies metadata") { _ = try store.load() }
+            let stage: AxisRemoteCredentialStage = key == kSecAttrAccessible as String ? .accessibilityMismatch
+                : key == kSecAttrSynchronizable as String ? .syncUnexpected : .singleProfile
+            try denied(.corrupt, "single read independently verifies metadata", stage: stage) { _ = try store.load() }
         }
         var absentSync = item(bytes); absentSync.removeValue(forKey: kSecAttrSynchronizable as String)
         api.plannedReads = [(errSecSuccess, [metadata(absentSync)])]
-        try denied(.corrupt, "no proof of nonsync metadata") { _ = try store.load() }
+        try denied(.corrupt, "no proof of nonsync metadata", stage: .syncMissing) { _ = try store.load() }
+        var invalidSync = item(bytes); invalidSync[kSecAttrSynchronizable as String] = 0
+        api.plannedReads = [(errSecSuccess, [metadata(invalidSync)])]
+        try denied(.corrupt, "non-boolean sync flag", stage: .syncInvalid) { _ = try store.load() }
         api.plannedReads = [(errSecSuccess, [item(bytes)])]
         try denied(.corrupt, "unexpected secret/ref in metadata result") { _ = try store.load() }
         var changedGroup = item(bytes); changedGroup[kSecAttrAccessGroup as String] = "SYNTHETIC.other"
         api.plannedReads = [(errSecSuccess, [metadata(item(bytes))]), (errSecSuccess, item(bytes)),
                             (errSecSuccess, [metadata(changedGroup)])]
-        try denied(.conflict, "group changed before final enumeration") { _ = try store.load() }
+        try denied(.conflict, "group changed before final enumeration", stage: .metadataChanged) { _ = try store.load() }
         let beforeDelete = api.deletes.count
         api.plannedReads = readCycle(item(bytes)) + readCycle(item(otherBytes, ref: Data([2])))
         try denied(.conflict, "changed before delete") { try store.forget() }
@@ -345,6 +353,13 @@ struct NativeRemoteCredentialTest {
     }
 
     static func main() throws {
+        try check(AxisDeviceModelLabel.label(machine: "iPhone16,2") == "iPhone 15 Pro Max", "exact Apple profile label")
+        try check(AxisDeviceModelLabel.label(machine: "iPhone16,1") == "iPhone 15 Pro", "distinct phone model")
+        try check(AxisDeviceModelLabel.label(machine: "iPhone10,3") == "iPhone X", "represented model alias")
+        try check(AxisDeviceModelLabel.label(machine: "iPhone99,999") == "iPhone", "unknown model generic")
+        try check(AxisDeviceModelLabel.label(machine: "iPad99,1") == "iPad", "unknown iPad generic")
+        try check(AxisDeviceModelLabel.label(machine: "arm64") == "iPhone", "simulator arch not exposed")
+        print("Display-only device model mapping: PASS")
         try schema()
         try normal()
         try corruptionAndRace()

@@ -43,9 +43,11 @@ final class _Credentials implements RemoteCredentialsStore {
   RemoteCredentialRecord? record;
   int loads = 0, saves = 0, forgets = 0;
   bool failSave = false;
+  Object? loadError;
   @override
   Future<RemoteCredentialRecord?> load() async {
     loads++;
+    if (loadError case final error?) throw error;
     return record;
   }
 
@@ -321,6 +323,7 @@ final class _Fixture {
     );
     await tester.pumpAndSettle();
     if (remember) {
+      await tester.ensureVisible(find.byKey(const ValueKey('remote-remember')));
       await tester.tap(find.byKey(const ValueKey('remote-remember')));
       await tester.pumpAndSettle();
     }
@@ -817,6 +820,199 @@ void main() {
   );
 
   testWidgets(
+    'reopen prioritizes saved authorization without reading it automatically',
+    (tester) async {
+      final fixture = _Fixture();
+      await fixture.pump(tester);
+      await fixture.pair(tester, remember: true);
+      expect(fixture.credentials.saves, 1);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpAndSettle();
+      await fixture.pump(tester);
+      final saved = find.byKey(const ValueKey('remote-restore-saved'));
+      expect(saved.hitTestable(), findsOneWidget);
+      expect(
+        tester.getTopLeft(saved).dy,
+        lessThan(
+          tester.getTopLeft(find.byKey(const ValueKey('remote-scan-qr'))).dy,
+        ),
+      );
+      expect(fixture.credentials.loads, 0);
+      await tester.tap(saved);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('composer')), findsOneWidget);
+      expect(fixture.credentials.loads, 1);
+      expect(fixture.credentials.saves, 1);
+      expect(
+        fixture.wire.calls.where((c) => c.path == f.pairPath),
+        hasLength(1),
+      );
+      expect(fixture.credentials.forgets, 0);
+    },
+  );
+
+  testWidgets(
+    'saved-authorization local errors stay categorized, visible, and never pair or clear storage',
+    (tester) async {
+      final fixture = _Fixture();
+      await fixture.pump(tester);
+      final saved = find.byKey(const ValueKey('remote-restore-saved'));
+      final notice = find.byKey(const ValueKey('remote-connection-notice'));
+      final cases = {
+        'expired': '已过期',
+        'locked': '钥匙串当前被锁定',
+        'conflict': '记录发生冲突',
+        'corrupt': '记录格式或安全属性',
+        'unavailable': '钥匙串暂不可用',
+        'storage_denied': '钥匙串读取失败',
+      };
+      for (final entry in cases.entries) {
+        fixture.credentials.loadError = RemoteCredentialException(entry.key);
+        await tester.tap(saved);
+        await tester.pumpAndSettle();
+        expect(notice.hitTestable(), findsOneWidget);
+        expect(tester.widget<Text>(notice).data, contains(entry.value));
+        expect(fixture.wire.calls, isEmpty);
+        expect(fixture.credentials.forgets, 0);
+        expect(fixture.credentials.saves, 0);
+      }
+      fixture.credentials.loadError = null;
+      await tester.tap(saved);
+      await tester.pumpAndSettle();
+      expect(tester.widget<Text>(notice).data, contains('没有已保存授权'));
+      expect(fixture.credentials.loads, cases.length + 1);
+      expect(fixture.wire.calls, isEmpty);
+      fixture.credentials.loadError = const RemoteCredentialException(
+        'corrupt',
+        stage: 'metadata_profile',
+      );
+      await tester.tap(saved);
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<Text>(notice).data,
+        contains('诊断阶段：metadata_profile'),
+      );
+      fixture.credentials.loadError = RemoteCredentialException(
+        'corrupt',
+        stage: f.token,
+      );
+      await tester.tap(saved);
+      await tester.pumpAndSettle();
+      expect(tester.widget<Text>(notice).data, isNot(contains(f.token)));
+      expect(fixture.wire.calls, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'saved restore preflight failure and bearer rejection do not send pair or replace stored record',
+    (tester) async {
+      final fixture = _Fixture();
+      await fixture.pump(tester);
+      await fixture.pair(tester, remember: true);
+      final retained = fixture.credentials.record;
+      await tester.tap(find.byKey(const ValueKey('remote-disconnect')));
+      await tester.pumpAndSettle();
+      final original = fixture.wire.onRequest!;
+      final saved = find.byKey(const ValueKey('remote-restore-saved'));
+      final notice = find.byKey(const ValueKey('remote-connection-notice'));
+      fixture.wire.onRequest = (call) => call.path == f.identityPath
+          ? throw const RemoteTransportException('trust_denied')
+          : original(call);
+      final before = fixture.wire.calls.length;
+      await tester.tap(saved);
+      await tester.pumpAndSettle();
+      expect(tester.widget<Text>(notice).data, contains('无法验证 Mac 的加密身份'));
+      expect(
+        fixture.wire.calls.skip(before).every((c) => c.bearer == null),
+        isTrue,
+      );
+      fixture.wire.onRequest = (call) => call.path.startsWith(f.statePath)
+          ? f.jsonReply(401, {'error': 'unauthorized'})
+          : original(call);
+      await tester.tap(saved);
+      await tester.pumpAndSettle();
+      expect(tester.widget<Text>(notice).data, contains('Mac 拒绝原授权'));
+      expect(fixture.credentials.record, retained);
+      expect(fixture.credentials.forgets, 0);
+      expect(fixture.credentials.saves, 1);
+      expect(
+        fixture.wire.calls.where((c) => c.path == f.pairPath),
+        hasLength(1),
+      );
+    },
+  );
+
+  testWidgets(
+    'native model label is editable, sent only on explicit new pairing, and never loads credentials',
+    (tester) async {
+      const channel = MethodChannel('axis/remote-credentials');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final calls = <MethodCall>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call);
+        return 'iPhone 15 Pro Max';
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      final fixture = _Fixture();
+      await fixture.pump(tester);
+      final name = find.byKey(const ValueKey('remote-device-name'));
+      await tester.ensureVisible(name);
+      expect(
+        tester.widget<TextField>(name).controller!.text,
+        'iPhone 15 Pro Max',
+      );
+      expect(calls.single.method, 'modelLabel');
+      expect(calls.single.arguments, isNull);
+      expect(fixture.credentials.loads, 0);
+      expect(fixture.wire.calls, isEmpty);
+      await fixture.pair(tester);
+      final pair = fixture.wire.calls.where((c) => c.path == f.pairPath).single;
+      expect(
+        (jsonDecode(utf8.decode(pair.body!)) as Map)['name'],
+        'iPhone 15 Pro Max',
+      );
+      expect(fixture.credentials.saves, 0);
+      final ending = tester
+          .widget<Text>(find.byKey(const ValueKey('remote-auth-ending')))
+          .data!;
+      expect(
+        ending,
+        contains('授权尾号 …${f.actor.substring(f.actor.length - 6)}'),
+      );
+      expect(ending, isNot(contains(f.actor)));
+      expect(ending, isNot(contains(f.token)));
+      expect(
+        find.byKey(const ValueKey('remote-auth-ending')).hitTestable(),
+        findsOneWidget,
+      );
+    },
+  );
+
+  testWidgets(
+    'late native model result never overwrites manually edited label',
+    (tester) async {
+      const channel = MethodChannel('axis/remote-credentials');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final gate = Completer<String>();
+      messenger.setMockMethodCallHandler(channel, (_) => gate.future);
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      final fixture = _Fixture();
+      await fixture.pump(tester);
+      final name = find.byKey(const ValueKey('remote-device-name'));
+      await tester.ensureVisible(name);
+      await tester.enterText(name, '工作手机');
+      await tester.pump();
+      gate.complete('iPhone 15 Pro Max');
+      await tester.pumpAndSettle();
+      expect(tester.widget<TextField>(name).controller!.text, '工作手机');
+      expect(fixture.credentials.loads, 0);
+      expect(fixture.wire.calls, isEmpty);
+    },
+  );
+
+  testWidgets(
     'remember requires explicit opt-in; disconnect does not auto-load, saved restore explicit',
     (tester) async {
       final fixture = _Fixture();
@@ -848,6 +1044,7 @@ void main() {
         _inviteText,
       );
       await tester.pumpAndSettle();
+      await tester.ensureVisible(find.byKey(const ValueKey('remote-remember')));
       await tester.tap(find.byKey(const ValueKey('remote-remember')));
       await tester.pumpAndSettle();
       await tester.ensureVisible(find.byKey(const ValueKey('remote-pair')));
