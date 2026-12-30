@@ -77,3 +77,5 @@
 - [发行流程](docs/RELEASE-PROCESS.md)：实装 Bundle.main 版本与构建、封装渠道/源码可选；v0.0.NNNN与0.0.N+N严格一致。只手动检查，实际无可信发布渠道。Ed25519 canonical manifest、签名中英更新说明、minOS/新/当前/不支持/未知，当前必须同源码修订，禁止静默下载或升级。根Node1、Swift离线签名、Flutter13、两PBX lint与analyze。未签名发行、联网、安装，版本仍0.0.1+1；先过原生AX。
 
 - 18:40 Host helper 版号与父包/Node一致前置门完毕；实际旧安装helper原样，下一次生成候选时生效。根5/5临时合成。
+
+- 18:41 版本专项实际Mac Debug/iOS Simulator候选编译成功；隔离真实父包及内嵌helper同版本、strict/deep签名过，无运行库。原生AX合成验证另行进行，未安装/发布。
