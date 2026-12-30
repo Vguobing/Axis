@@ -64,9 +64,9 @@ void main() {
       value: const AxisAppearance(themeMode: ThemeMode.light, english: true),
     );
     await showApp(tester, store);
-    expect(find.text('Connect host'), findsOneWidget);
+    expect(find.text('Connect to Axis'), findsOneWidget);
     expect(
-      Theme.of(tester.element(find.text('Connect host'))).brightness,
+      Theme.of(tester.element(find.text('Connect to Axis'))).brightness,
       Brightness.light,
     );
     expect(store.started, isEmpty);
@@ -80,14 +80,14 @@ void main() {
     await showApp(tester, store);
     await tester.tap(find.text('EN'));
     await tester.pumpAndSettle();
-    expect(find.text('Connect host'), findsOneWidget);
+    expect(find.text('Connect to Axis'), findsOneWidget);
     gate.complete(
       const AxisAppearance(themeMode: ThemeMode.light, english: false),
     );
     await tester.pumpAndSettle();
-    expect(find.text('Connect host'), findsOneWidget);
+    expect(find.text('Connect to Axis'), findsOneWidget);
     expect(
-      Theme.of(tester.element(find.text('Connect host'))).brightness,
+      Theme.of(tester.element(find.text('Connect to Axis'))).brightness,
       Brightness.dark,
     );
     expect(store.saved.single.english, true);
@@ -103,7 +103,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('中文'));
     await tester.pumpAndSettle();
-    expect(find.text('连接主机'), findsOneWidget);
+    expect(find.text('连接天枢'), findsOneWidget);
     expect(store.started.length, 1);
     gate.complete();
     await tester.pumpAndSettle();
@@ -158,7 +158,7 @@ void main() {
       expect(store.saved.last, const AxisAppearance());
       await tester.tap(find.widgetWithText(FilledButton, '完成'));
       await tester.pumpAndSettle();
-      expect(find.text('连接主机'), findsOneWidget);
+      expect(find.text('连接天枢'), findsOneWidget);
       expect(tester.takeException(), isNull);
       await closeApp(tester);
     },

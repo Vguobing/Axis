@@ -11,6 +11,7 @@ import 'approval_presentation.dart';
 import 'axis_theme.dart';
 import 'conversation_export.dart';
 import 'conversation_export_flow.dart';
+import 'connection_presentation.dart';
 import 'local_model_status.dart';
 import 'mutation_recovery.dart';
 import 'outbox.dart';
@@ -258,8 +259,34 @@ class _AxisHomeState extends State<AxisHome> {
   static const preferencesChannel = MethodChannel('axis/preferences');
   static const localHostChannel = MethodChannel('axis/local-host');
   static const credentialChannel = MethodChannel('axis/credential');
-  bool rememberedCredential = false;
+  RememberedAuthorizationEvidence _remembered =
+      RememberedAuthorizationEvidence.checking;
+  bool get rememberedCredential =>
+      _remembered == RememberedAuthorizationEvidence.found;
+  ConnectionPhase _connectionPhase = ConnectionPhase.idle;
+  ConnectionIssueKind? _connectionIssue;
+  final _connectionFeedbackAnchor = GlobalKey();
+  void _showConnectionIssue(ConnectionIssueKind issue) {
+    if (!mounted) return;
+    setState(() => _connectionIssue = issue);
+    if (MediaQuery.sizeOf(context).width >= 500) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || snapshot != null || _connectionIssue != issue) return;
+      final anchor = _connectionFeedbackAnchor.currentContext;
+      if (anchor != null) {
+        unawaited(Scrollable.ensureVisible(anchor, alignment: 0.1));
+      }
+    });
+  }
+
+  bool credentialNoticeInformational = false;
   String credentialNotice = '';
+  void _setConnectionPhase(ConnectionPhase value) {
+    if (mounted && _connectionPhase != value) {
+      setState(() => _connectionPhase = value);
+    }
+  }
+
   int credentialStatusGeneration = 0;
   bool recoverySupported = false, historySupported = false;
   bool get durableRequired =>
@@ -623,16 +650,16 @@ class _AxisHomeState extends State<AxisHome> {
   Future<void> updateRememberedStatus() async {
     if (!nativeRemember) return;
     final generation = ++credentialStatusGeneration;
-    bool saved = false;
+    var evidence = RememberedAuthorizationEvidence.unknown;
     try {
-      saved =
-          await credentialChannel.invokeMethod<bool>('rememberedStatus') ??
-          false;
+      evidence = rememberedEvidence(
+        await credentialChannel.invokeMethod<Object?>('rememberedStatus'),
+      );
     } catch (_) {
-      /* Older native plugin: continue with manual login. */
+      /* Older native plugin: evidence unknown; explicit manual login remains. */
     }
     if (mounted && generation == credentialStatusGeneration) {
-      setState(() => rememberedCredential = saved);
+      setState(() => _remembered = evidence);
     }
   }
 
@@ -675,62 +702,116 @@ class _AxisHomeState extends State<AxisHome> {
     _ => tr('本机文件授权未完成。', 'Local file authorization did not complete.'),
   };
 
-  void presentCredentialOutcome(Json? status, bool committed) {
+  void presentCredentialOutcome(
+    Json? status,
+    bool committed,
+    ConnectionCredentialSource source,
+  ) {
     if (!mounted) return;
     final state = status?['state'];
     setState(() {
-      if (!committed || state == 'save_failed') {
+      credentialNoticeInformational = false;
+      if (state == 'save_failed') {
         credentialNotice =
             '${tr('已连接，但没有记住本机令牌文件。', 'Connected, but the local token file was not remembered.')} ${credentialReason(status?['reason'])}';
+      } else if (!committed) {
+        credentialNotice = tr(
+          '已连接；记住授权的结果暂无法确认，不影响本次连接。',
+          'Connected; the saved-authorization outcome is unconfirmed. This connection is not affected.',
+        );
       } else if (state == 'restore_failed') {
+        credentialNotice =
+            '${tr('已连接；原授权未能恢复，下次请重新选择文件。', 'Connected; the previous authorization was not restored. Choose the file again next time.')} ${credentialReason(status?['reason'])}';
+      } else if (rememberedCredential && state == 'saved') {
+        credentialNoticeInformational = true;
+        credentialNotice = source == ConnectionCredentialSource.remembered
+            ? tr(
+                '✓ 已记住本机令牌文件授权；本次已恢复，下次仍会核验。',
+                '✓ Saved local token file authorization restored. It will be verified again next time.',
+              )
+            : tr(
+                '✓ 检测到已记住本机令牌文件授权记录；下次连接仍会核验。',
+                '✓ Saved local token file authorization record found. It will be verified again next time.',
+              );
+      } else if (state == 'not_requested' ||
+          (state == 'none' &&
+              _remembered == RememberedAuthorizationEvidence.notFound)) {
+        credentialNoticeInformational = true;
         credentialNotice = tr(
-          '已连接；原授权未能恢复，下次请重新选择并记住。',
-          'Connected; previous authorization could not be restored. Choose and remember again next time.',
-        );
-      } else if (rememberedCredential && (state == 'saved' || state == null)) {
-        credentialNotice = tr(
-          '✓ 已记住本机令牌文件授权；下次只需点击连接。',
-          '✓ Local token file authorization remembered. Next time, just click Connect.',
-        );
-      } else if (state == 'not_requested' || !rememberedCredential) {
-        credentialNotice = tr(
-          '本次为单次连接，未记住文件。下次可明确选择「选择并记住文件」。',
-          'This connection is one-time. Next time choose “Choose and remember local token file…” if desired.',
+          '本次连接未记住令牌文件。下次连接可主动选择并记住文件。',
+          'This connection did not remember the token file. You can explicitly choose to remember the file next time.',
         );
       } else {
-        credentialNotice = '';
+        credentialNotice = tr(
+          '已连接；本机授权保存状态未确认。下次连接仍需核验。',
+          'Connected; saved authorization is unconfirmed. It will be verified next time.',
+        );
       }
     });
   }
 
   Future<void> forgetRememberedCredential() async {
-    if (!nativeRemember || busy) return;
+    if (!nativeRemember || busy || !rememberedCredential || api != null) return;
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(tr('取消记住本机授权？', 'Forget local authorization?')),
+        content: Text(
+          tr(
+            '只移除天枢保存的只读授权记录，不删除令牌文件，也不撤销手机授权。下次连接需要重新授权。',
+            'Remove only Axis’s remembered read-only authorization record. This does not delete the token file or revoke a phone. Authorization will be needed next time.',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text(tr('取消', 'Cancel')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(tr('取消记住', 'Forget')),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true ||
+        !mounted ||
+        busy ||
+        !nativeRemember ||
+        !rememberedCredential ||
+        api != null) {
+      return;
+    }
     try {
       final forgotten = await credentialChannel.invokeMethod<bool>(
         'forgetRemembered',
       );
       await updateRememberedStatus();
       if (mounted) {
-        setState(
-          () => credentialNotice = forgotten == true
+        setState(() {
+          credentialNoticeInformational =
+              forgotten == true &&
+              _remembered == RememberedAuthorizationEvidence.notFound;
+          credentialNotice = credentialNoticeInformational
               ? tr(
-                  '已取消记住令牌文件；下次连接需重新授权。',
-                  'Forgot remembered token file; authorize again next time.',
+                  '已取消记住本机授权；下次连接需重新授权。',
+                  'Forgot local authorization; authorize again next time.',
                 )
               : tr(
-                  '无法移除本地授权，请重试。',
-                  'Could not remove local authorization. Retry.',
-                ),
-        );
+                  '未能确认本机授权记录已移除，请手动核实。',
+                  'Could not confirm removal of the local authorization record. Verify it manually.',
+                );
+        });
       }
     } catch (_) {
       if (mounted) {
-        setState(
-          () => credentialNotice = tr(
-            '无法移除本地授权。',
-            'Could not remove local authorization.',
-          ),
-        );
+        setState(() {
+          credentialNoticeInformational = false;
+          credentialNotice = tr(
+            '未能确认本机授权记录已移除。',
+            'Could not confirm removal of the local authorization record.',
+          );
+        });
       }
     }
   }
@@ -768,21 +849,8 @@ class _AxisHomeState extends State<AxisHome> {
     }
   }
 
-  String get hostLaunchHint => switch (localHostState) {
-    'requesting' => tr('正在请求启动本地主机…', 'Requesting local host startup…'),
-    'requested' => tr(
-      '已请求启动本地主机。连接时将先核验其身份；不会自动发送令牌。',
-      'Local host startup requested. The identity will be checked before sending credentials.',
-    ),
-    'launch_failed' || 'invalid_helper' => tr(
-      '本机启动器不可用。请按项目指南重新安装。',
-      'Local launcher unavailable. Reinstall using the project guide.',
-    ),
-    _ => tr(
-      '开发版本可通过项目启动脚本启动主机。本地令牌不是 API Key。',
-      'Development builds can start the host using the project script. The local token is not an API key.',
-    ),
-  };
+  String get hostLaunchHint =>
+      hostLaunchEvidence(localHostState, widget.english).detail;
 
   Future<void> openPreferences() async {
     if (!mounted ||
@@ -1198,17 +1266,27 @@ class _AxisHomeState extends State<AxisHome> {
     if (busy || api != null) return;
     final endpoint = address.text, deviceName = name.text;
     final usePairing = pairing;
-    // Keep the connection input semantics stable on macOS; move focus
-    // to the persistent Connect button before starting network work.
     connectFocus.requestFocus();
     await WidgetsBinding.instance.endOfFrame;
     if (!mounted || busy) return;
+    setState(() {
+      _connectionIssue = null;
+      _connectionPhase = ConnectionPhase.endpoint;
+      credentialNotice = '';
+      credentialNoticeInformational = false;
+      message = '';
+    });
     await guarded(() async {
-      final target = widget.apiFactory(endpoint);
-      bool nativeCommit = false;
+      AxisApi? target;
+      bool nativeCommit = false, paired = false;
+      var source = ConnectionCredentialSource.none;
       try {
-        // Do not ask the person for a secret when the local service is absent.
-        final health = await target.health();
+        final current = widget.apiFactory(endpoint);
+        target = current;
+        _setConnectionPhase(ConnectionPhase.health);
+        // Public health checks compatibility, not trust. No token read until
+        // explicit Connect and this check have succeeded.
+        final health = await current.health();
         if (health['protocol'] != 1 || health['mode'] != 'local-demo-marker') {
           throw const FormatException('Wrong protocol');
         }
@@ -1224,23 +1302,23 @@ class _AxisHomeState extends State<AxisHome> {
           );
         }
         if (!mounted) {
-          target.close();
+          current.close();
           return;
         }
+        _setConnectionPhase(ConnectionPhase.credential);
         String? input;
         if (widget.useNativeCredential) {
           final provider = widget.credentialProvider;
           if (provider != null) {
             input = await provider(usePairing);
+            source = ConnectionCredentialSource.prompt;
           } else {
             final options = {
               'pairing': usePairing,
               'english': widget.english,
               'managed': widget.requireManagedHostProof,
-              'endpoint': target.base.toString(),
+              'endpoint': current.base.toString(),
             };
-            // Only after the user explicitly presses Connect and health is
-            // compatible. The native side checks its sealed runtime path.
             if (nativeRemember && !usePairing) {
               try {
                 input = await credentialChannel.invokeMethod<String>(
@@ -1248,42 +1326,62 @@ class _AxisHomeState extends State<AxisHome> {
                   options,
                 );
               } catch (_) {
-                /* fall back to an explicit prompt */
+                /* Fall back only to the original explicit prompt. */
+              }
+              if (input != null && input.trim().isNotEmpty) {
+                source = ConnectionCredentialSource.remembered;
               }
               await updateRememberedStatus();
               if (input == null && mounted) {
                 final state = await credentialAuthorizationStatus();
                 if (state?['state'] == 'restore_failed' && mounted) {
-                  setState(
-                    () => credentialNotice =
-                        '${tr('原授权无法恢复，需重新选择。', 'Previous authorization could not be restored; choose again.')} ${credentialReason(state?['reason'])}',
-                  );
+                  setState(() {
+                    credentialNoticeInformational = false;
+                    credentialNotice =
+                        '${tr('原授权无法恢复，需重新选择。', 'Previous authorization could not be restored; choose again.')} ${credentialReason(state?['reason'])}';
+                  });
                 }
               }
             }
-            input ??= await credentialChannel.invokeMethod<String>(
-              'prompt',
-              options,
-            );
+            if (!mounted) {
+              current.close();
+              return;
+            }
+            if (input == null) {
+              input = await credentialChannel.invokeMethod<String>(
+                'prompt',
+                options,
+              );
+              source = ConnectionCredentialSource.prompt;
+            }
           }
         } else {
           input = credential.text;
+          source = ConnectionCredentialSource.manual;
         }
         if (input == null || input.trim().isEmpty || !mounted) {
-          target.close();
+          current.close();
+          _showConnectionIssue(ConnectionIssueKind.authorizationNotProvided);
           return;
         }
         if (usePairing) {
-          await target.pair(input, deviceName);
+          _setConnectionPhase(ConnectionPhase.pairSubmit);
+          await current.pair(input, deviceName);
+          paired = true;
         } else {
-          // For installed normal apps, public health is not a trust signal.
+          _setConnectionPhase(ConnectionPhase.proof);
           if (widget.requireManagedHostProof) {
-            await target.verifyAdminHost(input, health);
+            await current.verifyAdminHost(input, health);
           }
-          target.setToken(input);
+          current.setToken(input);
         }
+        if (!mounted) {
+          current.close();
+          return;
+        }
+        _setConnectionPhase(ConnectionPhase.authenticatedSync);
         api?.close();
-        api = target;
+        api = current;
         recoverySupported = (health['capabilities'] as List? ?? []).contains(
           'request-recovery-v1',
         );
@@ -1292,11 +1390,11 @@ class _AxisHomeState extends State<AxisHome> {
         );
         selectedSessionId = null;
         pending.clear();
-        await sync(target);
-        await loadAndReconcileOutbox(target);
+        await sync(current);
+        _setConnectionPhase(ConnectionPhase.recovery);
+        await loadAndReconcileOutbox(current);
         if (nativeRemember && !usePairing) {
-          // Persistence is optional and cannot turn a successful login into a
-          // failure. Commit only after authenticated state has been obtained.
+          _setConnectionPhase(ConnectionPhase.remember);
           try {
             nativeCommit =
                 await credentialChannel.invokeMethod<bool>(
@@ -1305,16 +1403,21 @@ class _AxisHomeState extends State<AxisHome> {
                 true;
             await updateRememberedStatus();
             final status = await credentialAuthorizationStatus();
-            presentCredentialOutcome(status, nativeCommit);
+            presentCredentialOutcome(status, nativeCommit, source);
           } on MissingPluginException {
-            /* legacy native build */
+            presentCredentialOutcome(null, false, source);
           } catch (_) {
-            presentCredentialOutcome(null, false);
+            presentCredentialOutcome(null, false, source);
           }
         }
-      } catch (_) {
-        target.close();
-        if (api == target) {
+      } catch (error) {
+        final issue = classifyConnectionIssue(
+          _connectionPhase,
+          error,
+          paired: paired,
+        );
+        target?.close();
+        if (target != null && api == target) {
           localModels.clear();
           _invalidateNativeExport();
           api = null;
@@ -1324,6 +1427,7 @@ class _AxisHomeState extends State<AxisHome> {
           historySupported = false;
           outbox.reset();
         }
+        _showConnectionIssue(issue);
         rethrow;
       } finally {
         if (nativeRemember && !nativeCommit) {
@@ -1331,6 +1435,7 @@ class _AxisHomeState extends State<AxisHome> {
             await credentialChannel.invokeMethod<void>('discardRemembered');
           } catch (_) {}
         }
+        _setConnectionPhase(ConnectionPhase.idle);
       }
     });
   }
@@ -1356,6 +1461,8 @@ class _AxisHomeState extends State<AxisHome> {
       expiry = null;
       message = '';
       credentialNotice = '';
+      credentialNoticeInformational = false;
+      _connectionIssue = null;
     });
   }
 
@@ -2012,61 +2119,243 @@ class _AxisHomeState extends State<AxisHome> {
   Widget panel(Widget child) => Card(
     child: Padding(padding: const EdgeInsets.all(16), child: child),
   );
-  Widget connectPanel() {
+  Widget _connectionStatusRow({
+    required IconData icon,
+    required String title,
+    required String status,
+    required String detail,
+    Widget? action,
+  }) {
     final theme = Theme.of(context), colors = theme.colorScheme;
+    final content = Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Icon(icon, size: 19, color: colors.onSurfaceVariant),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(title, style: theme.textTheme.titleSmall),
+              const SizedBox(height: 3),
+              Text(status, style: theme.textTheme.bodyMedium),
+              const SizedBox(height: 3),
+              Text(detail, style: theme.textTheme.bodySmall),
+            ],
+          ),
+        ),
+      ],
+    );
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 10),
+      child: LayoutBuilder(
+        builder: (ctx, constraints) {
+          if (action == null) return content;
+          if (constraints.maxWidth < 350 ||
+              MediaQuery.textScalerOf(ctx).scale(14) > 18) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                content,
+                const SizedBox(height: 5),
+                Align(alignment: Alignment.centerRight, child: action),
+              ],
+            );
+          }
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(child: content),
+              const SizedBox(width: 8),
+              action,
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _connectionIssuePanel(ConnectionIssueKind issue) {
+    final theme = Theme.of(context),
+        colors = theme.colorScheme,
+        copy = connectionIssueCopy(issue, widget.english);
+    return Semantics(
+      liveRegion: true,
+      child: Container(
+        key: const ValueKey('axis-connection-feedback'),
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: colors.surfaceContainer,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(
+            color: copy.neutral
+                ? colors.outlineVariant
+                : colors.error.withValues(alpha: .5),
+          ),
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Icon(
+              copy.neutral
+                  ? Icons.info_outline_rounded
+                  : Icons.warning_amber_rounded,
+              color: copy.neutral ? colors.onSurfaceVariant : colors.error,
+              size: 19,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    copy.title,
+                    style: theme.textTheme.titleSmall?.copyWith(
+                      color: copy.neutral ? colors.onSurface : colors.error,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(copy.detail, style: theme.textTheme.bodySmall),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _connectPrimary() => FilledButton.icon(
+    key: const ValueKey('axis-connect-primary'),
+    focusNode: connectFocus,
+    onPressed: busy || api != null ? null : () => unawaited(connect()),
+    icon: Icon(busy ? Icons.sync : Icons.arrow_forward, size: 18),
+    label: Text(
+      api != null
+          ? tr('已连接', 'Connected')
+          : busy
+          ? tr('连接中', 'Connecting')
+          : tr('连接', 'Connect'),
+    ),
+  );
+
+  Widget connectPanel({bool includePrimary = true}) {
+    final theme = Theme.of(context), colors = theme.colorScheme;
+    final disconnected = api == null;
     final showOptions =
-        !nativeRemember || pairing || showConnectionOptions || api != null;
+        !nativeRemember || pairing || showConnectionOptions || !disconnected;
+    final showLauncher =
+        disconnected &&
+        Platform.isMacOS &&
+        widget.useNativeCredential &&
+        widget.autoLaunchLocalHost;
+    final host = hostLaunchEvidence(localHostState, widget.english);
     return panel(
       Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          section(
-            tr('连接主机', 'Connect host'),
-            tr(
-              '由本地主机保管会话、权限与执行记录。',
-              'Your local host owns conversations, permissions and execution records.',
-            ),
-          ),
-          if (nativeRemember && api == null && !pairing)
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(8),
-                color: colors.surfaceContainer,
+          if (disconnected) ...[
+            Align(
+              alignment: Alignment.centerLeft,
+              child: Image.asset(
+                'assets/axis_mark.png',
+                width: 42,
+                height: 42,
+                excludeFromSemantics: true,
               ),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Icon(
-                    rememberedCredential
-                        ? Icons.verified_user_outlined
-                        : Icons.lock_outline,
-                    color: colors.primary,
-                    size: 19,
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Text(
-                      rememberedCredential
-                          ? tr(
-                              '已找到本机文件授权，点击连接后会再次核验。',
-                              'Remembered file authorization found; Connect verifies it before use.',
-                            )
-                          : tr(
-                              '第一次连接时，可选择并记住本机令牌文件。令牌原文不保存。',
-                              'On first connection, you can choose and remember the local token file. Token text is not stored.',
-                            ),
+            ),
+            const SizedBox(height: 12),
+            Text(
+              tr('连接天枢', 'Connect to Axis'),
+              style: theme.textTheme.headlineSmall?.copyWith(
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              tr(
+                '连接本地主机，打开项目、会话与审批。',
+                'Connect to your local host to open projects, conversations and approvals.',
+              ),
+              style: theme.textTheme.bodyMedium,
+            ),
+            const SizedBox(height: 12),
+          ] else
+            section(
+              tr('主机连接', 'Host connection'),
+              tr(
+                '连接状态由实际主机记录核实。',
+                'Connection state is verified against host records.',
+              ),
+            ),
+          if (showLauncher) ...[
+            _connectionStatusRow(
+              icon: Icons.computer_outlined,
+              title: tr('本地主机', 'Local host'),
+              status: host.title,
+              detail: host.detail,
+              action: TextButton(
+                key: const ValueKey('axis-connect-launch-host'),
+                onPressed: launchBusy || busy ? null : launchLocalHost,
+                child: Text(
+                  localHostState == 'requested'
+                      ? tr('再次请求启动', 'Request startup again')
+                      : tr('启动本地主机', 'Start local host'),
+                ),
+              ),
+            ),
+            const Divider(height: 1),
+          ],
+          if (disconnected && nativeRemember && !pairing) ...[
+            _connectionStatusRow(
+              icon: rememberedCredential
+                  ? Icons.verified_user_outlined
+                  : Icons.lock_outline,
+              title: tr('本机授权', 'Local authorization'),
+              status: rememberedEvidenceLabel(_remembered, widget.english),
+              detail: rememberedEvidenceDetail(_remembered, widget.english),
+            ),
+            if (!rememberedCredential)
+              Container(
+                padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+                decoration: BoxDecoration(
+                  color: colors.surfaceContainer,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      tr('第一次连接？', 'First connection?'),
+                      style: theme.textTheme.titleSmall,
+                    ),
+                    const SizedBox(height: 5),
+                    Text(
+                      tr(
+                        '令牌是天枢的本机授权凭证，不是电脑密码或模型 API Key。',
+                        'The local token authorizes Axis only. It is not your computer password or a model API key.',
+                      ),
                       style: theme.textTheme.bodySmall,
                     ),
-                  ),
-                ],
+                    const SizedBox(height: 6),
+                    Text(
+                      tr(
+                        '点击连接后，若系统窗口提供「选择本机令牌文件…」，请选择 admin-token 文件。仅本次使用或主动记住均可；天枢不保存令牌文本。若无文件选项，请核对安装。',
+                        'After Connect, if the system prompt offers “Choose local token file…”, select admin-token. Choose once or explicitly remember it; Axis does not store token text. If unavailable, check this installation.',
+                      ),
+                      style: theme.textTheme.bodySmall,
+                    ),
+                  ],
+                ),
               ),
-            ),
-          if (nativeRemember && api == null) ...[
-            const SizedBox(height: 8),
+            const SizedBox(height: 7),
+          ],
+          if (nativeRemember && disconnected)
             Align(
               alignment: Alignment.centerLeft,
               child: TextButton.icon(
+                key: const ValueKey('axis-connection-options'),
                 onPressed: busy || pairing
                     ? null
                     : () => setState(
@@ -2079,33 +2368,38 @@ class _AxisHomeState extends State<AxisHome> {
                 label: Text(
                   tr('连接选项 · 主机与配对', 'Connection options · host and pairing'),
                 ),
+                style: TextButton.styleFrom(
+                  foregroundColor: colors.onSurfaceVariant,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 3,
+                    vertical: 4,
+                  ),
+                ),
               ),
             ),
-          ],
-          if (!showOptions)
-            Text(
-              '${tr('主机', 'Host')}: ${address.text}',
-              style: theme.textTheme.bodySmall,
-            ),
           if (showOptions) ...[
+            const SizedBox(height: 8),
             TextField(
               controller: address,
+              readOnly: busy || !disconnected,
               keyboardType: TextInputType.url,
               decoration: InputDecoration(
                 labelText: tr('主机地址', 'Host address'),
                 prefixIcon: const Icon(Icons.computer_outlined, size: 18),
               ),
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: 7),
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
               value: pairing,
-              onChanged: busy || api != null
+              onChanged: busy || !disconnected
                   ? null
                   : (v) => setState(() {
                       pairing = v;
                       credential.clear();
                       showConnectionOptions = true;
+                      _connectionIssue = null;
+                      credentialNotice = '';
                     }),
               title: Text(
                 tr('使用一次性配对码', 'Use one-time pairing code'),
@@ -2116,6 +2410,7 @@ class _AxisHomeState extends State<AxisHome> {
           if (pairing) ...[
             TextField(
               controller: name,
+              enabled: !busy && disconnected,
               decoration: InputDecoration(labelText: tr('设备名称', 'Device name')),
             ),
             const SizedBox(height: 12),
@@ -2123,9 +2418,11 @@ class _AxisHomeState extends State<AxisHome> {
           if (!widget.useNativeCredential)
             TextField(
               controller: credential,
+              enabled: !busy && disconnected,
               obscureText: true,
               autocorrect: false,
               enableSuggestions: false,
+              enableIMEPersonalizedLearning: false,
               decoration: InputDecoration(
                 labelText: pairing
                     ? tr('配对码', 'Pairing code')
@@ -2133,37 +2430,68 @@ class _AxisHomeState extends State<AxisHome> {
                 prefixIcon: const Icon(Icons.lock_outline, size: 18),
               ),
             )
-          else if (!nativeRemember || pairing)
+          else if (disconnected && (!nativeRemember || pairing))
             Text(
               tr(
-                '点击连接后，由 macOS 原生安全输入框接收令牌或配对码。',
-                'Connect opens a native macOS secure credential prompt.',
+                '点击连接后，在 macOS 系统安全输入框提供令牌或一次性配对码。',
+                'Connect opens a native macOS secure prompt for the local token or one-time pairing code.',
               ),
               style: theme.textTheme.bodySmall,
             ),
-          const SizedBox(height: 18),
-          FilledButton.icon(
-            focusNode: connectFocus,
-            onPressed: busy || api != null ? null : () => unawaited(connect()),
-            icon: Icon(busy ? Icons.sync : Icons.arrow_forward, size: 18),
-            label: Text(
-              api != null
-                  ? tr('已连接', 'Connected')
-                  : busy
-                  ? tr('连接中', 'Connecting')
-                  : tr('连接', 'Connect'),
+          if (disconnected && _connectionIssue != null) ...[
+            const SizedBox(height: 12),
+            KeyedSubtree(
+              key: _connectionFeedbackAnchor,
+              child: _connectionIssuePanel(_connectionIssue!),
             ),
-          ),
-          if (nativeRemember && rememberedCredential && !pairing)
+          ],
+          if (disconnected && credentialNotice.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 10),
+              child: Text(
+                credentialNotice,
+                key: const ValueKey('credential-notice'),
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: credentialNoticeInformational
+                      ? colors.onSurfaceVariant
+                      : colors.error,
+                ),
+              ),
+            ),
+          if (disconnected &&
+              busy &&
+              _connectionPhase != ConnectionPhase.idle) ...[
+            const SizedBox(height: 12),
+            Semantics(
+              liveRegion: true,
+              child: Text(
+                connectionProgress(_connectionPhase, widget.english),
+                key: const ValueKey('axis-connection-progress'),
+                style: theme.textTheme.bodySmall,
+              ),
+            ),
+            const SizedBox(height: 5),
+            const LinearProgressIndicator(minHeight: 2),
+          ],
+          const SizedBox(height: 12),
+          if (includePrimary) _connectPrimary(),
+          if (nativeRemember &&
+              disconnected &&
+              rememberedCredential &&
+              !pairing)
             Align(
               alignment: Alignment.center,
               child: TextButton.icon(
+                key: const ValueKey('axis-connect-forget'),
                 onPressed: busy ? null : forgetRememberedCredential,
                 icon: const Icon(Icons.lock_outline, size: 16),
-                label: Text(tr('取消记住本机令牌文件', 'Forget local token file')),
+                label: Text(tr('取消记住本机授权', 'Forget local authorization')),
+                style: TextButton.styleFrom(
+                  foregroundColor: colors.onSurfaceVariant,
+                ),
               ),
             ),
-          if (!nativeRemember)
+          if (!nativeRemember && disconnected)
             Padding(
               padding: const EdgeInsets.only(top: 10),
               child: Text(
@@ -2171,15 +2499,6 @@ class _AxisHomeState extends State<AxisHome> {
                   '令牌仅在运行期间保留，不写入客户端文件。',
                   'Token remains in memory only; no client file storage.',
                 ),
-                style: theme.textTheme.bodySmall,
-              ),
-            ),
-          if (credentialNotice.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.only(top: 10),
-              child: Text(
-                credentialNotice,
-                key: const ValueKey('credential-notice'),
                 style: theme.textTheme.bodySmall,
               ),
             ),
@@ -2558,129 +2877,75 @@ class _AxisHomeState extends State<AxisHome> {
         body: SafeArea(
           child: snapshot == null
               ? LayoutBuilder(
-                  builder: (ctx, c) => SingleChildScrollView(
-                    padding: const EdgeInsets.all(24),
-                    child: Center(
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 480),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            SizedBox(height: c.maxHeight > 640 ? 42 : 8),
-                            Center(
-                              child: Image.asset(
-                                'assets/axis_mark.png',
-                                width: 60,
-                                height: 60,
-                                excludeFromSemantics: true,
+                  builder: (ctx, c) {
+                    final gutter = c.maxWidth < 460 ? 12.0 : 24.0;
+                    final sticky = c.maxWidth < 500 && c.maxHeight < 660;
+                    final scroll = SingleChildScrollView(
+                      padding: EdgeInsets.symmetric(
+                        horizontal: gutter,
+                        vertical: 16,
+                      ),
+                      child: Center(
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 520),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              SizedBox(
+                                height: c.maxHeight > 740
+                                    ? 56
+                                    : c.maxHeight > 620
+                                    ? 24
+                                    : 0,
                               ),
-                            ),
-                            const SizedBox(height: 14),
-                            Text(
-                              tr('天枢工作台', 'Axis workspace'),
-                              textAlign: TextAlign.center,
-                              style: Theme.of(context).textTheme.headlineSmall
-                                  ?.copyWith(fontWeight: FontWeight.w600),
-                            ),
-                            const SizedBox(height: 8),
-                            Text(
-                              tr(
-                                '连接你的电脑，继续管理项目、会话与审批。',
-                                'Connect your computer to manage projects, conversations and approvals.',
-                              ),
-                              textAlign: TextAlign.center,
-                              style: Theme.of(context).textTheme.bodyMedium,
-                            ),
-                            const SizedBox(height: 20),
-                            if (Platform.isMacOS &&
-                                widget.useNativeCredential &&
-                                widget.autoLaunchLocalHost) ...[
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 12,
-                                  vertical: 8,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: Theme.of(context)
-                                      .colorScheme
-                                      .surfaceContainerLow,
-                                  borderRadius: BorderRadius.circular(8),
-                                  border: Border.all(
-                                    color: Theme.of(context)
-                                        .colorScheme
-                                        .outlineVariant,
+                              connectPanel(includePrimary: !sticky),
+                              if (_connectionIssue == null &&
+                                  message.isNotEmpty)
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 12),
+                                  child: Text(
+                                    message,
+                                    style: TextStyle(
+                                      color: Theme.of(context)
+                                          .colorScheme
+                                          .error,
+                                    ),
                                   ),
                                 ),
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Row(
-                                      children: [
-                                        const Icon(
-                                          Icons.computer_outlined,
-                                          size: 18,
-                                        ),
-                                        const SizedBox(width: 8),
-                                        Expanded(
-                                          child: Text(
-                                            tr('本地主机', 'Local host'),
-                                            style: Theme.of(context)
-                                                .textTheme
-                                                .titleMedium,
-                                          ),
-                                        ),
-                                        TextButton(
-                                          onPressed: launchBusy || busy
-                                              ? null
-                                              : launchLocalHost,
-                                          child: Text(
-                                            tr('启动本地主机', 'Start local host'),
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                    Padding(
-                                      padding: const EdgeInsets.only(
-                                        left: 26,
-                                        bottom: 4,
-                                      ),
-                                      child: Text(
-                                        hostLaunchHint,
-                                        style: Theme.of(context)
-                                            .textTheme
-                                            .bodySmall,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                              const SizedBox(height: 12),
                             ],
-                            connectPanel(),
-                            if (message.isNotEmpty)
-                              Padding(
-                                padding: const EdgeInsets.only(top: 12),
-                                child: Text(
-                                  message,
-                                  style: TextStyle(
-                                    color: Theme.of(context).colorScheme.error,
-                                  ),
-                                ),
-                              ),
-                            const SizedBox(height: 16),
-                            Text(
-                              tr(
-                                '本机授权 · 无需模型 API Key',
-                                'Local authorization · no model API key',
-                              ),
-                              style: Theme.of(context).textTheme.bodySmall,
-                              textAlign: TextAlign.center,
-                            ),
-                          ],
+                          ),
                         ),
                       ),
-                    ),
-                  ),
+                    );
+                    if (!sticky) return scroll;
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Expanded(child: scroll),
+                        Material(
+                          color: Theme.of(context)
+                              .colorScheme
+                              .surfaceContainerLow,
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Divider(height: 1),
+                              Padding(
+                                padding: EdgeInsets.symmetric(
+                                  horizontal: gutter,
+                                  vertical: 8,
+                                ),
+                                child: SizedBox(
+                                  width: double.infinity,
+                                  child: _connectPrimary(),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    );
+                  },
                 )
               : workbench != null && !developer
               ? LayoutBuilder(
@@ -2727,8 +2992,7 @@ class _AxisHomeState extends State<AxisHome> {
                           noticeIsInformational:
                               message.isEmpty &&
                               unconfirmedDecisionIds.isEmpty &&
-                              rememberedCredential &&
-                              credentialNotice.startsWith('✓'),
+                              credentialNoticeInformational,
                           notice: [
                             message,
                             credentialNotice,
