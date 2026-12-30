@@ -108,3 +108,16 @@ Flutter 3.50.1 本机 engine 原始源码显示：
    ```
 
 4. 若真发生崩溃，仅检查此独立 `axis_ax_probe` 对应刚才PID的诊断报告；从同一 Release FlutterMacOS dSYM 用 atos 符号化，不阅读其他应用的日志、截图或数据，不故意触发已知会干扰用户的崩溃正对照。结束后删该私有 QA build（本次已清理约660MB）；留无私密配置的模板及已核实汇总供其他工程师复验。每轮检查实际 native flag + callback增长；若0、exit6或未达阶段，报告为未证明，不做通过判断。
+
+## 18:43 版本中心单独原生对照（不代表原事故修复）
+
+在同一 Mac / Flutter 3.50.1 中，固定 07bf90a 和 950d4e8 两份独立 Release 合成应用使用不同 QA bundle identity、LSUIElement、真实签名 strict/deep、实际仅 app-sandbox=true。真 AxisPreferences（旧/新相应 Git blob）、独立 fake axis/build-info channel，固定 synthetic 中英值，非实际 Bundle 调用或网络；不导入真实账户/设备/主机。独立 test-only observer 计数原 updateSemantics IMP 成功返回，不吞异常；无系统 AX 调整。
+
+| 固定源码 | 连续交互 | 进程 | 原 native 成功返回 |
+|---|---:|---|---:|
+| 07bf90a | 72.124 s | exit0，总 75.91 s | 102，12轮各+8~9 |
+| 950d4e8 | 72.126 s | exit0，总 74.88 s | 192，12轮各+16 |
+
+每轮 native enabled / observer / platform true，root=false；非前台独立壳未证明真实屏幕阅读器 root。新版每轮点击/检查中+7、结果+2、返回+5、关闭+2；真控件和中英版本文字、按钮在检查中禁用、五种**模拟已验签结果**及中英说明都验证。两进程无崩溃。没复现真实用户 startEditing，不能据此宣称整个桌面或 Flutter 上游 bug 已修复。实际所装 07bf90a 未覆盖。
+
+复现：用前述独立归档及 Flutter create 步骤分别创建 baseline/candidate（project-name axis_version_baseline_qa / axis_version_candidate_qa，不同 QA bundle，不使用正式 Runner）。复制各固定 Git archive 的 lib/assets/pubspec；将 test_support/native_qa/ax_version_probe.dart.txt、MainFlutterWindow.version.swift.txt 分别复制到临时 probe/lib/ax_version_probe.dart 和 probe/macos/Runner/MainFlutterWindow.swift。临时 Info.plist 加 LSUIElement=true，Release entitlement 只允许 sandbox；构建前固定各 blob，使用 flutter build macos --release --no-pub --target lib/ax_version_probe.dart。核验实际签名和实际 entitlement（若生成包注入 debug entitlement，只对自建候选重新 ad-hoc 签并复核）。**仅专门获批后**才可复制 run_version_qa.py.txt 到该私有根目录的 run-version-qa.py，并分别以该根及 baseline/candidate 参数运行；仅启动准确临时 executable、95s上限、停止自己的PID。不把模板接进生产构建，不再运行旧崩溃路径。

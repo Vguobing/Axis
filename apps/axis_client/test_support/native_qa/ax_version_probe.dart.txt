@@ -1,0 +1,109 @@
+import 'dart:async';
+import 'dart:io';
+import 'package:flutter/semantics.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart' hide Text;
+import 'package:material_ui/material_ui.dart';
+import 'axis_theme.dart';
+import 'preferences.dart';
+
+final navigator = GlobalKey<NavigatorState>();
+final appearance = ValueNotifier(const AxisAppearance(themeMode: ThemeMode.light, english: true));
+const channel = MethodChannel('axis/qa-ax');
+void phase(String s) => stdout.writeln('SYNTHETIC_AX $s');
+Future<void> wait(int ms) => Future<void>.delayed(Duration(milliseconds: ms));
+Never fail(String code) { phase('FAIL $code'); exit(6); }
+Iterable<Widget> widgets() sync* {
+  final items = <Widget>[];
+  void visit(Element element) {
+    items.add(element.widget);
+    element.visitChildren(visit);
+  }
+  WidgetsBinding.instance.rootElement!.visitChildren(visit);
+  yield* items;
+}
+bool hasText(String s) => widgets().whereType<Text>().any((w) => w.data?.contains(s) == true);
+void nav(String name) {
+  final button = widgets().whereType<TextButton>().where((w) => w.key == ValueKey('axis-settings-section-$name')).single;
+  if (button.onPressed == null) fail('navigation-disabled');
+  button.onPressed!();
+}
+OutlinedButton updateButton() => widgets().whereType<OutlinedButton>().where((w) => w.child is Text && ((w.child as Text).data == 'Check for updates' || (w.child as Text).data == '检查更新')).single;
+Future<int> check(String name) async {
+  await channel.invokeMapMethod<String,dynamic>('ensure');
+  await wait(120);
+  final value = await channel.invokeMapMethod<String,dynamic>('check');
+  final enabled = value?['enabled'] == true;
+  final observer = value?['observer'] == true;
+  final platform = WidgetsBinding.instance.platformDispatcher.semanticsEnabled;
+  final count = value?['updates'] as int? ?? 0;
+  phase('$name native-enabled=$enabled observer=$observer platform=$platform root=${value?['root']==true} updates=$count');
+  if (!enabled || !observer || !platform) fail('flags-unproven-$name');
+  return count;
+}
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  final semantics = SemanticsBinding.instance.ensureSemantics();
+  final candidate = Platform.environment['AXIS_VERSION_CANDIDATE'] == '1';
+  runApp(MaterialApp(navigatorKey:navigator, theme:AxisTheme.create(Brightness.light), home: const Scaffold(body: Center(child:Text('Synthetic settings fixture')))));
+  await wait(1200);
+  var previous = await check('start');
+  final elapsed = Stopwatch()..start();
+  for (var i=0; i<12; i++) {
+    final english = i.isEven;
+    appearance.value = AxisAppearance(themeMode:english?ThemeMode.light:ThemeMode.dark, english:english);
+    final result = showDialog<void>(context:navigator.currentContext!, builder:(_)=>AxisPreferences(
+      english: english,mode:appearance.value.themeMode,isMac:true,appearanceListenable:appearance,
+      onLanguage: (_){},onTheme: (_){}));
+    await wait(700);
+    nav('guide');
+    await wait(650);
+    if (!hasText(english?'About Axis':'关于天枢')) fail('about-missing');
+    if (candidate) {
+      if (!hasText('v0.0.0001') || !hasText(english?'Not checked':'尚未检查')) fail('version-missing');
+      final button = updateButton();
+      if (button.onPressed == null) fail('check-disabled');
+      button.onPressed!();
+      await wait(100);
+      if (!hasText(english?'Checking':'正在检查') || updateButton().onPressed!=null) fail('checking-unproven');
+      await check('round-$i-checking');
+      await wait(500);
+      final expected = switch(i%5) {
+        0 => english?'No trusted update channel configured':'未配置可信更新渠道',
+        1 => english?'Update channel could not be verified':'无法核实更新渠道',
+        2 => english?'Verified new version':'已核实新版本',
+        3 => english?'Current version verified':'已核实当前版本',
+        _ => english?'Requires OS':'新版本需要系统',
+      };
+      if(!hasText(expected) || updateButton().onPressed == null) fail('result-missing');
+      if (i%5>=2 && !hasText(english?'Synthetic update note':'合成更新说明')) fail('note-missing');
+      await check('round-$i-result');
+    } else {
+      await wait(850);
+      await check('round-$i-about');
+    }
+    nav('keyboard');
+    await wait(450);
+    nav('appearance');
+    await wait(450);
+    nav('guide');
+    await wait(450);
+    if (!hasText(english?'About Axis':'关于天枢')) fail('about-return-missing');
+    await check('round-$i-return');
+    navigator.currentState!.pop();
+    await result;
+    await wait(500);
+    final count = await check('round-$i-closed');
+    if (count<=previous) fail('no-native-increment-round-$i');
+    phase('ROUND $i increment=${count-previous}');
+    previous=count;
+    final target=(i+1)*6000;
+    if(elapsed.elapsedMilliseconds<target) await wait(target-elapsed.elapsedMilliseconds);
+  }
+  final end = await check('end');
+  phase('COMPLETE elapsed_ms=${elapsed.elapsedMilliseconds} final_updates=$end');
+  if (elapsed.elapsedMilliseconds<60000 || end<=0) fail('insufficient-duration');
+  semantics.dispose();
+  await stdout.flush();
+  exit(0);
+}

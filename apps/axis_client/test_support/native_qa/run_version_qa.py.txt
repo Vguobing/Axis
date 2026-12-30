@@ -1,0 +1,21 @@
+import subprocess, os, pathlib, sys, time
+root=pathlib.Path(sys.argv[1])
+kind=sys.argv[2]
+assert kind in ('baseline','candidate')
+app=root/kind/'probe/build/macos/Build/Products/Release'/f'axis_version_{kind}_qa.app'
+exe=app/'Contents/MacOS'/f'axis_version_{kind}_qa'
+assert exe.exists()
+start=time.monotonic()
+with (root/kind/'run.raw.log').open('wb') as out:
+    child=subprocess.Popen([str(exe)],cwd=root,env={**os.environ,'AXIS_VERSION_CANDIDATE':'1' if kind=='candidate' else '0'},stdin=subprocess.DEVNULL,stdout=out,stderr=subprocess.STDOUT,start_new_session=True)
+    print(kind,'own_pid',child.pid,flush=True)
+    try: child.wait(timeout=95)
+    except subprocess.TimeoutExpired:
+        child.terminate()
+        try: child.wait(timeout=3)
+        except subprocess.TimeoutExpired: child.kill();child.wait()
+dur=time.monotonic()-start
+print(kind,'exit',child.returncode,'elapsed',round(dur,2),flush=True)
+for x in (root/kind/'run.raw.log').read_text(errors='replace').splitlines():
+    if 'SYNTHETIC_AX ' in x: print(x[x.index('SYNTHETIC_AX '):])
+sys.exit(0 if child.returncode==0 else 1)

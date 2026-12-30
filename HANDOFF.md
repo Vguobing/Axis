@@ -79,3 +79,5 @@
 - 18:40 Host helper 版号与父包/Node一致前置门完毕；实际旧安装helper原样，下一次生成候选时生效。根5/5临时合成。
 
 - 18:41 版本专项实际Mac Debug/iOS Simulator候选编译成功；隔离真实父包及内嵌helper同版本、strict/deep签名过，无运行库。原生AX合成验证另行进行，未安装/发布。
+
+- 18:43 版本中心真实独立原生AX两组各72秒连续/12轮，基线102/候选192原回调成功；候选五合成状态、中英实际控件通过。root=false，非原用户事故修复，实装未变。复现见 docs/MACOS-AX-REGRESSION.md。

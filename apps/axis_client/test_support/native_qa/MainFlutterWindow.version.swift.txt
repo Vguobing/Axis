@@ -1,0 +1,99 @@
+import Cocoa
+import FlutterMacOS
+import ObjectiveC.runtime
+
+class MainFlutterWindow: NSWindow {
+  private var qaActiveUpdates = 0
+  private var qaUpdateObserverInstalled = false
+  private func installQaUpdateObserver(_ vc: FlutterViewController) {
+    let selector = NSSelectorFromString("updateSemantics:")
+    guard let method = class_getInstanceMethod(FlutterViewController.self, selector) else { return }
+    typealias Original = @convention(c) (AnyObject, Selector, UnsafeRawPointer) -> Void
+    let original = unsafeBitCast(method_getImplementation(method), to: Original.self)
+    // This Runner is a distinct synthetic test executable. The wrapper never
+    // observes nodes or changes behavior; count only the original method's
+    // successful return while this engine reports accessibility enabled.
+    let block: @convention(block) (AnyObject, UnsafeRawPointer) -> Void = { [weak self] object, update in
+      let active = ((object as? FlutterViewController)?.engine.value(forKey: "semanticsEnabled") as? Bool) ?? false
+      original(object, selector, update)
+      if active { self?.qaActiveUpdates += 1 }
+    }
+    method_setImplementation(method, imp_implementationWithBlock(block))
+    qaUpdateObserverInstalled = true
+  }
+  private var qaChannels: [FlutterMethodChannel] = []
+  override func awakeFromNib() {
+    let vc = FlutterViewController()
+    installQaUpdateObserver(vc)
+    let oldFrame = self.frame
+    self.contentViewController = vc
+    self.setFrame(oldFrame, display: true)
+    self.title = "Axis isolated AX QA fixture"
+    RegisterGeneratedPlugins(registry: vc)
+    let messenger = vc.engine.binaryMessenger
+    let cred = FlutterMethodChannel(name: "axis/credential", binaryMessenger: messenger)
+    cred.setMethodCallHandler { call, result in
+      switch call.method {
+      case "rememberedStatus":
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { result(true) }
+      case "restoreRemembered", "prompt":
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { result(nil) }
+      case "authorizationStatus":
+        result(["state": "none"])
+      case "discardRemembered":
+        result(nil)
+      default:
+        result(FlutterMethodNotImplemented)
+      }
+    }
+    let launcher = FlutterMethodChannel(name: "axis/local-host", binaryMessenger: messenger)
+    launcher.setMethodCallHandler { call, result in
+      if call.method == "launch" {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) { result(["state": "requested"]) }
+      } else {
+        result(FlutterMethodNotImplemented)
+      }
+    }
+    let probe = FlutterMethodChannel(name: "axis/qa-ax", binaryMessenger: messenger)
+    probe.setMethodCallHandler { call, result in
+      // These are strictly this synthetic FlutterEngine's flags, not system AX preferences.
+      let engine = vc.engine
+      guard engine.responds(to: NSSelectorFromString("semanticsEnabled")),
+            engine.responds(to: NSSelectorFromString("setSemanticsEnabled:")) else {
+        result(["enabled": false, "root": false]); return
+      }
+      if call.method == "ensure" {
+        if !(engine.value(forKey: "semanticsEnabled") as? Bool ?? false) {
+          engine.setValue(true, forKey: "semanticsEnabled")
+        }
+      } else if call.method != "check" {
+        result(FlutterMethodNotImplemented); return
+      }
+      let enabled = engine.value(forKey: "semanticsEnabled") as? Bool ?? false
+      let view = vc.responds(to: NSSelectorFromString("flutterView"))
+        ? vc.value(forKey: "flutterView") as? NSView : nil
+      let rootAttached = !(view?.accessibilityChildren() ?? []).isEmpty
+      result(["enabled": enabled, "root": rootAttached, "updates": self.qaActiveUpdates, "observer": self.qaUpdateObserverInstalled])
+    }
+    let build = FlutterMethodChannel(name: "axis/build-info", binaryMessenger: messenger)
+    var checks = 0
+    build.setMethodCallHandler { call, result in
+      if call.method == "get" {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+          result(["platform":"macos","version":"0.0.1","build":"1","revision":String(repeating:"a",count:40),"channel":"local-development"])
+        }
+      } else if call.method == "checkUpdate" {
+        let state = ["unconfigured","unknown","newer","current","unsupported"][checks%5]
+        checks += 1
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+          if state == "unconfigured" || state == "unknown" { result(["state":state]); return }
+          let current = state == "current"
+          result(["state":state,"version":current ? "v0.0.0001":"v0.0.0002","build":current ? "1":"2","minOS":"15.0","notesZh":"合成更新说明","notesEn":"Synthetic update note"])
+        }
+      } else { result(FlutterMethodNotImplemented) }
+    }
+    qaChannels = [cred, launcher, probe, build]
+    super.awakeFromNib()
+    DispatchQueue.main.async { [weak self] in self?.orderBack(nil) }
+  }
+}
