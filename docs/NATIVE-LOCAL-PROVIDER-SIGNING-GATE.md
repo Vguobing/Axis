@@ -168,11 +168,12 @@ helper，且不能用开发证书测试结果替代分发签名的验证。
 
 ## S3：随后实现什么（目前仍未批准启用）
 
-唯一有价值的可复用源码是专用 profile/OS proof QA 模块：
+本轮已补齐专用 profile/OS proof QA 源码、fake tests 和真实 SDK
+编译验证（未签名、未运行真实候选）：
 - 保留现有 `AxisNativeLocalProviderPreflight` 的实际 metadata 抽取和 strict
-  检查，但生产 `profileUnverified` 不变；可另写 proof 状态/recovery、
-  exact dummy selector/applied receipt 的 pure tests 与真实 SDK compile，
-  默认拒绝的 SecItem 注入接口。没有理由再写一个 profile CMS parser。
+  检查，但生产 `profileUnverified` 不变；新增 `AxisProviderSigningQA.swift` 与
+  `AxisProviderSigningQACandidate.swift`，精确 selector/持久 marker/recovery。
+  没有 profile CMS parser、生产权限 bypass 或 Runner source 注入。
 - 后续需要审核过的 dedicated fixture/签名 target 才允许上述真实 OS
   dummy 操作；不能把 fake result、已重启 QA 的成功布尔值、普通文件、
   Flutter 参数、某个签名证书指纹或 profile 解析结果作为 production
@@ -205,3 +206,64 @@ Apple [会员费用](https://developer.apple.com/help/account/membership/program
 项目现有相关工程记录：
 [NATIVE-LOCAL-PROVIDER-CHANNEL.md](NATIVE-LOCAL-PROVIDER-CHANNEL.md)、
 [NATIVE-LOCAL-PROVIDER-ACCOUNT.md](NATIVE-LOCAL-PROVIDER-ACCOUNT.md)。
+
+## S1-A：专用不同 identity QA 候选源码已备好（尚未签名）
+
+当前可复用的候选固定 **`com.axis.local.providerSigningQA`**，只接收从
+self SecCode/签名 Info/实际 task 取得的 Team 与 code hash，scope 为
+`TEAM.com.axis.local.providerSigningQA`。它没有生产 bundle id/group
+开关。上述 S1 表是实际最终同组 proof 的目标；本阶段不同 identity 候选
+还要更窄：只允许 exact application identifier / 单一 group /
+sandbox / 如存在的 exact team entitlement，**明确无 network.client 或
+network.server、文件选择、bookmark、app group 及其他权限。** 没有
+网络、Flutter、Node、provider、生产数据、任何账户读取逻辑。
+
+- `AxisProviderSigningQA.swift` 可不带实际 SecItem 实现直接编译测试。
+- `AxisProviderSigningQACandidate.swift` 在普通构建完全为空。仅将来
+  独立 QA target 明确编译定义 `AXIS_PROVIDER_SIGNING_QA_CANDIDATE`、
+  签名 Info 内 `AxisProviderSigningQAEnabled=true`、
+  `AxisProviderSigningQATeamID=TEAM`，精确非 ad-hoc Apple anchor +
+  Team/identifier、hardened、实际签名/task entitlement、合法用户
+  context、embedded profile 存在均通过时，才可进入一阶段 native
+  NSAlert。实际 group 授权仍由那一次明确批准的 fake item OS operation
+  验证，不从 Info/profile 存在推出授权。无 argv/env/renderer/group
+  override、无需真实 API key、无生产 ready factory。
+- 每次显式启动最多进行一个 native consent stage（取消默认；确定按钮
+  无 Return shortcut），必须退出再打开独立候选。精确 QA sandbox
+  Application Support 下固定专用叶目录；只在首次 consent 后创建，
+  不读取生产数据路径。持久 marker 文件 0600、directory 0700、
+  physical path + descriptor + owner + directory device/inode + exact
+  code/Team/UID digest、目录 flock；canonical marker 日期无关，独立
+  run UUID 证明后续 read 不是同一候选 invocation。进程级 crash
+  recovery 使用写前 claim、exclusive initial file publication/atomic
+  replace、fsync file+directory，不声称抵御恶意同 UID rollback、
+  完全断电或签名私钥盗用。单一 marker tombstone 不自动删除重建。
+- `addClaimed` 先持久化新随机 selector 和 synthetic bytes digest，
+  然后调用一次 add（add-only）。`added` 或加后未知仅允许明确、不同
+  run 的 exact read；检查当前 digest、service/account/group、
+  non-sync、device-only 属性。明确 duplicate 终止，不 lookup 或
+  删除。删除前重新 exact read 再确认相同 digest/属性，写
+  `deleteClaimed` 才调用一次 delete；delete 报告成功或未知之后均
+  只允许显式 exact read-not-found。未证明 absent 仍 unknown，禁止
+  自动重复删除/重建、枚举或 fallback；不能清理的 marker 保留。
+- 实际 adapter 附非交互 `LAContext`，group 非空且每个操作 exact
+  service + UUID + class + Data Protection + non-sync。读限制为 one，
+  仅返回本次 fake item attributes/data，比较后不输出 raw。未来真实
+  signed QA 仍需验证 macOS Security 回传属性形态、NSAlert 激活/取消、
+  lock/quit 等实际平台行为；目前无法保证候选已获实际 profile 授权。
+
+验证命令（只运行 fake executable 与临时 marker，候选宏只 typecheck）：
+
+```sh
+bash scripts/native-provider-signing-qa-test.sh
+```
+
+实际 SDK warnings-as-errors 编译链接 fake tests、7 组 PASS，包括真实
+子进程在 add/delete dispatch 后退出并由另一进程重新打开 marker，
+拒绝重放、独立 read/cleanup 凭证、no duplicate cleanup、损坏/缺失/
+copy/竞争/symlink 拒绝，以及 pre-dispatch marker 干扰零 add。
+另用 macOS 12 SDK minimum target 对候选宏真实 Security/AppKit API
+typecheck PASS（不生成或运行真实候选 executable，不签名）。
+没有 stager 自动生成签名配置或申请 profile；后续在 owner 选择已有
+团队且明确授权后才搭建隔离 Xcode target。真实生产 group 验证是后续
+独立 gate，不能把此不同 identity QA 结果当作真实组 proof。

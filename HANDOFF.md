@@ -65,3 +65,7 @@
 ## 7. 交接收口约定
 
 每次有意义提交都更新本页的精简快照（涉及状态或下一步发生变化时）、CURRENT 尾部和当日 work-log，验收变化则更新 PRODUCT-ACCEPTANCE；设计/接口变更分别更新 DESIGN/PROTOCOL，有取舍追加 ADR。正文不复制完整测试输出：写命令、通过数、失败、限制、复现与具体路径。不要将仍在其他 Agent 工作区的文件写成已合并成果。项目接手无需访问聊天上下文。 
+
+### 18:35 补充：独立本机聊天日志与签名 QA
+- [本机聊天第二阶段](docs/LOCAL_CHAT_PREVIEW.md)：真实临时SQLite v6、同库精确授权/user/assistant/事件/回执、一次claim/burn、重开未知不重派；根7/7（含C）。仅合成adapter、局部重开，真实签名执行与跨进程runtime恢复/生产入口未接。
+- [签名门](docs/NATIVE-LOCAL-PROVIDER-SIGNING-GATE.md)：独立QA候选源码与真实SDK类型检查、7组fake/子进程/持久marker；不访问实际钥匙串、不创建签名、不启动候选，真实同组证明与人工授权待集中处理。
