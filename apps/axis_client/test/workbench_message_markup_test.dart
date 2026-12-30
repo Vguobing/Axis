@@ -278,8 +278,7 @@ void main() {
         records: [message('fixed', fixed), message('unknown', arbitrary)],
       );
       await f.mount(tester);
-      const rendered =
-          'Hello. This scripted demo stores your messages on your local host. No AI is called and no commands run.';
+      const rendered = 'Hello. Send a message to try device synchronization.';
       expect(find.text(rendered), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('axis-copy-message-fixed')));
       await tester.pumpAndSettle();
@@ -293,6 +292,65 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('axis-copy-message-unknown')));
       await tester.pumpAndSettle();
       expect(f.copied.last, arbitrary);
+      await f.dispose(tester);
+    },
+  );
+  testWidgets(
+    'Chinese fixed scripts compact only by exact assistant equality; full copy and safety wording remain',
+    (tester) async {
+      const greeting =
+          '你好！这是本地演练助手。你输入文字后，主机将保存消息并返回固定的演练回执。没有接入任何真实模型，也不会运行命令。';
+      const created = '新的演练会话已建立。你可以输入文字体验双端同步；这里不会调用模型或运行命令。';
+      const receipt =
+          '本地演练回执：已将你的消息保存到主机。此回复由固定程序生成，没有调用 AI。你可以通过「创建演练审批」体验下一步，或切换到另一个设备观察同一会话。';
+      const approval = '主机提出一项演练审批：保存无害数据库标记。需要你明确批准或拒绝；不会操作任何真实文件。';
+      const appended = '$receipt\n真实用户附加内容不得隐藏';
+      final f = Fixture(
+        size: const Size(1400, 1100),
+        records: [
+          message('greeting', greeting),
+          message('created', created),
+          message('receipt', receipt),
+          message('user', greeting, role: 'user'),
+          message('appended', appended),
+          message('approval', approval, role: 'system'),
+        ],
+      );
+      await f.mount(tester);
+      await f.top(tester);
+      expect(find.text('你好！发送消息即可体验双端同步。'), findsOneWidget);
+      expect(find.text('新会话已建立。'), findsOneWidget);
+      expect(find.text('消息已保存到主机。'), findsOneWidget);
+      for (final item in [
+        ('greeting', greeting),
+        ('created', created),
+        ('receipt', receipt),
+      ]) {
+        final original = find.byKey(
+          ValueKey('axis-copy-host-source-${item.$1}'),
+        );
+        await tester.ensureVisible(original);
+        await tester.tap(original);
+        await tester.pumpAndSettle();
+        expect(f.copied.last, item.$2);
+      }
+      await f.bottom(tester);
+      expect(find.text(greeting), findsOneWidget);
+      expect(find.text(appended), findsOneWidget);
+      expect(find.text(approval), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('axis-copy-host-source-user')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('axis-copy-host-source-appended')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('axis-copy-host-source-approval')),
+        findsNothing,
+      );
+      expect(tester.takeException(), isNull);
       await f.dispose(tester);
     },
   );

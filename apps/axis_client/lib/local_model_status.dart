@@ -106,7 +106,9 @@ class LocalModelStatusBar extends StatelessWidget {
     super.key,
     required this.controller,
     required this.english,
+    this.drawDivider = true,
   });
+  final bool drawDivider;
   final LocalModelStatusController controller;
   final bool english;
   String tr(String zh, String en) => english ? en : zh;
@@ -138,6 +140,7 @@ class LocalModelStatusBar extends StatelessWidget {
       return ProviderUsageBar(
         entries: [entry],
         english: english,
+        drawDivider: drawDivider,
         changes: controller,
         isCurrent: () => controller.isCurrent(scope),
         onInspect: (key) {

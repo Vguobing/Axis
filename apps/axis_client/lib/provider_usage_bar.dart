@@ -23,7 +23,9 @@ class ProviderUsageBar extends StatelessWidget {
     this.changes,
     this.resolveCurrent,
     this.clock,
+    this.drawDivider = true,
   });
+  final bool drawDivider;
   final List<ProviderUsageEntry> entries;
   final bool english;
   final ValueChanged<UsageEntryKey> onInspect;
@@ -96,7 +98,7 @@ class ProviderUsageBar extends StatelessWidget {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          const Divider(height: 1),
+          if (drawDivider) const Divider(height: 1),
           SizedBox(
             height: height,
             child: Padding(
@@ -436,12 +438,19 @@ class ConversationRouteBadge extends StatelessWidget {
     final style = Theme.of(context).textTheme.labelSmall,
         colors = Theme.of(context).colorScheme;
     final label = route.label(english);
+    final meaning =
+        '${_tr(english, '当前会话执行路线', 'Current conversation route')}：$label';
+    final boundary = route.synthetic
+        ? ''
+        : _tr(
+            english,
+            '。演练模式不接入模型、命令或工程文件。',
+            '. Demo mode has no model, command or project file connection.',
+          );
     return Tooltip(
-      message:
-          '${_tr(english, '当前会话执行路线', 'Current conversation route')}：$label',
+      message: '$meaning$boundary',
       child: Semantics(
-        label:
-            '${_tr(english, '当前会话执行路线', 'Current conversation route')}：$label',
+        label: '$meaning$boundary',
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [

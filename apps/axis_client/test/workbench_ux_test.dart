@@ -165,7 +165,20 @@ void main() {
       );
       expect(find.text('审批 (1)'), findsOneWidget);
       expect(find.text('状态未知'), findsOneWidget);
-      expect(find.text('本地演练 · 未调用 AI'), findsOneWidget);
+      final bottomGear = find.byKey(
+        const ValueKey('axis-workspace-bottom-settings'),
+      );
+      expect(bottomGear.hitTestable(), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('axis-workspace-mobile-settings')),
+        findsNothing,
+      );
+      expect(
+        tester.getRect(bottomGear).top,
+        greaterThan(tester.getRect(toolbar).bottom),
+      );
+      expect(find.text('本地演练（状态待核实）'), findsOneWidget);
+      expect(find.text('本地演练 · 未调用 AI'), findsNothing);
       for (final width in [720.0, 390.0]) {
         tester.view.physicalSize = Size(width, 500);
         await tester.pumpAndSettle();
@@ -175,6 +188,7 @@ void main() {
         expect(find.byTooltip('恢复本地主机').hitTestable(), findsOneWidget);
         expect(find.byTooltip('刷新主机').hitTestable(), findsOneWidget);
         expect(find.byTooltip('设置 (⌘,)').hitTestable(), findsOneWidget);
+        expect(bottomGear.hitTestable(), findsOneWidget);
         expect(tester.getSize(toolbar).height, lessThanOrEqualTo(44));
         expect(tester.takeException(), isNull);
       }
@@ -187,6 +201,59 @@ void main() {
     },
   );
 
+  testWidgets(
+    'bottom left settings remains one real action with panels hidden and phone retains touch access',
+    (tester) async {
+      var opens = 0;
+      await fixture(
+        tester,
+        const Size(1250, 800),
+        integratedMacChrome: true,
+        preferences: () => opens++,
+      );
+      final gear = find.byKey(const ValueKey('axis-workspace-bottom-settings'));
+      final topGear = find.byKey(
+        const ValueKey('axis-workspace-mobile-settings'),
+      );
+      final route = find.byKey(const ValueKey('axis-conversation-route-label'));
+      expect(gear.hitTestable(), findsOneWidget);
+      expect(topGear, findsNothing);
+      expect(route, findsOneWidget);
+      expect(find.text('本地演练 · 未调用 AI'), findsNothing);
+      final original = tester.getRect(gear);
+      await tester.tap(find.byTooltip('隐藏项目与会话'));
+      await tester.pumpAndSettle();
+      expect(tester.getRect(gear), original);
+      await tester.tap(
+        find.byKey(const ValueKey('axis-workspace-layout-menu')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('进入专注模式'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('axis-projects-pane')), findsNothing);
+      expect(find.byKey(const ValueKey('axis-approvals-pane')), findsNothing);
+      expect(tester.getRect(gear), original);
+      expect(route, findsOneWidget);
+      await tester.tap(gear);
+      await tester.pumpAndSettle();
+      expect(opens, 1);
+      tester.view.physicalSize = const Size(390, 460);
+      await tester.pumpAndSettle();
+      expect(gear.hitTestable(), findsOneWidget);
+      expect(route, findsNothing);
+      expect(find.text('本地演练'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await fixture(tester, const Size(390, 844), preferences: () => opens++);
+      expect(gear, findsNothing);
+      expect(topGear.hitTestable(), findsOneWidget);
+      expect(tester.getSize(topGear).height, greaterThanOrEqualTo(44));
+      expect(find.text('本地演练 · 未调用 AI'), findsOneWidget);
+      await tester.tap(topGear);
+      await tester.pumpAndSettle();
+      expect(opens, 2);
+      expect(tester.takeException(), isNull);
+    },
+  );
   testWidgets(
     'ordinary phone has no native chrome inset or desktop layout menu',
     (tester) async {

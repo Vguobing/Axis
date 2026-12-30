@@ -108,6 +108,17 @@ void main() {
       expect(find.text('本地演练（未调用 AI）'), findsOneWidget);
       expect(find.text('DeepSeek API'), findsNothing);
       expect(find.text('合成示例'), findsNothing);
+      final gear = find.byKey(const ValueKey('axis-workspace-bottom-settings'));
+      expect(gear.hitTestable(), findsOneWidget);
+      expect(tester.getRect(gear).left, lessThan(tester.getRect(chip).left));
+      await tester.tap(gear);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('axis-preferences')), findsOneWidget);
+      expect(api.calls, ['status']);
+      await tester.tap(find.widgetWithText(FilledButton, '完成'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('axis-preferences')), findsNothing);
+      expect(api.calls, ['status']);
       await tester.tap(chip);
       await tester.pumpAndSettle();
       expect(api.calls, ['status']);
@@ -219,6 +230,7 @@ void main() {
                       const MutationOutcome.unknown(),
                   onRefresh: () {},
                   onDeveloper: () {},
+                  onPreferences: () {},
                   approvalTile: (_) => const SizedBox(),
                 ),
               ),
@@ -226,6 +238,11 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
+        final gear = find.byKey(
+          const ValueKey('axis-workspace-bottom-settings'),
+        );
+        expect(gear.hitTestable(), findsOneWidget);
+        expect(tester.getRect(gear).left, lessThan(tester.getRect(chip).left));
         await shot(tester, key, 'bar-${theme.name}');
         await tester.tap(chip);
         await tester.pumpAndSettle();

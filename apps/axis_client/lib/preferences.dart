@@ -124,11 +124,20 @@ class _AxisPreferencesState extends State<AxisPreferences> {
   _SettingsSection section = _SettingsSection.appearance;
   final _themeFocus = FocusNode(debugLabel: 'Settings theme');
   final _languageFocus = FocusNode(debugLabel: 'Settings language');
+  final _contentScroll = ScrollController();
+  final _navigationFocus = {
+    for (final section in _SettingsSection.values)
+      section: FocusNode(debugLabel: 'Settings ${section.name}'),
+  };
 
   @override
   void dispose() {
     _themeFocus.dispose();
     _languageFocus.dispose();
+    _contentScroll.dispose();
+    for (final node in _navigationFocus.values) {
+      node.dispose();
+    }
     super.dispose();
   }
 
@@ -148,31 +157,72 @@ class _AxisPreferencesState extends State<AxisPreferences> {
 
   String _languageLabel(bool value) => value ? 'English' : '简体中文';
 
-  // One visible label and one real control in each row. This avoids
-  // repeating a page heading, subtitle and input-decoration label for a
-  // setting the person can understand from two words.
-  Widget _settingRow(String title, Widget control) => Padding(
-    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-    child: LayoutBuilder(
-      builder: (context, constraints) => Row(
-        children: [
-          Expanded(child: Text(title)),
-          const SizedBox(width: 8),
-          SizedBox(
-            width: (constraints.maxWidth * 0.48).clamp(0.0, 154.0),
-            child: control,
-          ),
-        ],
-      ),
-    ),
+  IconData _sectionIcon(_SettingsSection value) => switch (value) {
+    _SettingsSection.appearance => Icons.tune_rounded,
+    _SettingsSection.keyboard => Icons.keyboard_outlined,
+    _SettingsSection.guide => Icons.help_outline_rounded,
+  };
+
+  Widget _heading(String title, String detail) {
+    final type = Theme.of(context).textTheme;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(title, style: type.titleLarge),
+        const SizedBox(height: 4),
+        Text(detail, style: type.bodySmall),
+        const SizedBox(height: 20),
+      ],
+    );
+  }
+
+  Widget _groupLabel(String text) => Padding(
+    padding: const EdgeInsets.only(bottom: 7),
+    child: Text(text, style: Theme.of(context).textTheme.titleSmall),
   );
+
+  // Labels, descriptions, and live values align. At narrow widths, the real
+  // control becomes a full-width second line instead of hiding its value.
+  Widget _settingRow(String title, String detail, Widget control) {
+    final type = Theme.of(context).textTheme;
+    final label = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(title, style: type.bodyMedium),
+        const SizedBox(height: 3),
+        Text(detail, style: type.bodySmall),
+      ],
+    );
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          if (constraints.maxWidth < 340 ||
+              MediaQuery.textScalerOf(context).scale(14) > 18) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [label, const SizedBox(height: 8), control],
+            );
+          }
+          return Row(
+            children: [
+              Expanded(child: label),
+              const SizedBox(width: 16),
+              SizedBox(width: 154, child: control),
+            ],
+          );
+        },
+      ),
+    );
+  }
 
   Widget _group(List<Widget> rows) {
     final colors = Theme.of(context).colorScheme;
     return Material(
       color: colors.surfaceContainerLow,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(10),
+        borderRadius: BorderRadius.circular(9),
         side: BorderSide(color: colors.outlineVariant),
       ),
       clipBehavior: Clip.antiAlias,
@@ -211,7 +261,7 @@ class _AxisPreferencesState extends State<AxisPreferences> {
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 10),
           child: SizedBox(
-            height: 36,
+            height: 44,
             child: DropdownButtonHideUnderline(
               child: DropdownButton<T>(
                 key: key,
@@ -267,9 +317,15 @@ class _AxisPreferencesState extends State<AxisPreferences> {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        _heading(
+          tr('外观与语言', 'Appearance & language'),
+          tr('让工作区以你习惯的方式显示。', 'Make the workspace feel familiar.'),
+        ),
+        _groupLabel(tr('界面偏好', 'Interface')),
         _group([
           _settingRow(
             tr('主题', 'Theme'),
+            tr('深浅色可随系统变化。', 'Choose light, dark or follow the system.'),
             _select(
               key: const ValueKey('axis-settings-theme'),
               focusNode: _themeFocus,
@@ -282,6 +338,10 @@ class _AxisPreferencesState extends State<AxisPreferences> {
           ),
           _settingRow(
             tr('语言', 'Language · 语言'),
+            tr(
+              '只改变界面，不改变消息原文。',
+              'Changes the interface, not message contents.',
+            ),
             _select(
               key: const ValueKey('axis-settings-language'),
               focusNode: _languageFocus,
@@ -293,22 +353,41 @@ class _AxisPreferencesState extends State<AxisPreferences> {
             ),
           ),
         ]),
-        const SizedBox(height: 11),
-        if (storageFailed)
-          Text(
-            tr(
-              '偏好未保存；本次更改仍然有效。',
-              'Preferences were not saved; changes still apply for this launch.',
+        const SizedBox(height: 12),
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Icon(
+              storageFailed
+                  ? Icons.error_outline_rounded
+                  : Icons.info_outline_rounded,
+              size: 16,
+              color: storageFailed ? colors.error : colors.onSurfaceVariant,
             ),
-            style: type.bodySmall?.copyWith(color: colors.error),
-          )
-        else
-          Text(
-            widget.isMac
-                ? tr('立即生效 · 仅本机偏好', 'Applies immediately · This device only')
-                : tr('立即生效 · 本次打开有效', 'Applies immediately · This launch only'),
-            style: type.bodySmall,
-          ),
+            const SizedBox(width: 7),
+            Expanded(
+              child: Text(
+                storageFailed
+                    ? tr(
+                        '偏好未保存；本次更改仍然有效。',
+                        'Preferences were not saved; changes still apply for this launch.',
+                      )
+                    : widget.isMac
+                    ? tr(
+                        '立即生效 · 仅本机偏好',
+                        'Applies immediately · This device only',
+                      )
+                    : tr(
+                        '立即生效 · 本次打开有效',
+                        'Applies immediately · This launch only',
+                      ),
+                style: type.bodySmall?.copyWith(
+                  color: storageFailed ? colors.error : colors.onSurfaceVariant,
+                ),
+              ),
+            ),
+          ],
+        ),
       ],
     );
   }
@@ -336,60 +415,98 @@ class _AxisPreferencesState extends State<AxisPreferences> {
   }
 
   Widget _shortcut(String label, List<String> keys) => Padding(
-    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-    child: Row(
-      children: [
-        Expanded(child: Text(label)),
-        const SizedBox(width: 8),
-        Flexible(child: _keycaps(keys)),
-      ],
+    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+    child: LayoutBuilder(
+      builder: (context, constraints) {
+        if (constraints.maxWidth < 290 ||
+            MediaQuery.textScalerOf(context).scale(14) > 18) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [Text(label), const SizedBox(height: 5), _keycaps(keys)],
+          );
+        }
+        return Row(
+          children: [
+            Expanded(child: Text(label)),
+            const SizedBox(width: 8),
+            Flexible(
+              child: Align(
+                alignment: Alignment.centerRight,
+                child: _keycaps(keys),
+              ),
+            ),
+          ],
+        );
+      },
     ),
   );
 
   Widget _keyboard() {
-    if (!widget.isMac) {
-      return _group([
-        Padding(
-          padding: const EdgeInsets.all(12),
-          child: Text(
-            tr(
-              '当前设备使用屏幕操作。Mac 快捷键在 Mac 上查看。',
-              'Use on-screen controls on this device. Mac shortcuts are shown on Mac.',
-            ),
-          ),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        _heading(
+          tr('键盘操作', 'Keyboard shortcuts'),
+          widget.isMac
+              ? tr(
+                  '按键与熟悉的 Mac 操作习惯一致。',
+                  'Use familiar Mac shortcuts in the workspace.',
+                )
+              : tr('按当前设备的操作方式使用。', 'Controls for the current device.'),
         ),
-      ]);
-    }
-    return _group([
-      _shortcut(tr('复制 / 粘贴 / 剪切', 'Copy / Paste / Cut'), [
-        'Cmd+C',
-        'Cmd+V',
-        'Cmd+X',
-      ]),
-      _shortcut(tr('全选 / 撤销', 'Select all / Undo'), ['Cmd+A', 'Cmd+Z']),
-      _shortcut(tr('搜索项目与会话', 'Search projects and chats'), ['Cmd+F']),
-      _shortcut(tr('在输入框发送消息', 'Send from composer'), [
-        'Cmd+Enter',
-        'Shift+Enter',
-      ]),
-      _shortcut(tr('在输入框换行', 'New line in composer'), ['Enter']),
-      _shortcut(tr('打开设置', 'Open settings'), ['Cmd+,']),
-      _shortcut(tr('关闭对话框', 'Close dialog'), ['Esc']),
-      _shortcut(tr('连续按两次退出（主机继续运行）', 'Press twice to quit (host continues)'), [
-        'Cmd+Q',
-      ]),
-    ]);
+        if (!widget.isMac)
+          _group([
+            Padding(
+              padding: const EdgeInsets.all(12),
+              child: Text(
+                tr(
+                  '当前设备使用屏幕操作。Mac 快捷键在 Mac 上查看。',
+                  'Use on-screen controls on this device. Mac shortcuts are shown on Mac.',
+                ),
+              ),
+            ),
+          ])
+        else ...[
+          _groupLabel(tr('消息与编辑', 'Messages & editing')),
+          _group([
+            _shortcut(tr('在输入框发送消息', 'Send from composer'), [
+              'Cmd+Enter',
+              'Shift+Enter',
+            ]),
+            _shortcut(tr('在输入框换行', 'New line in composer'), ['Enter']),
+            _shortcut(tr('复制 / 粘贴 / 剪切', 'Copy / Paste / Cut'), [
+              'Cmd+C',
+              'Cmd+V',
+              'Cmd+X',
+            ]),
+            _shortcut(tr('全选 / 撤销', 'Select all / Undo'), ['Cmd+A', 'Cmd+Z']),
+          ]),
+          const SizedBox(height: 15),
+          _groupLabel(tr('窗口与导航', 'Window & navigation')),
+          _group([
+            _shortcut(tr('搜索项目与会话', 'Search projects and chats'), ['Cmd+F']),
+            _shortcut(tr('打开设置', 'Open settings'), ['Cmd+,']),
+            _shortcut(tr('关闭对话框', 'Close dialog'), ['Esc']),
+            _shortcut(
+              tr('连续按两次退出（主机继续运行）', 'Press twice to quit (host continues)'),
+              ['Cmd+Q'],
+            ),
+          ]),
+        ],
+      ],
+    );
   }
 
   Widget _guideItem(String title, String detail) {
     final type = Theme.of(context).textTheme;
     return Padding(
-      padding: const EdgeInsets.only(top: 9, bottom: 9),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Text(title, style: type.titleSmall),
-          const SizedBox(height: 3),
+          const SizedBox(height: 4),
           Text(detail, style: type.bodySmall),
         ],
       ),
@@ -402,61 +519,87 @@ class _AxisPreferencesState extends State<AxisPreferences> {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        _heading(
+          tr('使用指南', 'Workspace guide'),
+          tr('了解这台设备上的操作与边界。', 'Understand what this device can do.'),
+        ),
+        _groupLabel(tr('工作区', 'Workspace')),
         _group([
-          Padding(
-            padding: const EdgeInsets.all(12),
-            child: Row(
-              children: [
-                Expanded(child: Text(tr('关于天枢', 'About Axis'))),
-                const SizedBox(width: 10),
-                Flexible(
-                  child: Text(tr('本地演练', 'Local demo'), style: type.bodySmall),
-                ),
-              ],
+          _guideItem(
+            tr('调整布局', 'Adjust the layout'),
+            widget.isMac
+                ? tr(
+                    '拖动分隔线，双击还原。方向键微调，专注模式临时隐藏侧栏。',
+                    'Drag dividers; double-click to reset. Arrow keys adjust width, and focus hides sidebars temporarily.',
+                  )
+                : tr(
+                    '连接后使用底部导航，在项目、会话和审批之间切换。',
+                    'Once connected, use bottom navigation to switch projects, conversations and approvals.',
+                  ),
+          ),
+          _guideItem(
+            tr('项目与审批', 'Projects and approvals'),
+            tr(
+              '项目中选择会话；当前审批只保存无害的演练标记。',
+              'Pick a chat in its project. Approvals currently save only harmless demo markers.',
             ),
           ),
-          ExpansionTile(
-            key: const ValueKey('axis-settings-guide-disclosure'),
-            tilePadding: const EdgeInsets.symmetric(horizontal: 12),
-            childrenPadding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
-            title: Text(tr('工作区操作', 'Workspace guide')),
-            children: [
-              _guideItem(
-                tr('调整布局', 'Adjust the layout'),
-                tr(
-                  '拖动分隔线，双击还原。方向键微调，专注模式临时隐藏侧栏。',
-                  'Drag dividers; double-click to reset. Arrow keys adjust width, and focus hides sidebars temporarily.',
-                ),
-              ),
-              _guideItem(
-                tr('项目与审批', 'Projects and approvals'),
-                tr(
-                  '项目中选择会话；审批只保存无害的演练标记。狭窄窗口可切换区域。',
-                  'Pick a chat in its project. Approvals save only harmless demo markers. Switch areas on narrow screens.',
-                ),
-              ),
-              _guideItem(
-                tr('连接与主机', 'Connection and host'),
-                tr(
-                  '关闭客户端不会停止主机；不确定的请求只核实，不自动重发。',
-                  'Closing the client leaves the host running. Uncertain requests are verified, not automatically replayed.',
-                ),
-              ),
-              _guideItem(
-                tr('终端', 'Terminal'),
-                tr(
-                  '当前没有真实终端，Ctrl+C 不用于中断任务。',
-                  'No real terminal is connected. Ctrl+C is not bound to interrupt tasks.',
-                ),
-              ),
-            ],
-          ),
         ]),
-        const SizedBox(height: 11),
+        const SizedBox(height: 15),
+        _groupLabel(tr('连接与恢复', 'Connection & recovery')),
+        _group([
+          _guideItem(
+            tr('连接与主机', 'Connection and host'),
+            widget.isMac
+                ? tr(
+                    '关闭客户端不会停止主机；如连接中断，先核实主机状态。',
+                    'Closing the client leaves the host running. If disconnected, verify the host status first.',
+                  )
+                : tr(
+                    '断开手机不会停止电脑端主机。已有授权时，先尝试恢复，不必重复配对。',
+                    'Disconnecting the phone leaves the host running. Try restoring saved authorization before pairing again.',
+                  ),
+          ),
+          _guideItem(
+            tr('未确认的请求', 'Unconfirmed requests'),
+            tr(
+              '先核实原请求结果，不会自动重发。',
+              'Verify the original request outcome; it is not automatically replayed.',
+            ),
+          ),
+          if (widget.isMac)
+            _guideItem(
+              tr('连接与开发者工具', 'Connection & developer tools'),
+              tr(
+                '如果当前工作区提供开发者工具，可从右上角更多菜单进入。连接令牌不是模型 API Key。',
+                'When available in the workspace, connection and developer tools are in the More menu. Connection credentials are not model API keys.',
+              ),
+            ),
+        ]),
+        const SizedBox(height: 15),
+        _groupLabel(tr('关于天枢', 'About Axis')),
+        _group([
+          _guideItem(
+            tr('本地演练', 'Local demo'),
+            tr(
+              '未接入真实模型或工程文件。不在这里配置账号和 API Key。',
+              'No real model or project files are connected. No account or API key setup here.',
+            ),
+          ),
+          if (widget.isMac)
+            _guideItem(
+              tr('终端', 'Terminal'),
+              tr(
+                '当前没有真实终端，Ctrl+C 不用于中断任务。',
+                'No real terminal is connected. Ctrl+C is not bound to interrupt tasks.',
+              ),
+            ),
+        ]),
+        const SizedBox(height: 4),
         Text(
           tr(
-            '未接入真实模型或工程文件。不在这里配置账号和 API Key。',
-            'No real model or project files are connected. No account or API key setup here.',
+            '外观偏好与连接授权分开管理。',
+            'Appearance and connection authorization are managed separately.',
           ),
           style: type.bodySmall,
         ),
@@ -470,44 +613,85 @@ class _AxisPreferencesState extends State<AxisPreferences> {
     _SettingsSection.guide => _guide(),
   };
 
-  Widget _navigation() {
+  Widget _navigation({required bool vertical}) {
     final colors = Theme.of(context).colorScheme;
+    final type = Theme.of(context).textTheme;
+    Widget button(_SettingsSection value) {
+      final selected = value == section;
+      final color = selected
+          ? colors.onPrimaryContainer
+          : colors.onSurfaceVariant;
+      final icon = Icon(_sectionIcon(value), size: 18, color: color);
+      final label = Text(
+        _sectionLabel(value),
+        style: type.bodyMedium?.copyWith(
+          color: color,
+          fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+        ),
+        textAlign: vertical ? TextAlign.start : TextAlign.center,
+      );
+      return Semantics(
+        selected: selected,
+        button: true,
+        child: TextButton(
+          key: ValueKey('axis-settings-section-${value.name}'),
+          focusNode: _navigationFocus[value],
+          onPressed: () {
+            if (value != section) {
+              if (_contentScroll.hasClients) _contentScroll.jumpTo(0);
+              setState(() => section = value);
+            }
+          },
+          style: TextButton.styleFrom(
+            minimumSize: const Size(0, 44),
+            padding: EdgeInsets.symmetric(
+              horizontal: vertical ? 10 : 3,
+              vertical: 7,
+            ),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(7),
+            ),
+            foregroundColor: color,
+            backgroundColor: selected
+                ? colors.primaryContainer
+                : Colors.transparent,
+          ),
+          child: vertical
+              ? Row(
+                  children: [
+                    icon,
+                    const SizedBox(width: 9),
+                    Expanded(child: label),
+                  ],
+                )
+              : Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [icon, const SizedBox(height: 2), label],
+                ),
+        ),
+      );
+    }
+
+    if (vertical) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          for (final value in _SettingsSection.values)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 4),
+              child: button(value),
+            ),
+        ],
+      );
+    }
     return Row(
       children: [
         for (final value in _SettingsSection.values)
           Expanded(
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 2),
-              child: Semantics(
-                selected: value == section,
-                button: true,
-                child: TextButton(
-                  key: ValueKey('axis-settings-section-${value.name}'),
-                  onPressed: () => setState(() => section = value),
-                  style: TextButton.styleFrom(
-                    minimumSize: const Size(0, 34),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 6,
-                      vertical: 7,
-                    ),
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(7),
-                    ),
-                    foregroundColor: value == section
-                        ? colors.primary
-                        : colors.onSurfaceVariant,
-                    backgroundColor: value == section
-                        ? colors.surfaceContainerHighest
-                        : Colors.transparent,
-                  ),
-                  child: Text(
-                    _sectionLabel(value),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-              ),
+              child: button(value),
             ),
           ),
       ],
@@ -527,54 +711,108 @@ class _AxisPreferencesState extends State<AxisPreferences> {
     final size = MediaQuery.sizeOf(context);
     final availableHeight =
         (size.height - MediaQuery.viewInsetsOf(context).bottom - 36)
-            .clamp(100.0, 450.0)
+            .clamp(100.0, size.width < 630 ? 760.0 : 540.0)
             .toDouble();
     final type = Theme.of(context).textTheme;
+    final colors = Theme.of(context).colorScheme;
     return Dialog(
       key: const ValueKey('axis-preferences'),
       insetPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 18),
       clipBehavior: Clip.antiAlias,
-      child: ConstrainedBox(
-        constraints: BoxConstraints(maxWidth: 544, maxHeight: availableHeight),
-        child: SizedBox(
-          width: 544,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
+      child: SizedBox(
+        key: const ValueKey('axis-settings-panel'),
+        width: 740,
+        height: availableHeight,
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final vertical =
+                constraints.maxWidth >= 600 && availableHeight >= 330;
+            final compact = availableHeight < 300;
+            final content = ColoredBox(
+              color: colors.surface,
+              child: Scrollbar(
+                controller: _contentScroll,
+                thumbVisibility: true,
+                thickness: 4,
+                radius: const Radius.circular(3),
+                child: SingleChildScrollView(
+                  controller: _contentScroll,
+                  key: ValueKey('axis-settings-page-${section.name}'),
+                  padding: EdgeInsets.fromLTRB(
+                    vertical ? 24 : 14,
+                    compact ? 10 : 20,
+                    vertical ? 24 : 14,
+                    20,
+                  ),
+                  child: _content(),
+                ),
+              ),
+            );
+            return Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(tr('设置', 'Settings'), style: type.titleLarge),
-                    ),
-                    FilledButton.tonal(
-                      onPressed: () => Navigator.of(context).pop(),
-                      style: FilledButton.styleFrom(
-                        minimumSize: const Size(58, 32),
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 5,
+                Padding(
+                  padding: EdgeInsets.symmetric(
+                    horizontal: vertical ? 18 : 12,
+                    vertical: compact ? 4 : 10,
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          tr('设置', 'Settings'),
+                          style: type.titleLarge,
                         ),
-                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                       ),
-                      child: Text(tr('完成', 'Done')),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                _navigation(),
-                const SizedBox(height: 12),
-                Flexible(
-                  child: SingleChildScrollView(
-                    key: ValueKey('axis-settings-page-${section.name}'),
-                    child: _content(),
+                      FilledButton.tonal(
+                        onPressed: () => Navigator.of(context).pop(),
+                        style: FilledButton.styleFrom(
+                          minimumSize: Size(58, compact ? 36 : 42),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 5,
+                          ),
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                        child: Text(tr('完成', 'Done')),
+                      ),
+                    ],
                   ),
                 ),
+                const Divider(height: 1),
+                if (vertical)
+                  Expanded(
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        SizedBox(
+                          width: 168,
+                          child: SingleChildScrollView(
+                            padding: const EdgeInsets.fromLTRB(10, 12, 10, 12),
+                            child: _navigation(vertical: true),
+                          ),
+                        ),
+                        VerticalDivider(
+                          width: 1,
+                          thickness: 1,
+                          color: colors.outlineVariant,
+                        ),
+                        Expanded(child: content),
+                      ],
+                    ),
+                  )
+                else ...[
+                  if (availableHeight >= 155)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(7, 5, 7, 5),
+                      child: _navigation(vertical: false),
+                    ),
+                  const Divider(height: 1),
+                  Expanded(child: content),
+                ],
               ],
-            ),
-          ),
+            );
+          },
         ),
       ),
     );

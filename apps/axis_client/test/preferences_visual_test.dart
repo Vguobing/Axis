@@ -1,0 +1,125 @@
+import 'dart:io';
+import 'dart:ui' as ui;
+
+import 'package:axis_client/axis_theme.dart';
+import 'package:axis_client/preferences.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+
+const qaDir = String.fromEnvironment('AXIS_SETTINGS_QA_DIR');
+
+void main() {
+  for (final (size, en, dark, mac) in [
+    (const Size(1250, 850), false, true, true),
+    (const Size(1050, 760), true, false, true),
+    (const Size(390, 844), false, false, false),
+    (const Size(320, 620), true, true, false),
+  ]) {
+    testWidgets('settings visual ${size.width} en=$en dark=$dark', (
+      tester,
+    ) async {
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final root = GlobalKey();
+      var theme = AxisTheme.create(dark ? Brightness.dark : Brightness.light);
+      if (qaDir.isNotEmpty) {
+        await tester.runAsync(() async {
+          final font = File('/System/Library/Fonts/STHeiti Medium.ttc');
+          if (await font.exists()) {
+            await (FontLoader(
+              'AxisSettingsQA',
+            )..addFont(font.readAsBytes().then(ByteData.sublistView))).load();
+            theme = theme.copyWith(
+              textTheme: theme.textTheme.apply(fontFamily: 'AxisSettingsQA'),
+            );
+          }
+          final icons = File(
+            'build/macos/Build/Products/Debug/Axis.app/Contents/Frameworks/App.framework/Versions/A/Resources/flutter_assets/fonts/MaterialIcons-Regular.otf',
+          );
+          if (await icons.exists()) {
+            await (FontLoader(
+              'MaterialIcons',
+            )..addFont(icons.readAsBytes().then(ByteData.sublistView))).load();
+          }
+        });
+      }
+      await tester.pumpWidget(
+        RepaintBoundary(
+          key: root,
+          child: MaterialApp(
+            debugShowCheckedModeBanner: false,
+            theme: theme,
+            home: Scaffold(
+              body: Builder(
+                builder: (context) => Center(
+                  child: TextButton(
+                    onPressed: () => showDialog<void>(
+                      context: context,
+                      builder: (_) => AxisPreferences(
+                        english: en,
+                        mode: dark ? ThemeMode.dark : ThemeMode.light,
+                        onLanguage: (_) {},
+                        onTheme: (_) {},
+                        isMac: mac,
+                      ),
+                    ),
+                    child: Text(en ? 'Synthetic settings preview' : '合成设置预览'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.byType(TextButton));
+      await tester.pumpAndSettle();
+      final name =
+          '${size.width.toInt()}-${dark ? 'dark' : 'light'}-${en ? 'en' : 'zh'}';
+      Future<void> shot(String page) async {
+        expect(tester.takeException(), isNull);
+        if (qaDir.isEmpty) return;
+        await tester.runAsync(() async {
+          final boundary =
+              root.currentContext!.findRenderObject()! as RenderRepaintBoundary;
+          final picture = await boundary.toImage(pixelRatio: 1);
+          try {
+            final png = await picture.toByteData(
+              format: ui.ImageByteFormat.png,
+            );
+            final dir = await Directory(qaDir).create(recursive: true);
+            await File('${dir.path}/$name-$page.png')
+                .writeAsBytes(png!.buffer.asUint8List());
+          } finally {
+            picture.dispose();
+          }
+        });
+      }
+
+      await shot('appearance');
+      for (final page in ['keyboard', 'guide']) {
+        await tester.tap(find.byKey(ValueKey('axis-settings-section-$page')));
+        await tester.pumpAndSettle();
+        if (page == 'guide') {
+          final disclosure = find.byKey(
+            const ValueKey('axis-settings-guide-disclosure'),
+          );
+          if (disclosure.evaluate().isNotEmpty) {
+            await tester.tap(disclosure);
+            await tester.pumpAndSettle();
+          }
+        }
+        await shot(page);
+      }
+      final done = find.widgetWithText(FilledButton, en ? 'Done' : '完成');
+      expect(done.hitTestable(), findsOneWidget);
+      await tester.tap(done);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('axis-preferences')), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+  }
+}
