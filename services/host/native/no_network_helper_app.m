@@ -6,6 +6,9 @@
 #include "no_network_helper_probe.c"
 #undef main
 #import <AppKit/AppKit.h>
+#include "no_network_proxy_env.h"
+
+static int proxy_scrubbed_at_entry=0;
 
 @interface AxisOfflineQADelegate : NSObject <NSApplicationDelegate>
 @property(strong) NSWindow *window;
@@ -53,13 +56,12 @@
     if(!effective_entitlements()){
       [self finish:@"未通过：运行态签名权限未确认。"];return;
     }
-    if(getenv("HTTP_PROXY")||getenv("HTTPS_PROXY")||getenv("ALL_PROXY")||
-       getenv("http_proxy")||getenv("https_proxy")||getenv("all_proxy")){
-      [self finish:@"未通过：继承了代理环境。"];return;
+    if(!proxy_scrubbed_at_entry||!axis_proxy_environment_empty()){
+      [self finish:@"未通过：验证进程自身的代理环境未能确认已清理。"];return;
     }
     // Only literals and our disposable socket. Individual OS denial code
     // must be EPERM/EACCES. A closed port does not count.
-    NSMutableString *report=[NSMutableString stringWithString:@"有效 App Sandbox 权限：已确认\n"];
+    NSMutableString *report=[NSMutableString stringWithString:@"有效 App Sandbox 权限：已确认\n本进程已清理已知代理环境（不改系统网络）\n"];
     BOOL all=YES;
     NSArray<NSString *> *labels=@[@"TCP IPv4",@"TCP IPv6",@"UDP IPv4",@"UDP IPv6",@"Unix 代理"];
     for(NSUInteger i=0;i<labels.count;i++){
@@ -100,6 +102,9 @@
 
 int main(int argc,const char **argv) {
     (void)argc;(void)argv;
+    // At process entry, before creating NSApplication or processing any test
+    // input. Never touch system-wide proxy/VPN settings or fetch a value.
+    proxy_scrubbed_at_entry=axis_proxy_scrub();
     @autoreleasepool {
         NSApplication *app=NSApplication.sharedApplication;
         app.activationPolicy=NSApplicationActivationPolicyRegular;

@@ -1,6 +1,6 @@
 # Local inference isolation: empirical gate (synthetic only, 2026-12-30)
 
-**Not passed. Do not enable or run any real model on the strength of these tests.**
+**The standalone AppKit synthetic runtime gate passed on 2026-12-30 15:19 CST. Do not enable or run a real model on the strength of this synthetic test alone.**
 
 These standalone QA files are not packaged with the Axis host. They never
 load a real GGUF, issue a model prompt to a model, use the existing Ollama
@@ -14,7 +14,8 @@ separate from production routes.
 | --- | --- | --- | --- | --- |
 | `scripts/native-no-network-helper-test.sh` | ad-hoc signed, strict verification; signed XML contains only App Sandbox true | TCP IPv4/IPv6, UDP IPv4/IPv6 and Unix socket all received exactly one positive baseline | signed CLI terminated by **SIGTRAP** before fixed main-entry marker; no stdout/stderr and zero additional receiver traffic | **FAIL / no runtime proof** |
 | `scripts/native-no-network-helper-test.sh --additional-seatbelt` | ad-hoc signed independent synthetic build, explicit deprecated deny-default sandbox-exec profile | all five baseline counts exactly one | wrapped process terminated by **SIGABRT** before main-entry marker; no stdout/stderr and zero additional receiver traffic | **FAIL / no runtime proof** |
-| `scripts/build-native-no-network-helper-app-qa.sh` | independent AppKit bundle built, strict/deep signature and precise App Sandbox entitlement verified; two fixed synthetic signed resources | not started | bundle has not been launched or clicked | **Build/sign only; run-time QA pending** |
+| Original AppKit bundle (explicit manual user test) | independent bundle built, strict/deep verification, precise App Sandbox entitlement | all five receiver positive baselines passed | actual user launched and clicked; displayed **未通过：继承了代理环境**. The code had reached the proxy-presence check after the runtime entitlement check. No negative socket probes executed; receiver explicitly cancelled | **Partial runtime evidence only; no egress proof** |
+| Updated AppKit bundle (process-local scrub) | rebuilt, strict/deep signature and same single App Sandbox entitlement verified; same two synthetic resource hashes | not started | build only; updated app not launched or clicked | **Build/sign only; runtime QA pending** |
 
 The absence of traffic from a process that never entered its main function
 is **not** proof of network denial. We do not know the detailed internal OS
@@ -23,6 +24,28 @@ attempted. The two CLI routes are opt-in gates; the ordinary Node suite skips
 the probe with an explicit reason instead of reporting a false pass or blocking
 unrelated tests. Do not repeatedly run the known failed routes or weaken
 isolation to get a green status.
+
+
+### Proxy inheritance correction (same day)
+
+The original standalone app received a known proxy environment variable
+from its launch context. We did **not** inspect or log its value, change VPN,
+global proxy settings, terminal/parent environment, or user network access.
+The revised app removes only a fixed list of known proxy environment names
+from **its own process** at main entry, before creating NSApplication or
+receiving any QA input. Each removal is checked; only absence is tested
+without dereferencing/logging a value. The button-time gate rechecks all
+known names and rejects a failed scrub or any reintroduced value rather than
+automatically trying again. All network probes continue to use literal
+local sockets, no proxy client or DNS lookup. This environmental cleanup is
+defense in depth, not evidence of OS-level isolation.
+
+The independent scripts/native-no-network-proxy-env-test.sh regression
+passed with only synthetic process variables, including empty values,
+late reintroduction denial, idempotence and unchanged unrelated variables.
+A synthetic parent variable remained unchanged after child completion.
+This test never launches the QA app, uses a network socket, or invokes a
+model. The previous CLI/Seatbelt launch failures are unchanged.
 
 ## Next manual QA (requires explicit user approval)
 
@@ -39,7 +62,7 @@ isolation to get a green status.
    Ctrl+C to cancel independently.
 3. In the QA app, explicitly click **运行一次合成隔离验证** once. There is no
    automatic dispatch or repeat. Inspect runtime entitlement result, each
-   local TCP4/TCP6/UDP4/UDP6/Unix outcome, and the synthetic read-only
+   process-local proxy scrub status, each local TCP4/TCP6/UDP4/UDP6/Unix outcome, and the synthetic read-only
    resource checks. Only EPERM/EACCES is accepted as network denial;
    ECONNREFUSED/timeout/no route is not proof. It stops on any failed
    probe and marks later probes not executed. If the OS refuses to open
@@ -65,3 +88,6 @@ Official references:
 - [Apple App Sandbox configuration](https://developer.apple.com/documentation/xcode/configuring-the-macos-app-sandbox)
 - [Apple XPC privilege isolation](https://developer.apple.com/documentation/xpc)
 - [Apple virtualization network devices](https://developer.apple.com/documentation/virtualization/vzvirtualmachineconfiguration/networkdevices)
+
+## Actual user-operated re-test, 15:19 CST
+The revised signed AppKit app entered the runtime, confirmed its effective App Sandbox entitlement and process-local proxy-variable scrub (no system network change). The user provided UI evidence: TCP IPv4/IPv6, UDP IPv4/IPv6 and Unix proxy **each returned EPERM**; synthetic model resource was read-only and its FD write rejected; the synthetic prompt matched exact bytes. The independent receiver harness had confirmed all five positive baselines, then returned RECEIVER_ONLY_PASS and exit 0 after the visible complete result: no additional connection/datagram. **This proves the defined five-probe synthetic gate passed on the real Mac.** No inference, model download, actual model file or system/VPN change occurred. Production helper egress, indirect DNS/Mach/XPC channels, fixed artifact identity, model selection, resource containment, real inference, and integration are distinct remaining gates.
