@@ -352,3 +352,6 @@ regression PASS; Node receipt and channel suites 8/8 PASS (including
 diagnostic contradictions and replay). No second model run, download,
 cloud API or application UI launch occurred. A fresh runtime test requires
 new explicit authorization and actual isolation/selection/run evidence.
+
+### Actual second explicit retest
+The user explicitly authorized a new single run. The corrected official ChatML candidate passed its independently observed five denial gate, exact weight/hash/size and resource check, explicit file choice/READY and RUN_GRANT. Actual terminal diagnostic: `generated_tokens=10; eog=1; utf8=1; answer_class=contains42; zero extra traffic; exact answer NOT confirmed` (exit 1). This demonstrates complete local generation and termination of this particular fixed synthetic question under observed constraints; it does not pass the exact answer test, prove arbitrary outputs are correct, or activate a production engine. No arbitrary text was emitted into the receipt or Axis journal. Do not automatically retry, weaken the test or infer the text. Technical execution evidence and model-output quality must be tracked separately.
