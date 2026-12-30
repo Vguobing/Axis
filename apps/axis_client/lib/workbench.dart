@@ -306,6 +306,13 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
   ({String session, Object? scope})? _exportMenuBinding;
   ColorScheme get colors => Theme.of(context).colorScheme;
   TextTheme get type => Theme.of(context).textTheme;
+  // One continuous workspace shell; the conversation remains the lightest
+  // (light mode) or darkest (dark mode) reading canvas. Both auxiliary panels
+  // share the same neutral tone as the native chrome.
+  Color get chromeSurface =>
+      Color.lerp(colors.surfaceContainerLow, colors.surfaceContainer, 0.55)!;
+  double chatGutter(bool desktop, bool compact) =>
+      compact ? 10 : (desktop ? 24 : 17);
   String get query => searchController.text.trim().toLowerCase();
   // An authoritative terminal action can coexist with an unconfirmed local
   // decision receipt. Keep that exact action discoverable for safe recovery.
@@ -1097,6 +1104,7 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
     required String title,
     required IconData icon,
     required bool active,
+    bool primarySelection = false,
     required VoidCallback? onTap,
     required bool desktop,
     Key? rowKey,
@@ -1112,7 +1120,11 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
       child: Padding(
         padding: const EdgeInsets.only(bottom: 2),
         child: Material(
-          color: active ? colors.surfaceContainerHigh : Colors.transparent,
+          color: active
+              ? (primarySelection && (desktop || widget.integratedMacChrome)
+                    ? colors.primaryContainer
+                    : colors.surfaceContainerHigh)
+              : Colors.transparent,
           borderRadius: BorderRadius.circular(6),
           child: InkWell(
             onTap: onTap,
@@ -1129,7 +1141,12 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
                       width: 2,
                       height: 17,
                       decoration: BoxDecoration(
-                        color: active ? colors.primary : Colors.transparent,
+                        color:
+                            active &&
+                                (primarySelection ||
+                                    (!desktop && !widget.integratedMacChrome))
+                            ? colors.primary
+                            : Colors.transparent,
                         borderRadius: BorderRadius.circular(2),
                       ),
                     ),
@@ -1137,7 +1154,12 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
                     Icon(
                       icon,
                       size: 16,
-                      color: active ? colors.primary : colors.onSurfaceVariant,
+                      color:
+                          active &&
+                              (primarySelection ||
+                                  (!desktop && !widget.integratedMacChrome))
+                          ? colors.primary
+                          : colors.onSurfaceVariant,
                     ),
                     const SizedBox(width: 8),
                     Expanded(
@@ -1261,17 +1283,25 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
               .toList()
         : projects;
     return ColoredBox(
-      color: colors.surfaceContainerLow,
+      color: desktop || widget.integratedMacChrome
+          ? chromeSurface
+          : colors.surfaceContainerLow,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(13, 11, 13, 8),
+            padding: desktop || widget.integratedMacChrome
+                ? const EdgeInsets.fromLTRB(14, 12, 14, 10)
+                : const EdgeInsets.fromLTRB(13, 11, 13, 8),
             child: Text(
               tr('项目与会话', 'Projects & chats'),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: type.titleMedium?.copyWith(fontWeight: FontWeight.w600),
+              style:
+                  (desktop || widget.integratedMacChrome
+                          ? type.titleSmall
+                          : type.titleMedium)
+                      ?.copyWith(fontWeight: FontWeight.w600),
             ),
           ),
           Padding(
@@ -1329,7 +1359,9 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
                       vertical: desktop ? 7 : 10,
                     ),
                     filled: true,
-                    fillColor: colors.surfaceContainer,
+                    fillColor: desktop
+                        ? colors.surfaceContainerHigh
+                        : colors.surfaceContainer,
                     border: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(7),
                       borderSide: BorderSide.none,
@@ -1396,9 +1428,8 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
                       ),
                     ),
                   ),
-                const SizedBox(height: 9),
-                const Divider(height: 1),
-                const SizedBox(height: 4),
+                SizedBox(height: desktop ? 15 : 10),
+                if (!desktop) const Divider(height: 1),
                 sectionTitle(
                   searching
                       ? tr('匹配会话', 'Matching chats')
@@ -1453,6 +1484,7 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
                           : null,
                       icon: Icons.chat_bubble_outline,
                       active: selected == s['id'],
+                      primarySelection: true,
                       detail: '${s['messageCount']} ${tr('条消息', 'messages')}',
                       count: _sessionPendingCount(s),
                       desktop: desktop,
@@ -1694,7 +1726,10 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
   }
 
   Widget _historyHeader({required bool desktop}) => Padding(
-    padding: EdgeInsets.symmetric(horizontal: desktop ? 22 : 16, vertical: 4),
+    padding: EdgeInsets.symmetric(
+      horizontal: chatGutter(desktop, false),
+      vertical: 4,
+    ),
     child: centeredContent(
       LayoutBuilder(
         builder: (context, limits) {
@@ -1759,9 +1794,9 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
   Widget _messageList(bool desktop, bool compact) {
     final rows = messages;
     final padding = EdgeInsets.fromLTRB(
-      compact ? 10 : (desktop ? 26 : 17),
-      compact ? 8 : 17,
-      compact ? 10 : (desktop ? 26 : 17),
+      chatGutter(desktop, compact),
+      compact ? 8 : (desktop ? 16 : 17),
+      chatGutter(desktop, compact),
       10,
     );
     final key = PageStorageKey('axis-chat-scroll-${selected ?? ''}');
@@ -1957,14 +1992,9 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            if (!compact)
+            if (!compact && !desktop && !widget.integratedMacChrome)
               Padding(
-                padding: EdgeInsets.fromLTRB(
-                  desktop ? 22 : 16,
-                  9,
-                  desktop ? 22 : 16,
-                  9,
-                ),
+                padding: const EdgeInsets.fromLTRB(16, 9, 16, 9),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -1996,18 +2026,90 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
                   ],
                 ),
               ),
-            if (!compact) const Divider(height: 1),
+            if (!compact && (desktop || widget.integratedMacChrome))
+              Padding(
+                padding: EdgeInsets.fromLTRB(
+                  chatGutter(desktop, false),
+                  11,
+                  chatGutter(desktop, false),
+                  12,
+                ),
+                child: centeredContent(
+                  SizedBox(
+                    key: const ValueKey('axis-conversation-heading'),
+                    width: double.infinity,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Tooltip(
+                          message: sessionTitle(s),
+                          excludeFromSemantics: true,
+                          child: Text(
+                            sessionTitle(s),
+                            style:
+                                (desktop ? type.titleLarge : type.titleMedium)
+                                    ?.copyWith(fontWeight: FontWeight.w600),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Tooltip(
+                          message: selectedProjectTitle,
+                          excludeFromSemantics: true,
+                          child: Row(
+                            children: [
+                              Icon(
+                                Icons.folder_outlined,
+                                size: 13,
+                                color: colors.onSurfaceVariant,
+                              ),
+                              const SizedBox(width: 5),
+                              Flexible(
+                                child: Text(
+                                  selectedProjectTitle,
+                                  style: type.labelSmall?.copyWith(
+                                    color: colors.onSurfaceVariant,
+                                  ),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            if (!compact && !desktop && !widget.integratedMacChrome)
+              const Divider(height: 1),
+            if (!compact && (desktop || widget.integratedMacChrome))
+              Padding(
+                padding: EdgeInsets.symmetric(
+                  horizontal: chatGutter(desktop, false),
+                ),
+                child: centeredContent(const Divider(height: 1)),
+              ),
             if (widget.notice.isNotEmpty)
               Padding(
-                padding: const EdgeInsets.fromLTRB(14, 8, 14, 4),
-                child: Text(
-                  widget.notice,
-                  maxLines: compact ? 1 : 3,
-                  overflow: TextOverflow.ellipsis,
-                  style: type.bodySmall?.copyWith(
-                    color: widget.noticeIsInformational
-                        ? colors.onSurfaceVariant
-                        : colors.error,
+                padding: EdgeInsets.fromLTRB(
+                  chatGutter(desktop, compact),
+                  8,
+                  chatGutter(desktop, compact),
+                  4,
+                ),
+                child: centeredContent(
+                  Text(
+                    widget.notice,
+                    maxLines: compact ? 1 : 3,
+                    overflow: TextOverflow.ellipsis,
+                    style: type.bodySmall?.copyWith(
+                      color: widget.noticeIsInformational
+                          ? colors.onSurfaceVariant
+                          : colors.error,
+                    ),
                   ),
                 ),
               ),
@@ -2034,70 +2136,99 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
                 maxHeight: limits.maxHeight * (compact ? 0.82 : 0.62),
               ),
               child: SingleChildScrollView(
-                padding: EdgeInsets.fromLTRB(12, 3, 12, compact ? 4 : 10),
+                padding: EdgeInsets.fromLTRB(
+                  desktop || widget.integratedMacChrome
+                      ? chatGutter(desktop, compact)
+                      : 12,
+                  desktop || widget.integratedMacChrome ? 6 : 3,
+                  desktop || widget.integratedMacChrome
+                      ? chatGutter(desktop, compact)
+                      : 12,
+                  compact
+                      ? 4
+                      : desktop || widget.integratedMacChrome
+                      ? 14
+                      : 10,
+                ),
                 child: centeredContent(
-                  Container(
-                    width: double.infinity,
-                    decoration: BoxDecoration(
-                      color: colors.surfaceContainerLow,
-                      borderRadius: BorderRadius.circular(11),
-                      border: Border.all(color: colors.outlineVariant),
+                  ListenableBuilder(
+                    listenable: composerFocus,
+                    builder: (context, child) => Container(
+                      key: const ValueKey('axis-composer-frame'),
+                      width: double.infinity,
+                      decoration: BoxDecoration(
+                        color: colors.surfaceContainerLow,
+                        borderRadius: BorderRadius.circular(
+                          desktop || widget.integratedMacChrome ? 14 : 11,
+                        ),
+                        border: Border.all(
+                          color:
+                              desktop &&
+                                  composerFocus.hasFocus &&
+                                  unsent == null
+                              ? colors.primary
+                              : colors.outlineVariant,
+                        ),
+                      ),
+                      child: child,
                     ),
-                    padding: EdgeInsets.fromLTRB(
-                      12,
-                      compact ? 5 : 8,
-                      12,
-                      compact ? 5 : 8,
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        if (unsent != null)
-                          Padding(
-                            padding: const EdgeInsets.only(bottom: 6),
-                            child: Text(
-                              unsent!.wasUncertain
-                                  ? tr(
-                                      '上次请求结果未知，可同步后重试原请求。',
-                                      'Previous result unknown. Refresh and retry the same request.',
-                                    )
-                                  : tr(
-                                      '正在提交消息，请等待主机响应。',
-                                      'Submitting message; wait for the host.',
-                                    ),
-                              maxLines: compact ? 2 : 3,
-                              overflow: TextOverflow.ellipsis,
-                              style: type.bodySmall?.copyWith(
-                                color: colors.error,
+                    child: Padding(
+                      padding: EdgeInsets.fromLTRB(
+                        12,
+                        compact ? 5 : 8,
+                        12,
+                        compact ? 5 : 8,
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (unsent != null)
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 6),
+                              child: Text(
+                                unsent!.wasUncertain
+                                    ? tr(
+                                        '上次请求结果未知，可同步后重试原请求。',
+                                        'Previous result unknown. Refresh and retry the same request.',
+                                      )
+                                    : tr(
+                                        '正在提交消息，请等待主机响应。',
+                                        'Submitting message; wait for the host.',
+                                      ),
+                                maxLines: compact ? 2 : 3,
+                                overflow: TextOverflow.ellipsis,
+                                style: type.bodySmall?.copyWith(
+                                  color: colors.error,
+                                ),
                               ),
                             ),
-                          ),
-                        TextField(
-                          key: const ValueKey('composer'),
-                          controller: composer,
-                          focusNode: composerFocus,
-                          readOnly: unsent != null,
-                          minLines: 1,
-                          maxLines: compact ? 1 : 4,
-                          maxLength: 2000,
-                          decoration: InputDecoration(
-                            isDense: true,
-                            hintText: tr('输入演练消息…', 'Write a demo message…'),
-                            filled: false,
-                            border: InputBorder.none,
-                            enabledBorder: InputBorder.none,
-                            focusedBorder: InputBorder.none,
-                            contentPadding: const EdgeInsets.symmetric(
-                              horizontal: 3,
-                              vertical: 9,
+                          TextField(
+                            key: const ValueKey('composer'),
+                            controller: composer,
+                            focusNode: composerFocus,
+                            readOnly: unsent != null,
+                            minLines: 1,
+                            maxLines: compact ? 1 : 4,
+                            maxLength: 2000,
+                            decoration: InputDecoration(
+                              isDense: true,
+                              hintText: tr('输入演练消息…', 'Write a demo message…'),
+                              filled: false,
+                              border: InputBorder.none,
+                              enabledBorder: InputBorder.none,
+                              focusedBorder: InputBorder.none,
+                              contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 3,
+                                vertical: 9,
+                              ),
+                              counterText: '',
                             ),
-                            counterText: '',
                           ),
-                        ),
-                        if (!compact) const SizedBox(height: 3),
-                        composerActions(compact: compact, desktop: desktop),
-                      ],
+                          if (!compact) const SizedBox(height: 3),
+                          composerActions(compact: compact, desktop: desktop),
+                        ],
+                      ),
                     ),
                   ),
                 ),
@@ -2236,12 +2367,16 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
           )
         : tr('在「全部」查看已有的审批结果。', 'Open All to see recorded results.');
     return ColoredBox(
-      color: colors.surfaceContainerLow,
+      color: desktop || widget.integratedMacChrome
+          ? chromeSurface
+          : colors.surfaceContainerLow,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(13, 11, 13, 8),
+            padding: desktop || widget.integratedMacChrome
+                ? const EdgeInsets.fromLTRB(14, 12, 14, 10)
+                : const EdgeInsets.fromLTRB(13, 11, 13, 8),
             child: Row(
               children: [
                 Expanded(
@@ -2249,9 +2384,11 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
                     tr('审批与结果', 'Approvals & results'),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: type.titleMedium?.copyWith(
-                      fontWeight: FontWeight.w600,
-                    ),
+                    style:
+                        (desktop || widget.integratedMacChrome
+                                ? type.titleSmall
+                                : type.titleMedium)
+                            ?.copyWith(fontWeight: FontWeight.w600),
                   ),
                 ),
                 Text(
@@ -2264,14 +2401,18 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
             ),
           ),
           Padding(
-            padding: const EdgeInsets.fromLTRB(12, 0, 12, 7),
+            padding: desktop || widget.integratedMacChrome
+                ? const EdgeInsets.fromLTRB(14, 0, 14, 8)
+                : const EdgeInsets.fromLTRB(12, 0, 12, 7),
             child: Text(
               tr('仅当前会话', 'This conversation only'),
               style: type.labelSmall?.copyWith(color: colors.onSurfaceVariant),
             ),
           ),
           Padding(
-            padding: const EdgeInsets.fromLTRB(10, 0, 10, 7),
+            padding: desktop || widget.integratedMacChrome
+                ? const EdgeInsets.fromLTRB(12, 0, 12, 10)
+                : const EdgeInsets.fromLTRB(10, 0, 10, 7),
             child: Wrap(
               spacing: 4,
               children: [
@@ -2339,6 +2480,53 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
     );
   }
 
+  Widget _connectionStatus({required bool quiet}) => Tooltip(
+    message:
+        '${widget.fresh ? tr('已同步', 'Synchronized') : tr('状态未知', 'State unknown')} · ${widget.deviceName} · ${widget.host} · ${tr('记录', 'Seq')} ${widget.sequence}',
+    child: Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(
+          widget.fresh ? Icons.check_circle_outline : Icons.cloud_off_outlined,
+          color: widget.fresh
+              ? (quiet ? colors.onSurfaceVariant : colors.primary)
+              : colors.error,
+          size: 15,
+        ),
+        const SizedBox(width: 5),
+        Flexible(
+          child: Text(
+            widget.fresh
+                ? tr('已同步', 'Synchronized')
+                : tr('状态未知', 'State unknown'),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: type.labelMedium?.copyWith(
+              color: widget.fresh
+                  ? (quiet ? colors.onSurfaceVariant : colors.onSurface)
+                  : colors.error,
+            ),
+          ),
+        ),
+      ],
+    ),
+  );
+
+  Widget _demoMode({required bool shortChrome}) => Tooltip(
+    message: tr(
+      '本地演练：未调用 AI 模型，不运行命令。外部额度未查询。',
+      'Local demo: no AI model calls or commands. External quotas not queried.',
+    ),
+    child: Text(
+      shortChrome
+          ? tr('本地演练', 'Local demo')
+          : tr('本地演练 · 未调用 AI', 'Local demo · no AI'),
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: type.labelSmall?.copyWith(color: colors.onSurfaceVariant),
+    ),
+  );
+
   Widget top(double width) {
     final desktop = width >= 720;
     final wide = width >= 1050;
@@ -2363,9 +2551,9 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
     );
     return Material(
       key: const ValueKey('axis-workspace-toolbar'),
-      color: colors.surfaceContainerLow,
+      color: compactChrome ? chromeSurface : colors.surfaceContainerLow,
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+        padding: EdgeInsets.symmetric(horizontal: 8, vertical: desktop ? 4 : 3),
         child: Row(
           children: [
             if (integrated)
@@ -2385,7 +2573,7 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
                     : Icons.menu_open_outlined,
                 desktop: true,
               ),
-            if (wide) ...[
+            if (width >= 880) ...[
               const SizedBox(width: 3),
               if (!integrated) ...[
                 Image.asset(
@@ -2402,54 +2590,29 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
                 'Axis',
                 style: type.titleSmall?.copyWith(fontWeight: FontWeight.w600),
               ),
-              const SizedBox(width: 13),
+              const SizedBox(width: 14),
             ],
             Expanded(
-              child: Tooltip(
-                message:
-                    '${widget.fresh ? tr('已同步', 'Synchronized') : tr('状态未知', 'State unknown')} · ${widget.deviceName} · ${widget.host} · ${tr('记录', 'Seq')} ${widget.sequence}',
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      widget.fresh
-                          ? Icons.check_circle_outline
-                          : Icons.cloud_off_outlined,
-                      color: widget.fresh ? colors.primary : colors.error,
-                      size: 15,
+              child: Row(
+                children: [
+                  Flexible(child: _connectionStatus(quiet: compactChrome)),
+                  if (desktop) ...[
+                    const SizedBox(width: 9),
+                    Container(
+                      width: 1,
+                      height: 14,
+                      color: colors.outlineVariant,
                     ),
-                    const SizedBox(width: 5),
-                    Flexible(
-                      child: Text(
-                        widget.fresh
-                            ? tr('已同步', 'Synchronized')
-                            : tr('状态未知', 'State unknown'),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: type.labelMedium?.copyWith(
-                          color: widget.fresh ? colors.onSurface : colors.error,
-                        ),
-                      ),
-                    ),
+                    const SizedBox(width: 9),
+                    Flexible(flex: 2, child: _demoMode(shortChrome: false)),
                   ],
-                ),
+                ],
               ),
             ),
-            const SizedBox(width: 7),
-            Tooltip(
-              message: tr(
-                '本地演练：未调用 AI 模型，不运行命令。外部额度未查询。',
-                'Local demo: no AI model calls or commands. External quotas not queried.',
-              ),
-              child: Text(
-                shortChrome
-                    ? tr('本地演练', 'Local demo')
-                    : tr('本地演练 · 未调用 AI', 'Local demo · no AI'),
-                style: type.labelSmall?.copyWith(
-                  color: colors.onSurfaceVariant,
-                ),
-              ),
-            ),
+            if (!desktop) ...[
+              const SizedBox(width: 7),
+              _demoMode(shortChrome: shortChrome),
+            ],
             const SizedBox(width: 7),
             if (desktop && !wide)
               compactIcon(
@@ -2459,11 +2622,32 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
                 desktop: true,
               ),
             if (desktop)
-              TextButton.icon(
-                style: compactTextStyle(desktop: true),
-                onPressed: () => _toggleRight(wide),
-                icon: const Icon(Icons.rule, size: 17),
-                label: Text('${tr('审批', 'Approvals')} ($pendingCount)'),
+              Semantics(
+                selected: wide ? rightOpen : tab == 2,
+                child: Tooltip(
+                  message: (wide ? rightOpen : tab == 2)
+                      ? tr('隐藏审批面板', 'Hide approvals')
+                      : tr('显示审批面板', 'Show approvals'),
+                  child: TextButton.icon(
+                    style: compactTextStyle(desktop: true).copyWith(
+                      backgroundColor: WidgetStatePropertyAll(
+                        pendingCount > 0
+                            ? colors.tertiaryContainer
+                            : (wide ? rightOpen : tab == 2)
+                            ? colors.surfaceContainerHigh
+                            : Colors.transparent,
+                      ),
+                      foregroundColor: WidgetStatePropertyAll(
+                        pendingCount > 0
+                            ? colors.onTertiaryContainer
+                            : colors.onSurfaceVariant,
+                      ),
+                    ),
+                    onPressed: () => _toggleRight(wide),
+                    icon: const Icon(Icons.rule, size: 17),
+                    label: Text('${tr('审批', 'Approvals')} ($pendingCount)'),
+                  ),
+                ),
               ),
             if (desktop || integrated)
               PopupMenuButton<_WorkspaceLayoutAction>(
@@ -2514,6 +2698,11 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
                       )
                     : null,
               ),
+            if (wide) ...[
+              const SizedBox(width: 4),
+              Container(width: 1, height: 18, color: colors.outlineVariant),
+              const SizedBox(width: 4),
+            ],
             if (!widget.fresh && widget.onRecoverHost != null)
               compactIcon(
                 tooltip: tr('恢复本地主机', 'Recover local host'),
@@ -2712,6 +2901,9 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
   Widget _splitter(WorkspacePane pane, WorkspaceGeometry geometry) {
     final projects = pane == WorkspacePane.projects;
     final width = projects ? geometry.leftWidth : geometry.rightWidth;
+    final centerSurface = !geometry.wide && tab == 2 && !_focusMode
+        ? chromeSurface
+        : colors.surface;
     double? projectedWidth(double delta) {
       final next = _layout.resize(pane, delta, geometry);
       if (next == _layout) return null;
@@ -2724,6 +2916,8 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
         projects ? 'axis-projects-divider' : 'axis-approvals-divider',
       ),
       leftSide: projects,
+      leadingColor: projects ? chromeSurface : centerSurface,
+      trailingColor: projects ? centerSurface : chromeSurface,
       label: projects
           ? tr('调整项目栏宽度', 'Resize project sidebar')
           : tr('调整审批栏宽度', 'Resize approval sidebar'),
@@ -2851,7 +3045,8 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
             children: [
               top(c.maxWidth),
               if (!sessionBindingMatches) bindingMismatchNotice(),
-              const Divider(height: 1),
+              if (!geometry.desktop && !widget.integratedMacChrome)
+                const Divider(height: 1),
               Expanded(
                 child: geometry.desktop
                     ? _desktopWorkspace(geometry)
@@ -2897,6 +3092,8 @@ class _WorkspaceDivider extends StatefulWidget {
   const _WorkspaceDivider({
     super.key,
     required this.leftSide,
+    required this.leadingColor,
+    required this.trailingColor,
     required this.label,
     required this.hint,
     required this.width,
@@ -2910,6 +3107,7 @@ class _WorkspaceDivider extends StatefulWidget {
     required this.onReset,
   });
   final bool leftSide;
+  final Color leadingColor, trailingColor;
   final String label, hint;
   final double width;
   final double? increasedWidth, decreasedWidth;
@@ -3024,14 +3222,31 @@ class _WorkspaceDividerState extends State<_WorkspaceDivider> {
                   setState(() => _dragging = false);
                   widget.onCancel();
                 },
-                child: Center(
-                  child: ColoredBox(
-                    color: active ? colors.primary : colors.outlineVariant,
-                    child: SizedBox(
-                      width: active ? 2 : 1,
-                      height: double.infinity,
+                // Two flat halves continue the adjacent pane surfaces. The
+                // entire 8px resize target remains active, but only its
+                // center reads as a separator instead of a white/dark gap.
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Expanded(child: ColoredBox(color: widget.leadingColor)),
+                        Expanded(
+                          child: ColoredBox(color: widget.trailingColor),
+                        ),
+                      ],
                     ),
-                  ),
+                    Center(
+                      child: ColoredBox(
+                        color: active ? colors.primary : colors.outlineVariant,
+                        child: SizedBox(
+                          width: active ? 2 : 1,
+                          height: double.infinity,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ),
