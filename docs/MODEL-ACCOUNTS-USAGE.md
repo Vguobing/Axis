@@ -86,3 +86,6 @@ Orca 来源代码 `src/main/rate-limits/providers/codex/codex-fetcher.ts` 确认
 
 ## 实测补充 15:25
 新严格本机目录读取层最初排除实际4行，依真实字段形状完善有界白名单。19项相关回归独立通过，第二次真实只读刷新有4行、3本地模型目录候选、1未确认，所有额度/账户/运行状态仍明确未知或未测试。未调用模型或外部账号。后续接正式本机管理员刷新及底栏，不把本机模型目录当账户余额。
+
+## 15:32 本机管理接线
+真实 managed host source 签名 scope/status 与显式 refresh 接口已接入，隔离临时 managed host验证及根独立73项回归通过；默认 managed host启动/status/普通工作台对本机daemon零访问，显式刷新才有界GET。尚未安装/restart现有 host，Dart组件和真实设备界面待验，外部账号仍不接。

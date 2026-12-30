@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { AxisStore,Fault } from './store.mjs';
 import { privateDirectory,privateFile,assertRuntimeFiles,acquireRuntimeLock,makeHostIdentity } from './lifecycle.mjs';
 import { createDirectoryProjectAdminGate } from './directory_project_admin.mjs';
+import { createLocalModelInventoryAdmin } from './local_model_inventory_admin.mjs';
 import { createRemoteControlGate,executeRemoteControl } from './remote_control.mjs';
 import { readRemoteDeviceAuthorizationsV2 } from './remote_device_list_v2.mjs';
 import { createRemoteListenerManager } from './remote_listener.mjs';
@@ -22,7 +23,7 @@ function reply(res,status,obj){
   res.writeHead(status,{'content-type':'application/json; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff'});
   res.end(JSON.stringify(obj));
 }
-export function createServer(storeOrProvider,{identity:identityProvider=()=>null,onStopBegin=()=>{},onStop=()=>{},remoteManager:remoteManagerProvider=null,remoteClock=Date.now,enableEnrollmentV2=false,directoryProjectAdmin=null,directoryClock=Date.now}={}){
+export function createServer(storeOrProvider,{identity:identityProvider=()=>null,onStopBegin=()=>{},onStop=()=>{},remoteManager:remoteManagerProvider=null,remoteClock=Date.now,enableEnrollmentV2=false,directoryProjectAdmin=null,directoryClock=Date.now,localModelInventoryAdmin=null}={}){
   if(typeof enableEnrollmentV2!=='boolean'||(enableEnrollmentV2&&typeof remoteManagerProvider!=='function'))throw TypeError('Invalid enrollment control configuration');
   if(directoryProjectAdmin!==null&&(typeof directoryProjectAdmin.dispatch!=='function'||typeof directoryProjectAdmin.close!=='function'))
     throw TypeError('Invalid directory project admin configuration');
@@ -32,6 +33,14 @@ export function createServer(storeOrProvider,{identity:identityProvider=()=>null
     if(directoryClosed||!directoryProjectAdmin)return;
     directoryClosed=true;
     try{directoryProjectAdmin.close();}catch{console.error('Axis directory registry shutdown could not be confirmed');}
+  };
+  if(localModelInventoryAdmin!==null&&(typeof localModelInventoryAdmin.dispatch!=='function'||typeof localModelInventoryAdmin.close!=='function'))
+    throw TypeError('Invalid local model inventory admin configuration');
+  let inventoryClosed=false;
+  const closeInventory=()=>{
+    if(inventoryClosed||!localModelInventoryAdmin)return;
+    inventoryClosed=true;
+    try{localModelInventoryAdmin.close();}catch{console.error('Axis model inventory shutdown could not be confirmed');}
   };
   const remoteGate=createRemoteControlGate({clock:remoteClock,enableEnrollmentV2});
   const server=http.createServer({requestTimeout:10000,headersTimeout:5000,maxHeaderSize:8192}, async(req,res)=>{
@@ -46,7 +55,7 @@ export function createServer(storeOrProvider,{identity:identityProvider=()=>null
       // Never sign an identity for a journal other than the actual open store.
       if(identity?.journalId!=null&&identity.journalId!==store.journalId)
         throw new Fault(503,'journal_identity_mismatch','Host journal identity could not be confirmed');
-      if(m==='GET'&&p==='/api/health')return reply(res,200,{ok:true,protocol:1,mode:'local-demo-marker',host:'127.0.0.1',capabilities:['workbench-v1','request-recovery-v1','history-v1',...(identity?['host-proof-v1']:[]),...(identity?.journalId?['journal-proof-v1']:[]),...(identity?.journalId&&remoteManagerProvider?['remote-control-v1',...(enableEnrollmentV2?['remote-control-v2','remote-device-list-v2']:[])]:[]),...(identity?.journalId&&!directoryClosed&&directoryProjectAdmin?.supportsStatus?['directory-project-status-v1',...(directoryProjectAdmin.supportsRegister?['directory-project-register-v1']:[])]:[])]});
+      if(m==='GET'&&p==='/api/health')return reply(res,200,{ok:true,protocol:1,mode:'local-demo-marker',host:'127.0.0.1',capabilities:['workbench-v1','request-recovery-v1','history-v1',...(identity?['host-proof-v1']:[]),...(identity?.journalId?['journal-proof-v1']:[]),...(identity?.journalId&&remoteManagerProvider?['remote-control-v1',...(enableEnrollmentV2?['remote-control-v2','remote-device-list-v2']:[])]:[]),...(identity?.journalId&&!directoryClosed&&directoryProjectAdmin?.supportsStatus?['directory-project-status-v1',...(directoryProjectAdmin.supportsRegister?['directory-project-register-v1']:[])]:[]),...(identity?.journalId&&!inventoryClosed&&localModelInventoryAdmin?.supportsStatus?['local-model-inventory-v1']:[])]});
       if(m==='GET'&&p==='/api/host/identity'){
         if(!identity)throw new Fault(404,'not_found','Managed host identity unavailable');
         const nonce=url.searchParams.get('challenge');
@@ -62,11 +71,38 @@ export function createServer(storeOrProvider,{identity:identityProvider=()=>null
         // Invalidate remote scope immediately on accepted host stop, before
         // HTTP response/draining sockets. No new remote start during drain.
         closeDirectory();
+        closeInventory();
         onStopBegin();
         let shutdownRequested=false;
         const shutdown=()=>{if(!shutdownRequested){shutdownRequested=true;onStop();}};
         res.once('finish',shutdown);res.once('close',shutdown);
         return reply(res,200,{accepted:true,instanceId:identity.instanceId});
+      }
+      // Explicit local read-only model inventory. Both status and refresh
+      // require fresh signed local-admin proof, but status is cached/read-only
+      // and never contacts a daemon. No address, path, model or account input.
+      if(p.startsWith('/api/host/local-model-inventory/')){
+        const match=/^\/api\/host\/local-model-inventory\/(status|refresh)$/.exec(req.url);
+        const countHeader=name=>req.rawHeaders.filter((_,i)=>i%2===0&&req.rawHeaders[i].toLowerCase()===name).length;
+        const inventoryDenied=()=>{throw new Fault(403,'model_inventory_admin_denied','Verified local model directory authorization required');};
+        if(!localModelInventoryAdmin||inventoryClosed||!localModelInventoryAdmin.supportsStatus)
+          throw new Fault(404,'not_found','Model inventory unavailable');
+        if(m!=='POST'||!match||match[0]!==req.url||!identity||!identity.journalId||
+           req.socket.localAddress!=='127.0.0.1'||req.socket.remoteAddress!=='127.0.0.1'||req.socket.localPort!==identity.port||
+           req.headers.host!==`127.0.0.1:${identity.port}`||req.headers['x-axis-journal-id']!==store.journalId||
+           ['host','authorization','x-axis-journal-id','content-type','content-length'].some(k=>countHeader(k)!==1)||
+           ['origin','sec-fetch-site','proxy-authorization','expect','transfer-encoding'].some(k=>countHeader(k)!==0)||
+           req.headers['content-type']!=='application/json'||!/^([1-9][0-9]{0,3})$/.test(req.headers['content-length']??'')||
+           Number(req.headers['content-length'])>4096)inventoryDenied();
+        const header=req.headers.authorization;
+        if(typeof header!=='string'||header.length!==50||!header.startsWith('Bearer '))inventoryDenied();
+        const data=await body(req,{canonical:true});
+        const isHostCurrent=()=>!inventoryClosed&&!req.aborted&&!res.destroyed&&identityProvider()===identity&&
+          (typeof storeOrProvider==='function'?storeOrProvider():storeOrProvider)===store;
+        if(!isHostCurrent())inventoryDenied();
+        const result=await localModelInventoryAdmin.dispatch({token:header.slice(7),identity,store,action:match[1],data,isHostCurrent});
+        if(!isHostCurrent())inventoryDenied();
+        return reply(res,200,result);
       }
       // Separate default-disconnected local directory metadata surface.
       // HTTP carries only opaque choice ID + digest; no path/identity input.
@@ -158,18 +194,24 @@ export function createServer(storeOrProvider,{identity:identityProvider=()=>null
       reply(res,500,{error:'internal',message:'Host state could not be confirmed; refresh before taking any further action'});
     }
   });
-  // Opt-in sidecar releases before server drain and remains unavailable to
-  // in-flight requests. Ordinary production start supplies no controller.
-  if(directoryProjectAdmin){
+  // Optional local controls release before server drain and remain unavailable
+  // to in-flight requests. Directory registration is opt-in; managed model
+  // inventory is inert until a separately authenticated explicit refresh.
+  if(directoryProjectAdmin||localModelInventoryAdmin){
+    const closeControls=()=>{closeDirectory();closeInventory();};
     const closeLocal=server.close.bind(server);
-    server.close=(...args)=>{closeDirectory();return closeLocal(...args);};
-    server.once('error',closeDirectory);
-    server.once('close',closeDirectory);
+    server.close=(...args)=>{closeControls();return closeLocal(...args);};
+    server.once('error',closeControls);
+    server.once('close',closeControls);
   }
   return server;
 }
-export function start({runtimeDir,port=8788,instanceId,enableEnrollmentV2=false}){
+export function start({runtimeDir,port=8788,instanceId,enableEnrollmentV2=false,localModelInventoryAdmin=undefined}){
   if(typeof enableEnrollmentV2!=='boolean')throw new TypeError('Invalid enrollment control configuration');
+  // Managed hosts advertise the read-only feature; construction is inert.
+  // A test owner may inject a fixture controller or explicitly disable it;
+  // CLI/HTTP callers cannot supply a daemon address or source configuration.
+  const modelInventory=localModelInventoryAdmin===undefined?createLocalModelInventoryAdmin():localModelInventoryAdmin;
   let store=null,lock=null,identity=null,runtime=null,remote=null,closing=false,remoteClose=null;
   const remoteManager=()=>{
     if(closing||!store||!runtime)throw new Fault(503,'host_stopping','Host control unavailable');
@@ -206,7 +248,7 @@ export function start({runtimeDir,port=8788,instanceId,enableEnrollmentV2=false}
       remoteClose=remoteClose.catch(()=>console.error('Axis remote shutdown could not be confirmed'));
     }
   };
-  const server=createServer(()=>store,{identity:()=>identity,onStopBegin:beginClosing,onStop:()=>server.close(),remoteManager,enableEnrollmentV2});
+  const server=createServer(()=>store,{identity:()=>identity,onStopBegin:beginClosing,onStop:()=>server.close(),remoteManager,enableEnrollmentV2,localModelInventoryAdmin:modelInventory});
   const closeLocal=server.close.bind(server);
   server.close=(...args)=>{beginClosing();return closeLocal(...args);};
   server.on('close',()=>{
