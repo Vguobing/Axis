@@ -676,6 +676,18 @@ struct AxisWorkspaceLayoutPreferences {
     AxisWorkspaceLayout.parse(defaults.object(forKey: Self.key))?.dictionary
   }
 
+  // New clients need an affirmative absence signal before choosing a
+  // first-use layout. Never equate a corrupt/unknown-version value with nil.
+  func loadEvidence() -> [String: Any] {
+    guard let value = defaults.object(forKey: Self.key) else {
+      return ["state": "absent"]
+    }
+    guard let layout = AxisWorkspaceLayout.parse(value) else {
+      return ["state": "unavailable"]
+    }
+    return ["state": "saved", "layout": layout.dictionary]
+  }
+
   func save(_ value: Any?) -> Bool {
     guard let layout = AxisWorkspaceLayout.parse(value) else { return false }
     defaults.set(layout.dictionary, forKey: Self.key)
@@ -868,6 +880,12 @@ class MainFlutterWindow: NSWindow {
             return
           }
           result(self.workspaceLayoutPreferences.load())
+        case "loadEvidence":
+          guard call.arguments == nil || call.arguments is NSNull else {
+            result(["state": "unavailable"])
+            return
+          }
+          result(self.workspaceLayoutPreferences.loadEvidence())
         case "save":
           result(self.workspaceLayoutPreferences.save(call.arguments))
         default:

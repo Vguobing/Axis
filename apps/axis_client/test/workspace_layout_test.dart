@@ -117,6 +117,71 @@ void main() {
     await expectLater(store.save(p), throwsFormatException);
   });
   test(
+    'native evidence separates absent, valid saved, unavailable and legacy nil',
+    () async {
+      const channel = MethodChannel('axis/test-layout-evidence');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      var reply = <String, dynamic>{'state': 'absent'} as Object?;
+      bool legacy = false, fault = false;
+      Object? legacyReply;
+      final calls = <String>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call.method);
+        expect(call.arguments, isNull);
+        if (call.method == 'loadEvidence') {
+          if (legacy) throw MissingPluginException();
+          if (fault) throw PlatformException(code: 'synthetic');
+          return reply;
+        }
+        if (call.method == 'load') return legacyReply;
+        throw StateError('Read only');
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      const store = NativeWorkspaceLayoutStore(channel);
+      expect(
+        (await store.loadEvidence()).state,
+        WorkspaceLayoutReadState.absent,
+      );
+      final saved = WorkspaceLayout(
+        rightOpen: false,
+        leftWidth: 310,
+        rightWidth: 400,
+      );
+      reply = {'state': 'saved', 'layout': saved.toMap()};
+      expect((await store.loadEvidence()).layout, saved);
+      for (final value in <Object?>[
+        {'state': 'unavailable'},
+        null,
+        true,
+        {'state': 'absent', 'layout': null},
+        {'state': 'saved', 'layout': {}},
+        {'state': 'saved', 'layout': saved.toMap(), 'extra': true},
+        {'state': 'missing'},
+      ]) {
+        reply = value;
+        expect(
+          (await store.loadEvidence()).state,
+          WorkspaceLayoutReadState.unavailable,
+        );
+      }
+      fault = true;
+      expect(
+        (await store.loadEvidence()).state,
+        WorkspaceLayoutReadState.unavailable,
+      );
+      fault = false;
+      legacy = true;
+      expect(
+        (await store.loadEvidence()).state,
+        WorkspaceLayoutReadState.unavailable,
+      );
+      legacyReply = saved.toMap();
+      expect((await store.loadEvidence()).layout, saved);
+      expect(calls.where((c) => c == 'load').length, 2);
+    },
+  );
+  test(
     'distinct native store wrappers serialize a delayed save, load, then reset',
     () async {
       const channel = MethodChannel('axis/test-serial-layout');

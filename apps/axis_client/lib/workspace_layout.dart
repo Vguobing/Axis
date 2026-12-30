@@ -196,6 +196,61 @@ abstract interface class WorkspaceLayoutStore {
   Future<void> save(WorkspaceLayout layout);
 }
 
+// An absent preference is affirmative evidence, not a failed/corrupt read.
+// Keep the old load/save API for compatibility with older native clients.
+enum WorkspaceLayoutReadState { absent, saved, unavailable }
+
+final class WorkspaceLayoutReadEvidence {
+  const WorkspaceLayoutReadEvidence.absent()
+    : state = WorkspaceLayoutReadState.absent,
+      layout = null;
+  const WorkspaceLayoutReadEvidence.unavailable()
+    : state = WorkspaceLayoutReadState.unavailable,
+      layout = null;
+  const WorkspaceLayoutReadEvidence.saved(WorkspaceLayout value)
+    : state = WorkspaceLayoutReadState.saved,
+      layout = value;
+  final WorkspaceLayoutReadState state;
+  final WorkspaceLayout? layout;
+
+  static WorkspaceLayoutReadEvidence parse(Object? raw) {
+    if (raw is! Map) return const WorkspaceLayoutReadEvidence.unavailable();
+    if (raw.length == 1 && raw['state'] == 'absent') {
+      return const WorkspaceLayoutReadEvidence.absent();
+    }
+    if (raw.length == 2 && raw['state'] == 'saved' && raw['layout'] is Map) {
+      try {
+        return WorkspaceLayoutReadEvidence.saved(
+          WorkspaceLayout.fromMap(
+            Map<Object?, Object?>.from(raw['layout'] as Map),
+          ),
+        );
+      } catch (_) {
+        return const WorkspaceLayoutReadEvidence.unavailable();
+      }
+    }
+    // Includes a recognized unavailable result, malformed data, unsupported
+    // versions and false/ambiguous absence claims.
+    return const WorkspaceLayoutReadEvidence.unavailable();
+  }
+}
+
+abstract interface class WorkspaceLayoutEvidenceStore {
+  Future<WorkspaceLayoutReadEvidence> loadEvidence();
+}
+
+Future<WorkspaceLayoutReadEvidence> readWorkspaceLayoutEvidence(
+  WorkspaceLayoutStore store,
+) async {
+  if (store is WorkspaceLayoutEvidenceStore) {
+    return (store as WorkspaceLayoutEvidenceStore).loadEvidence();
+  }
+  final loaded = await store.load();
+  return loaded == null
+      ? const WorkspaceLayoutReadEvidence.unavailable()
+      : WorkspaceLayoutReadEvidence.saved(loaded);
+}
+
 // The queue is not owned by a widget State: old writes must finish before a
 // new workbench loads or resets preferences, even after the old State is gone.
 final class _WorkspaceLayoutQueue {
@@ -220,7 +275,8 @@ WorkspaceLayoutStore serializedWorkspaceLayoutStore(
   return _SerializedLayoutStore(store, queue);
 }
 
-final class _SerializedLayoutStore implements WorkspaceLayoutStore {
+final class _SerializedLayoutStore
+    implements WorkspaceLayoutStore, WorkspaceLayoutEvidenceStore {
   const _SerializedLayoutStore(this.delegate, this.queue);
   final WorkspaceLayoutStore delegate;
   final _WorkspaceLayoutQueue queue;
@@ -229,11 +285,16 @@ final class _SerializedLayoutStore implements WorkspaceLayoutStore {
   Future<WorkspaceLayout?> load() => queue.run(delegate.load);
 
   @override
+  Future<WorkspaceLayoutReadEvidence> loadEvidence() =>
+      queue.run(() => readWorkspaceLayoutEvidence(delegate));
+
+  @override
   Future<void> save(WorkspaceLayout layout) =>
       queue.run(() => delegate.save(layout));
 }
 
-final class NativeWorkspaceLayoutStore implements WorkspaceLayoutStore {
+final class NativeWorkspaceLayoutStore
+    implements WorkspaceLayoutStore, WorkspaceLayoutEvidenceStore {
   const NativeWorkspaceLayoutStore([
     this.channel = const MethodChannel('axis/workspace-layout'),
   ]);
@@ -250,6 +311,31 @@ final class NativeWorkspaceLayoutStore implements WorkspaceLayoutStore {
       throw const FormatException('Invalid workspace layout response');
     }
     return WorkspaceLayout.fromMap(Map<Object?, Object?>.from(value));
+  });
+
+  @override
+  Future<WorkspaceLayoutReadEvidence> loadEvidence() => _queue.run(() async {
+    try {
+      return WorkspaceLayoutReadEvidence.parse(
+        await channel.invokeMethod<Object?>('loadEvidence'),
+      );
+    } on MissingPluginException {
+      // Old native builds merged absent/corrupt into nil. Preserve a valid
+      // saved value if available; never treat that nil as first use.
+      try {
+        final old = await channel.invokeMethod<Object?>('load');
+        if (old is Map) {
+          return WorkspaceLayoutReadEvidence.saved(
+            WorkspaceLayout.fromMap(Map<Object?, Object?>.from(old)),
+          );
+        }
+      } catch (_) {
+        /* No proven layout. */
+      }
+      return const WorkspaceLayoutReadEvidence.unavailable();
+    } catch (_) {
+      return const WorkspaceLayoutReadEvidence.unavailable();
+    }
   });
 
   @override

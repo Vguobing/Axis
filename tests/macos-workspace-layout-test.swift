@@ -53,8 +53,13 @@ struct WorkspaceLayoutFixture {
     defer { defaults.removePersistentDomain(forName: suite) }
     let preferences = AxisWorkspaceLayoutPreferences(defaults: defaults)
     try check(preferences.load() == nil, "missing preference")
+    let absent = preferences.loadEvidence()
+    try check(absent.count == 1 && absent["state"] as? String == "absent", "affirmative absent evidence")
     try check(preferences.save(valid), "save layout")
     let reopened = AxisWorkspaceLayoutPreferences(defaults: UserDefaults(suiteName: suite)!)
+    let savedEvidence = reopened.loadEvidence()
+    try check(savedEvidence.count == 2 && savedEvidence["state"] as? String == "saved" &&
+              AxisWorkspaceLayout.parse(savedEvidence["layout"])?.rightOpen == false, "saved evidence")
     let saved = reopened.load().flatMap(AxisWorkspaceLayout.parse)
     try check(saved?.leftWidth == 240.5 && saved?.rightWidth == 320.25 &&
               saved?.leftOpen == true && saved?.rightOpen == false, "reload same suite")
@@ -62,6 +67,8 @@ struct WorkspaceLayoutFixture {
     try check(reopened.load().flatMap(AxisWorkspaceLayout.parse)?.leftWidth == 240.5, "invalid save preserves")
     defaults.set(["version":9], forKey: AxisWorkspaceLayoutPreferences.key)
     try check(preferences.load() == nil, "unknown version graceful default")
+    let unavailable = preferences.loadEvidence()
+    try check(unavailable.count == 1 && unavailable["state"] as? String == "unavailable", "corrupt is not absence")
     try check(defaults.object(forKey: AxisWorkspaceLayoutPreferences.key) != nil, "corrupt preserved")
     print("Unique synthetic UserDefaults suite: accept, reload, invalid-no-overwrite and corrupt default: PASS")
   }

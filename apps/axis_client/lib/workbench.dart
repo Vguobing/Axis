@@ -140,18 +140,142 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
   int _layoutGeneration = 0;
   int _saveGeneration = 0;
   bool _layoutStorageFailed = false;
+  // First-use policy is deliberately ephemeral. A user action or a slow
+  // startup ends the one opportunity to adapt before the reader is engaged.
+  bool _firstUseEngaged = false, _firstUseWindowExpired = false;
+  bool _absentLayoutEvidence = false, _adaptiveInspectorCollapsed = false;
+  Timer? _firstUseWindow;
   WorkspaceLayout? _resizeStart;
   bool get leftOpen => _layout.leftOpen && !_focusMode;
   bool get rightOpen => _layout.rightOpen && !_focusMode;
 
+  bool get _mayAdaptFirstUse =>
+      widget.integratedMacChrome &&
+      widget.admin &&
+      !_firstUseEngaged &&
+      !_firstUseWindowExpired &&
+      !_focusMode &&
+      _layoutGeneration == 0 &&
+      !composerFocus.hasFocus &&
+      !searchFocus.hasFocus;
+
+  void _markFirstUseEngaged() {
+    _firstUseEngaged = true;
+    _absentLayoutEvidence = false;
+    _firstUseWindow?.cancel();
+  }
+
+  void _markEditorFocus() {
+    if (composerFocus.hasFocus || searchFocus.hasFocus) _markFirstUseEngaged();
+  }
+
+  // Every relevant pending count must be authoritative and nonnegative.
+  // A missing list/count, duplicate/malformed session, unknown action state,
+  // stale snapshot or retained local mutation never establishes absence.
+  bool _verifiedNoPendingApproval() {
+    if (!widget.fresh ||
+        widget.busy ||
+        localBusy ||
+        locked ||
+        !widget.mutationsAllowed ||
+        widget.unconfirmedDecisionIds.isNotEmpty) {
+      return false;
+    }
+    final rows = widget.data['sessions'], records = widget.data['actions'];
+    if (rows is! List || records is! List) return false;
+    final ids = <String>{};
+    for (final row in rows) {
+      if (row is! Json ||
+          row['id'] is! String ||
+          (row['id'] as String).isEmpty ||
+          !ids.add(row['id'] as String) ||
+          row['projectId'] is! String ||
+          row['pendingCount'] is! int ||
+          row['pendingCount'] != 0) {
+        return false;
+      }
+    }
+    final current = widget.data['selectedSessionId'];
+    if (current != null &&
+        (current is! String || !ids.contains(current) || !showConversation)) {
+      return false;
+    }
+    if (current == null && records.isNotEmpty) return false;
+    for (final action in records) {
+      if (action is! Json ||
+          action['id'] is! String ||
+          action['sessionId'] != current ||
+          !{'succeeded', 'rejected'}.contains(action['status'])) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  void _considerAdaptiveInspector() {
+    if (!_mayAdaptFirstUse) {
+      _absentLayoutEvidence = false;
+      return;
+    }
+    // During connect, verified workbench data can precede outbox readiness.
+    // Wait only inside the brief initial decision window, never indefinitely.
+    if (_absentLayoutEvidence && !widget.busy && !localBusy) {
+      _absentLayoutEvidence = false;
+      if (_verifiedNoPendingApproval()) {
+        setState(() {
+          _layout = _layout.copyWith(rightOpen: false);
+          _adaptiveInspectorCollapsed = true;
+        });
+      } else {
+        _firstUseWindowExpired = true;
+        _firstUseWindow?.cancel();
+      }
+      return;
+    }
+    // If a real pending action arrives before the initial surface is engaged,
+    // reveal once. Later changes only update the reachable approval badge;
+    // never interrupt typing, reading, navigation or a saved/explicit layout.
+    if (_adaptiveInspectorCollapsed &&
+        widget.fresh &&
+        !widget.busy &&
+        !localBusy &&
+        !locked &&
+        showConversation &&
+        actions.any(
+          (a) => a['status'] == 'pending' && a['sessionId'] == selected,
+        )) {
+      setState(() {
+        _layout = _layout.copyWith(rightOpen: true);
+        _adaptiveInspectorCollapsed = false;
+      });
+    }
+  }
+
   Future<void> _loadWorkspaceLayout() async {
     final store = _layoutStore;
-    if (store == null) return;
+    if (store == null) {
+      _firstUseWindow?.cancel();
+      return;
+    }
     final generation = _layoutGeneration;
     try {
-      final saved = await store.load();
-      if (mounted && generation == _layoutGeneration && saved != null) {
-        setState(() => _layout = saved);
+      final evidence = await readWorkspaceLayoutEvidence(store);
+      if (!mounted || generation != _layoutGeneration) return;
+      switch (evidence.state) {
+        case WorkspaceLayoutReadState.saved:
+          _firstUseWindowExpired = true;
+          _firstUseWindow?.cancel();
+          setState(() => _layout = evidence.layout!);
+          break;
+        case WorkspaceLayoutReadState.absent:
+          _absentLayoutEvidence = true;
+          _considerAdaptiveInspector();
+          break;
+        case WorkspaceLayoutReadState.unavailable:
+          _firstUseWindowExpired = true;
+          _firstUseWindow?.cancel();
+          setState(() => _layoutStorageFailed = true);
+          break;
       }
     } catch (_) {
       // Presentation preferences must never block the workbench.
@@ -194,6 +318,8 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
     bool exitFocus = false,
     int? nextTab,
   }) {
+    _markFirstUseEngaged();
+    _adaptiveInspectorCollapsed = false;
     _layoutGeneration++;
     final changed = next != _layout;
     setState(() {
@@ -213,6 +339,7 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
   );
 
   void _toggleRight(bool wide) {
+    _markFirstUseEngaged();
     if (wide) {
       _changeWorkspaceLayout(
         _layout.copyWith(rightOpen: !rightOpen),
@@ -232,6 +359,7 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
   }
 
   void _chooseLayoutAction(_WorkspaceLayoutAction action) {
+    _markFirstUseEngaged();
     switch (action) {
       case _WorkspaceLayoutAction.focus:
         // Transient focus must not prevent a late base preference load.
@@ -261,6 +389,8 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
   }
 
   void _beginResize() {
+    _markFirstUseEngaged();
+    _adaptiveInspectorCollapsed = false;
     _layoutGeneration++;
     _resizeStart = _layout;
   }
@@ -323,7 +453,9 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
   int get pendingCount =>
       showConversation ? actions.where(_needsAttention).length : 0;
   int _sessionPendingCount(Json session) =>
-      (session['pendingCount'] as int? ?? 0) +
+      (session['pendingCount'] is int && (session['pendingCount'] as int) >= 0
+          ? session['pendingCount'] as int
+          : 0) +
       (session['id'] == selected
           ? actions
                 .where(
@@ -331,6 +463,30 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
                 )
                 .length
           : 0);
+  int? _projectPendingSnapshot(String project) {
+    final raw = widget.data['sessions'];
+    if (raw is! List) return null;
+    final ids = <String>{};
+    var total = 0;
+    for (final row in raw) {
+      if (row is! Json ||
+          row['id'] is! String ||
+          !ids.add(row['id'] as String) ||
+          row['projectId'] is! String) {
+        return null;
+      }
+      if (row['projectId'] != project) continue;
+      final count = row['pendingCount'];
+      if (count is! int ||
+          count < 0 ||
+          count > AxisHistoryPage.maxSeq - total) {
+        return null;
+      }
+      total += count;
+    }
+    return total;
+  }
+
   bool get locked =>
       unsent != null || pendingApproval != null || pendingCreate != null;
   String get selectedProjectTitle {
@@ -404,6 +560,7 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
         (notification is UserScrollNotification &&
             notification.direction != ScrollDirection.idle)) {
       // The reader takes over, including a mouse wheel or trackpad gesture.
+      _markFirstUseEngaged();
       _latestJumpGeneration++;
     }
     _scheduleLatestPosition();
@@ -710,6 +867,14 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
     super.initState();
     draftSession = selected;
     messageScroll.addListener(_scheduleLatestPosition);
+    if (widget.integratedMacChrome) {
+      _firstUseWindow = Timer(const Duration(milliseconds: 500), () {
+        _firstUseWindowExpired = true;
+        _absentLayoutEvidence = false;
+      });
+      composerFocus.addListener(_markEditorFocus);
+      searchFocus.addListener(_markEditorFocus);
+    }
     unawaited(_loadWorkspaceLayout());
     followLatest();
   }
@@ -745,6 +910,7 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
       if (unsent == null) switchDraft();
     }
     _scheduleLatestPosition();
+    _considerAdaptiveInspector();
   }
 
   void switchDraft() {
@@ -772,6 +938,9 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
 
   @override
   void dispose() {
+    _firstUseWindow?.cancel();
+    composerFocus.removeListener(_markEditorFocus);
+    searchFocus.removeListener(_markEditorFocus);
     composer.dispose();
     composerFocus.dispose();
     searchController.dispose();
@@ -1111,9 +1280,12 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
     String? detail,
     String? subtitle,
     int count = 0,
+    bool countStale = false,
+    String? countLabel,
   }) => Semantics(
     key: rowKey,
     selected: active,
+    label: countLabel,
     child: Tooltip(
       message: [title, ?subtitle, ?detail].join('\n'),
       excludeFromSemantics: true,
@@ -1191,7 +1363,7 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
                     ),
                     if (count > 0) ...[
                       const SizedBox(width: 4),
-                      countBadge(count),
+                      countBadge(count, stale: countStale),
                     ],
                   ],
                 ),
@@ -1203,18 +1375,18 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
     ),
   );
 
-  Widget countBadge(int count) => Container(
+  Widget countBadge(int count, {bool stale = false}) => Container(
     constraints: const BoxConstraints(minWidth: 19, minHeight: 19),
     padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
     decoration: BoxDecoration(
-      color: colors.tertiaryContainer,
+      color: stale ? colors.surfaceContainerHigh : colors.tertiaryContainer,
       borderRadius: BorderRadius.circular(9),
     ),
     child: Text(
       '$count',
       textAlign: TextAlign.center,
       style: type.labelSmall?.copyWith(
-        color: colors.onTertiaryContainer,
+        color: stale ? colors.onSurfaceVariant : colors.onTertiaryContainer,
         fontWeight: FontWeight.w700,
       ),
     ),
@@ -1257,6 +1429,33 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
       ),
     ),
   );
+
+  Widget _projectNavRow(Json p, {required bool desktop}) {
+    final id = p['id'] as String;
+    final count = widget.integratedMacChrome
+        ? _projectPendingSnapshot(id)
+        : null;
+    final detail = count != null && count > 0
+        ? (widget.fresh
+              ? tr('待审批 $count', 'Pending approvals: $count')
+              : tr(
+                  '上次已知待审批 $count · 当前待核实',
+                  'Last known pending: $count · Unconfirmed',
+                ))
+        : null;
+    return navRow(
+      rowKey: ValueKey('workspace-project-$id'),
+      title: projectTitle(p),
+      icon: chosenProject == id ? Icons.folder_open : Icons.folder_outlined,
+      active: chosenProject == id,
+      desktop: desktop,
+      detail: detail,
+      count: count ?? 0,
+      countStale: !widget.fresh,
+      countLabel: detail,
+      onTap: can && !locked ? () => chooseProject(id) : null,
+    );
+  }
 
   Widget nav({required bool desktop}) {
     final searching = query.isNotEmpty;
@@ -1396,18 +1595,7 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
                   retryCreateAction('project', desktop: desktop),
                 if (projectsExpanded || searching)
                   for (final p in filteredProjects)
-                    navRow(
-                      rowKey: ValueKey('workspace-project-${p['id']}'),
-                      title: projectTitle(p),
-                      icon: chosenProject == p['id']
-                          ? Icons.folder_open
-                          : Icons.folder_outlined,
-                      active: chosenProject == p['id'],
-                      desktop: desktop,
-                      onTap: can && !locked
-                          ? () => chooseProject(p['id'] as String)
-                          : null,
-                    ),
+                    _projectNavRow(p, desktop: desktop),
                 if (query.isNotEmpty && filteredProjects.isEmpty)
                   Padding(
                     padding: const EdgeInsets.all(9),
@@ -2624,27 +2812,42 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
             if (desktop)
               Semantics(
                 selected: wide ? rightOpen : tab == 2,
+                label: !widget.fresh
+                    ? tr(
+                        '审批待核实，上次已知 $pendingCount 条',
+                        'Approval status unconfirmed, $pendingCount last known',
+                      )
+                    : null,
                 child: Tooltip(
-                  message: (wide ? rightOpen : tab == 2)
+                  message: !widget.fresh
+                      ? tr(
+                          '审批状态待核实 · 上次已知 $pendingCount 条 · 点击查看面板',
+                          'Approval status unconfirmed · $pendingCount last known · Open panel',
+                        )
+                      : (wide ? rightOpen : tab == 2)
                       ? tr('隐藏审批面板', 'Hide approvals')
                       : tr('显示审批面板', 'Show approvals'),
                   child: TextButton.icon(
+                    key: const ValueKey('axis-workspace-approval-toggle'),
                     style: compactTextStyle(desktop: true).copyWith(
                       backgroundColor: WidgetStatePropertyAll(
-                        pendingCount > 0
+                        widget.fresh && pendingCount > 0
                             ? colors.tertiaryContainer
                             : (wide ? rightOpen : tab == 2)
                             ? colors.surfaceContainerHigh
                             : Colors.transparent,
                       ),
                       foregroundColor: WidgetStatePropertyAll(
-                        pendingCount > 0
+                        widget.fresh && pendingCount > 0
                             ? colors.onTertiaryContainer
                             : colors.onSurfaceVariant,
                       ),
                     ),
                     onPressed: () => _toggleRight(wide),
-                    icon: const Icon(Icons.rule, size: 17),
+                    icon: Icon(
+                      widget.fresh ? Icons.rule : Icons.help_outline,
+                      size: 17,
+                    ),
                     label: Text('${tr('审批', 'Approvals')} ($pendingCount)'),
                   ),
                 ),
@@ -2980,6 +3183,7 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
     if (ModalRoute.of(context)?.isCurrent != true || event.synthesized) {
       return KeyEventResult.ignored;
     }
+    if (event is KeyDownEvent) _markFirstUseEngaged();
     final keyboard = HardwareKeyboard.instance;
     final fieldValue = composerFocus.hasFocus
         ? composer.value
@@ -3031,49 +3235,54 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
   }
 
   @override
-  Widget build(BuildContext context) => Focus(
-    autofocus: true,
-    onKeyEvent: _workspaceKeyEvent,
-    child: PageStorage(
-      bucket: _layoutPages,
-      child: LayoutBuilder(
-        builder: (ctx, c) {
-          // The toolbar and pane layout use the same actual allocated width,
-          // not screen size (which may be larger than this workbench).
-          final geometry = _layout.resolve(c.maxWidth, focus: _focusMode);
-          return Column(
-            children: [
-              top(c.maxWidth),
-              if (!sessionBindingMatches) bindingMismatchNotice(),
-              if (!geometry.desktop && !widget.integratedMacChrome)
-                const Divider(height: 1),
-              Expanded(
-                child: geometry.desktop
-                    ? _desktopWorkspace(geometry)
-                    : Column(
-                        children: [
-                          Expanded(
-                            child: switch (tab) {
-                              0 => nav(desktop: false),
-                              2 => approvals(desktop: false),
-                              _ => conversation(desktop: false),
-                            },
-                          ),
-                          if (MediaQuery.viewInsetsOf(context).bottom == 0)
-                            mobileBar(),
-                        ],
-                      ),
-              ),
-              if (widget.localModelStatus != null &&
-                  widget.integratedMacChrome &&
-                  MediaQuery.viewInsetsOf(context).bottom == 0)
-                LocalModelStatusBar(
-                  controller: widget.localModelStatus!,
-                  english: widget.english,
+  Widget build(BuildContext context) => Listener(
+    onPointerDown: (_) => _markFirstUseEngaged(),
+    onPointerSignal: (_) => _markFirstUseEngaged(),
+    onPointerPanZoomStart: (_) => _markFirstUseEngaged(),
+    child: Focus(
+      autofocus: true,
+      onKeyEvent: _workspaceKeyEvent,
+      child: PageStorage(
+        bucket: _layoutPages,
+        child: LayoutBuilder(
+          builder: (ctx, c) {
+            // The toolbar and pane layout use the same actual allocated width,
+            // not screen size (which may be larger than this workbench).
+            final geometry = _layout.resolve(c.maxWidth, focus: _focusMode);
+            return Column(
+              children: [
+                top(c.maxWidth),
+                if (!sessionBindingMatches) bindingMismatchNotice(),
+                if (!geometry.desktop && !widget.integratedMacChrome)
+                  const Divider(height: 1),
+                Expanded(
+                  child: geometry.desktop
+                      ? _desktopWorkspace(geometry)
+                      : Column(
+                          children: [
+                            Expanded(
+                              child: switch (tab) {
+                                0 => nav(desktop: false),
+                                2 => approvals(desktop: false),
+                                _ => conversation(desktop: false),
+                              },
+                            ),
+                            if (MediaQuery.viewInsetsOf(context).bottom == 0)
+                              mobileBar(),
+                          ],
+                        ),
                 ),
-            ],
-          );
-        },
+                if (widget.localModelStatus != null &&
+                    widget.integratedMacChrome &&
+                    MediaQuery.viewInsetsOf(context).bottom == 0)
+                  LocalModelStatusBar(
+                    controller: widget.localModelStatus!,
+                    english: widget.english,
+                  ),
+              ],
+            );
+          },
+        ),
       ),
     ),
   );
