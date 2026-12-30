@@ -125,6 +125,7 @@ final class _ListenerStatus {
 
 class _AxisRemoteDevicesDialogState extends State<AxisRemoteDevicesDialog>
     with WidgetsBindingObserver {
+  final _feedback = GlobalKey();
   final _port = TextEditingController(text: '8799');
   final _portFocus = FocusNode(debugLabel: 'Remote listener port');
   _ListenerStatus? _status;
@@ -139,10 +140,10 @@ class _AxisRemoteDevicesDialogState extends State<AxisRemoteDevicesDialog>
   ui.Image? _qrImage;
   ModalRoute<dynamic>? _route;
   int _qrGeneration = 0, _qrCheckTicks = 0;
-  bool _foreground = true, _qrChecking = false;
+  bool _foreground = true, _qrChecking = false, _newDevice = false;
   bool get _qrSupported => defaultTargetPlatform == TargetPlatform.macOS;
   bool get _qrVisibleContext =>
-      mounted && _foreground && (_route?.isCurrent ?? true);
+      mounted && _foreground && _newDevice && (_route?.isCurrent ?? true);
   bool _qrBindingCurrent(RemoteInvitation invite, int generation) =>
       _qrGeneration == generation &&
       _qrVisibleContext &&
@@ -421,6 +422,16 @@ class _AxisRemoteDevicesDialogState extends State<AxisRemoteDevicesDialog>
           _busy = false;
           if (!_current) _connectionChanged();
         });
+        final message = _notice;
+        if (message.isNotEmpty) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted || _busy || _notice != message) return;
+            final feedback = _feedback.currentContext;
+            if (feedback != null) {
+              unawaited(Scrollable.ensureVisible(feedback));
+            }
+          });
+        }
       }
     }
   }
@@ -791,8 +802,8 @@ class _AxisRemoteDevicesDialogState extends State<AxisRemoteDevicesDialog>
       return tr('状态未核实', 'Status unverified');
     }
     return switch (_status?.state) {
-      'closed' => tr('已关闭', 'Off'),
-      'active' => tr('已开启', 'On'),
+      'closed' => tr('连接服务已关闭', 'Connection service off'),
+      'active' => tr('连接服务已开启', 'Connection service on'),
       'starting' => tr('正在开启', 'Starting'),
       'stopping' => tr('正在停止', 'Stopping'),
       _ => tr('状态未核实', 'Status unverified'),
@@ -885,7 +896,7 @@ class _AxisRemoteDevicesDialogState extends State<AxisRemoteDevicesDialog>
           if (_interfaces.isEmpty)
             _small(
               tr(
-                '暂未发现可用的私有 IPv4 网络。连接可信 Wi-Fi 后刷新。',
+                '暂未发现可用的私有 IPv4 网络。连接可信局域网后刷新。',
                 'No private IPv4 interface found. Connect to a trusted network and refresh.',
               ),
             )
@@ -893,8 +904,8 @@ class _AxisRemoteDevicesDialogState extends State<AxisRemoteDevicesDialog>
             const SizedBox(height: 6),
             _small(
               tr(
-                '选择手机所在的可信私有网络及端口。',
-                'Choose the trusted private network your phone uses, and a port.',
+                '选择手机所在的可信局域网（Mac 可用网线，手机可用 Wi-Fi）及端口。',
+                'Choose the trusted local network your phone uses (Mac can use Ethernet, phone Wi-Fi), and a port.',
               ),
             ),
             const SizedBox(height: 8),
@@ -929,40 +940,56 @@ class _AxisRemoteDevicesDialogState extends State<AxisRemoteDevicesDialog>
               ),
             ),
             const SizedBox(height: 8),
-            Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    key: const ValueKey('remote-port'),
-                    controller: _port,
-                    focusNode: _portFocus,
-                    enabled: _canMutate,
-                    keyboardType: TextInputType.number,
-                    inputFormatters: [
-                      FilteringTextInputFormatter.digitsOnly,
-                      LengthLimitingTextInputFormatter(5),
-                    ],
-                    decoration: InputDecoration(
-                      labelText: tr('端口（可改）', 'Port (editable)'),
-                      hintText: '8799',
-                      errorText: _port.text.isNotEmpty && _selectedPort == null
-                          ? '1024–65535'
-                          : null,
-                      isDense: true,
-                    ),
-                    onChanged: (_) => setState(() {}),
+            LayoutBuilder(
+              builder: (context, box) {
+                final portField = TextField(
+                  key: const ValueKey('remote-port'),
+                  controller: _port,
+                  focusNode: _portFocus,
+                  enabled: _canMutate,
+                  keyboardType: TextInputType.number,
+                  inputFormatters: [
+                    FilteringTextInputFormatter.digitsOnly,
+                    LengthLimitingTextInputFormatter(5),
+                  ],
+                  decoration: InputDecoration(
+                    labelText: tr('端口（可改）', 'Port (editable)'),
+                    hintText: '8799',
+                    errorText: _port.text.isNotEmpty && _selectedPort == null
+                        ? '1024–65535'
+                        : null,
+                    isDense: true,
                   ),
-                ),
-                const SizedBox(width: 12),
-                FilledButton(
+                  onChanged: (_) => setState(() {}),
+                );
+                final startButton = FilledButton(
                   key: const ValueKey('remote-start'),
                   onPressed:
                       _canMutate && _selection != null && _selectedPort != null
                       ? _start
                       : null,
                   child: Text(tr('开启连接', 'Enable connection')),
-                ),
-              ],
+                );
+                final narrow =
+                    box.maxWidth < 360 ||
+                    MediaQuery.textScalerOf(context).scale(14) > 19;
+                // A single stable Wrap keeps the same editable node parent
+                // across width changes. Only geometry changes; do not move
+                // the focused port controller between Row/Column subtrees.
+                final actionWidth = narrow ? box.maxWidth : 174.0;
+                final portWidth = narrow
+                    ? box.maxWidth
+                    : box.maxWidth - actionWidth - 12;
+                return Wrap(
+                  spacing: 12,
+                  runSpacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    SizedBox(width: portWidth, child: portField),
+                    SizedBox(width: actionWidth, child: startButton),
+                  ],
+                );
+              },
             ),
           ],
         ],
@@ -992,11 +1019,88 @@ class _AxisRemoteDevicesDialogState extends State<AxisRemoteDevicesDialog>
           ),
           _small(
             tr(
-              '仅限此私有网络。关闭窗口不停止连接。',
-              'Private network only. Closing this dialog does not stop it.',
+              '仅限此可信局域网，不支持跨互联网连接。关闭窗口不停止服务；开启不等于手机在线。',
+              'Trusted local network only; no Internet-wide connection. Closing this dialog leaves the service on; on does not mean a phone is online.',
             ),
           ),
         ],
+      ],
+    );
+  }
+
+  void _chooseJourney(bool newDevice) {
+    if (_busy || _confirming || _qrChecking || _newDevice == newDevice) return;
+    setState(() {
+      // Leaving the invitation page hides it and invalidates any late image.
+      // Navigation itself does not touch the host or create an invitation.
+      _hideQr();
+      _newDevice = newDevice;
+    });
+  }
+
+  Widget _journeyTabs() => Row(
+    children: [
+      for (final entry in [
+        (false, 'remote-choose-existing', tr('已有授权', 'Authorizations')),
+        (true, 'remote-choose-new', tr('新增设备', 'Add device')),
+      ]) ...[
+        if (entry.$1) const SizedBox(width: 8),
+        Expanded(
+          child: Semantics(
+            selected: _newDevice == entry.$1,
+            // Keep the same native-facing button semantics on selection.
+            child: OutlinedButton(
+              key: ValueKey(entry.$2),
+              style: OutlinedButton.styleFrom(
+                backgroundColor: _newDevice == entry.$1
+                    ? Theme.of(context).colorScheme.secondaryContainer
+                    : null,
+                foregroundColor: _newDevice == entry.$1
+                    ? Theme.of(context).colorScheme.onSecondaryContainer
+                    : null,
+                side: BorderSide(
+                  color: _newDevice == entry.$1
+                      ? Theme.of(context).colorScheme.secondaryContainer
+                      : Theme.of(context).colorScheme.outlineVariant,
+                ),
+              ),
+              onPressed: _busy || _confirming || _qrChecking
+                  ? null
+                  : () => _chooseJourney(entry.$1),
+              child: Text(
+                entry.$3,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontWeight: _newDevice == entry.$1
+                      ? FontWeight.w600
+                      : FontWeight.normal,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
+    ],
+  );
+
+  Widget _newDeviceJourney() {
+    if (_fresh && _status?.state == 'active') return _invites();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _section(tr('新增设备', 'Add a device')),
+        const SizedBox(height: 6),
+        _small(
+          _fresh && _status?.state == 'closed'
+              ? tr(
+                  '请先在上方选择可信局域网并开启连接服务。开启后才可手动生成邀请。',
+                  'Choose a trusted local network and enable the service above. Then you can explicitly generate an invite.',
+                )
+              : tr(
+                  '连接服务必须已开启且主机状态已核实，才能生成邀请。请查看上方状态。',
+                  'The connection service must be on and verified before generating an invitation. Check the status above.',
+                ),
+        ),
       ],
     );
   }
@@ -1021,8 +1125,8 @@ class _AxisRemoteDevicesDialogState extends State<AxisRemoteDevicesDialog>
         const SizedBox(height: 5),
         _small(
           tr(
-            '已配对的手机，先尝试使用已保存授权重连。仅在新增设备或需要重新授权时生成邀请。',
-            'Already paired? Try reconnecting with saved authorization first. Generate an invite only for a new device or renewed authorization.',
+            '在信任的手机 Axis 中选择首次配对。只为新增设备或确需重新授权生成邀请。',
+            'Choose first pairing in Axis on your trusted phone. Generate an invite only for a new device or renewed authorization.',
           ),
         ),
         const SizedBox(height: 4),
@@ -1246,11 +1350,26 @@ class _AxisRemoteDevicesDialogState extends State<AxisRemoteDevicesDialog>
       children: [
         _section(tr('手机授权记录', 'Phone authorization records')),
         const SizedBox(height: 5),
+        _small(
+          tr(
+            '已配对的手机先使用原授权重连，不需要重新扫码。',
+            'Already paired? Reconnect the original authorization without scanning again.',
+          ),
+        ),
+        const SizedBox(height: 6),
         if (!_fresh)
           _small(tr('刷新后才可管理授权记录。', 'Refresh before managing authorizations.'))
-        else if (_devices.isEmpty)
-          _small(tr('还没有远程授权记录。', 'No remote authorization records yet.'))
-        else ...[
+        else if (_devices.isEmpty) ...[
+          _small(tr('还没有远程授权记录。', 'No remote authorization records yet.')),
+          TextButton.icon(
+            key: const ValueKey('remote-empty-add-device'),
+            onPressed: _busy || _confirming || _qrChecking
+                ? null
+                : () => _chooseJourney(true),
+            icon: const Icon(Icons.add),
+            label: Text(tr('新增设备', 'Add device')),
+          ),
+        ] else ...[
           Wrap(
             spacing: 12,
             runSpacing: 4,
@@ -1301,7 +1420,7 @@ class _AxisRemoteDevicesDialogState extends State<AxisRemoteDevicesDialog>
     final size = MediaQuery.sizeOf(context);
     final available =
         (size.height - MediaQuery.viewInsetsOf(context).bottom - 36)
-            .clamp(120.0, 560.0)
+            .clamp(120.0, 640.0)
             .toDouble();
     // Ordinary modal dismissal is guarded during a bounded in-flight
     // action. The native app lifecycle (including Command-Q) is untouched.
@@ -1315,9 +1434,9 @@ class _AxisRemoteDevicesDialogState extends State<AxisRemoteDevicesDialog>
         insetPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 18),
         clipBehavior: Clip.antiAlias,
         child: ConstrainedBox(
-          constraints: BoxConstraints(maxWidth: 544, maxHeight: available),
+          constraints: BoxConstraints(maxWidth: 640, maxHeight: available),
           child: SizedBox(
-            width: 544,
+            width: 640,
             child: Padding(
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
               child: Column(
@@ -1353,18 +1472,21 @@ class _AxisRemoteDevicesDialogState extends State<AxisRemoteDevicesDialog>
                           _listener(),
                           if (_notice.isNotEmpty) ...[
                             const SizedBox(height: 8),
-                            Semantics(liveRegion: true, child: _small(_notice)),
-                          ],
-                          if (_fresh && _status?.state == 'active') ...[
-                            const SizedBox(height: 12),
-                            const Divider(height: 1),
-                            const SizedBox(height: 12),
-                            _invites(),
+                            Semantics(
+                              key: _feedback,
+                              liveRegion: true,
+                              child: _small(_notice),
+                            ),
                           ],
                           const SizedBox(height: 12),
                           const Divider(height: 1),
                           const SizedBox(height: 12),
-                          _deviceList(),
+                          _journeyTabs(),
+                          const SizedBox(height: 14),
+                          if (_newDevice)
+                            _newDeviceJourney()
+                          else
+                            _deviceList(),
                         ],
                       ),
                     ),

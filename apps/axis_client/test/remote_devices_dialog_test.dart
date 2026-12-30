@@ -190,6 +190,12 @@ Future<void> _open(
 }
 
 Future<void> _tap(WidgetTester tester, String key) async {
+  if (key == 'remote-invite' && _key(key).evaluate().isEmpty) {
+    await _tap(tester, 'remote-choose-new');
+  }
+  if (key.startsWith('remote-revoke-') && _key(key).evaluate().isEmpty) {
+    await _tap(tester, 'remote-choose-existing');
+  }
   final finder = _key(key);
   await tester.ensureVisible(finder);
   await tester.tap(finder);
@@ -234,6 +240,105 @@ Future<void> _revealQr(WidgetTester tester) async {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  testWidgets(
+    'existing records default; changing journeys does not read, issue, revoke or start; QR is hidden on exit',
+    (tester) async {
+      _macQrFixture();
+      final api = _FakeRemoteApi()..active = true;
+      var renders = 0;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(_qrChannel, (_) async {
+            renders++;
+            return _testQrPng;
+          });
+      await _open(tester, api);
+      final reads = api.statuses, deviceReads = api.deviceReads;
+      expect(_key('remote-record-$_actor'), findsOneWidget);
+      expect(_key('remote-invite'), findsNothing);
+      expect(api.invites, 0);
+      await _tap(tester, 'remote-choose-new');
+      expect(_key('remote-record-$_actor'), findsNothing);
+      expect(_key('remote-invite'), findsOneWidget);
+      expect(api.statuses, reads);
+      expect(api.deviceReads, deviceReads);
+      expect(api.invites, 0);
+      await _tap(tester, 'remote-invite');
+      await _revealQr(tester);
+      expect(_key('remote-qr-image'), findsOneWidget);
+      expect(renders, 1);
+      final revealedReads = api.statuses;
+      await _tap(tester, 'remote-choose-existing');
+      expect(_key('remote-qr-image'), findsNothing);
+      expect(_key('remote-record-$_actor'), findsOneWidget);
+      await _tap(tester, 'remote-choose-new');
+      expect(_key('remote-qr-image'), findsNothing);
+      expect(_key('remote-show-qr'), findsOneWidget);
+      expect(_key('remote-copy'), findsOneWidget);
+      expect(renders, 1);
+      expect(api.statuses, revealedReads);
+      expect(api.deviceReads, deviceReads);
+      expect(api.invites, 1);
+      expect(api.starts + api.stops + api.revokes, 0);
+      await _tap(tester, 'remote-done');
+    },
+  );
+
+  testWidgets(
+    'empty records lead to explicit add route; closed/unknown service never offers invitation',
+    (tester) async {
+      final api = _FakeRemoteApi()..records = [];
+      await _open(tester, api, size: const Size(320, 600), english: true);
+      final reads = api.statuses;
+      expect(find.text('No remote authorization records yet.'), findsOneWidget);
+      expect(_key('remote-invite'), findsNothing);
+      await _tap(tester, 'remote-empty-add-device');
+      expect(_key('remote-invite'), findsNothing);
+      expect(find.textContaining('enable the service above'), findsOneWidget);
+      expect(api.statuses, reads);
+      expect(api.starts + api.invites + api.revokes, 0);
+      api.statusError = StateError('synthetic unavailable');
+      await _tap(tester, 'remote-refresh');
+      expect(_key('remote-invite'), findsNothing);
+      expect(find.textContaining('on and verified'), findsOneWidget);
+      expect(find.textContaining('synthetic unavailable'), findsNothing);
+      expect(tester.takeException(), isNull);
+      await _tap(tester, 'remote-done');
+    },
+  );
+
+  testWidgets(
+    'port field keeps same element, controller and focus across width change',
+    (tester) async {
+      final api = _FakeRemoteApi();
+      await _open(tester, api, english: true, size: const Size(1100, 800));
+      await _selectAndPort(tester);
+      final port = _key('remote-port');
+      final before = tester.element(port);
+      final controller = tester.widget<TextField>(port).controller!;
+      final focus = tester.widget<TextField>(port).focusNode!;
+      await tester.tap(port);
+      await tester.pumpAndSettle();
+      expect(focus.hasFocus, true);
+      final reads = api.statuses;
+      tester.view.physicalSize = const Size(320, 600);
+      await tester.pumpAndSettle();
+      expect(tester.element(port), same(before));
+      expect(tester.widget<TextField>(port).controller, same(controller));
+      expect(tester.widget<TextField>(port).focusNode, same(focus));
+      expect(controller.text, '8789');
+      expect(focus.hasFocus, true);
+      expect(api.statuses, reads);
+      expect(api.starts + api.invites + api.revokes, 0);
+      tester.view.physicalSize = const Size(1100, 800);
+      await tester.pumpAndSettle();
+      expect(tester.element(port), same(before));
+      expect(controller.text, '8789');
+      expect(focus.hasFocus, true);
+      expect(tester.takeException(), isNull);
+      await _tap(tester, 'remote-done');
+    },
+  );
 
   final visualDir = Platform.environment['AXIS_QA_PAIRING_QR_DIR'];
   if (visualDir != null) {
@@ -595,7 +700,7 @@ void main() {
     (tester) async {
       final api = _FakeRemoteApi();
       await _open(tester, api);
-      expect(find.text('已关闭'), findsOneWidget);
+      expect(find.text('连接服务已关闭'), findsOneWidget);
       expect(api.statuses, 1);
       expect(api.interfaces, 1);
       expect(api.deviceReads, 1);
@@ -629,7 +734,7 @@ void main() {
         'port': 8789,
         'confirm': true,
       });
-      expect(find.text('已开启'), findsOneWidget);
+      expect(find.text('连接服务已开启'), findsOneWidget);
       expect(api.invites, 0);
       await _tap(tester, 'remote-done');
       expect(
@@ -696,7 +801,7 @@ void main() {
       expect(_key('remote-copy'), findsNothing);
       expect(find.textContaining('请刷新后再决定'), findsOneWidget);
       await _tap(tester, 'remote-refresh');
-      expect(find.text('已关闭'), findsOneWidget);
+      expect(find.text('连接服务已关闭'), findsOneWidget);
       await _tap(tester, 'remote-done');
     },
   );
@@ -726,7 +831,7 @@ void main() {
       expect(api.stops, 0);
       await _tap(tester, 'remote-confirm');
       expect(api.stops, 1);
-      expect(find.text('已关闭'), findsOneWidget);
+      expect(find.text('连接服务已关闭'), findsOneWidget);
       expect(_key('remote-copy'), findsNothing);
       expect(_key('remote-invite'), findsNothing);
       await _tap(tester, 'remote-done');
@@ -757,7 +862,7 @@ void main() {
       expect(find.text('已过期 1'), findsOneWidget);
       expect(find.text('已撤销 0'), findsOneWidget);
       expect(find.textContaining('记录数不等于手机数量'), findsOneWidget);
-      expect(find.textContaining('使用已保存授权重连'), findsOneWidget);
+      expect(find.textContaining('原授权重连'), findsOneWidget);
       expect(find.text('iPhone 15 Pro Max'), findsNWidgets(3));
       expect(find.text('记录 …6789ab · 第 1 条'), findsOneWidget);
       expect(find.text('记录 …6789ab · 第 2 条'), findsOneWidget);
@@ -867,6 +972,14 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
       expect(api.starts, 1);
+      expect(
+        tester.widget<OutlinedButton>(_key('remote-choose-existing')).onPressed,
+        isNull,
+      );
+      expect(
+        tester.widget<OutlinedButton>(_key('remote-choose-new')).onPressed,
+        isNull,
+      );
       pending.completeError(StateError('secret must not be rendered'));
       await tester.pumpAndSettle();
       expect(find.textContaining('结果未确认'), findsOneWidget);
