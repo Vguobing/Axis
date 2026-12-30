@@ -64,6 +64,7 @@ enum AxisRemoteCredentialStage: String {
     case addStatus = "add_status"
     case syncMissing = "sync_missing", syncInvalid = "sync_invalid", syncUnexpected = "sync_unexpected"
     case accessibilityMismatch = "accessibility_mismatch"
+    case syncUnsupportedType = "sync_unsupported_type", syncNonzero = "sync_nonzero"
 }
 struct AxisRemoteCredentialFailure: Error {
     let code: AxisRemoteCredentialError
@@ -242,6 +243,15 @@ final class AxisRemoteCredentialStore: @unchecked Sendable {
         let accessGroup: String?
         let creationDate: Date?
         let modificationDate: Date?
+        let numericSyncZero: Bool
+
+        // The data and attributes-only Security calls may bridge a false
+        // flag differently. Only the explicitly proved numeric-zero profile
+        // can use this representation-independent identity comparison.
+        func sameIdentity(as other: Metadata) -> Bool {
+            accessGroup == other.accessGroup && creationDate == other.creationDate &&
+                modificationDate == other.modificationDate
+        }
     }
     private struct Item: Equatable {
         let data: Data
@@ -295,11 +305,24 @@ final class AxisRemoteCredentialStore: @unchecked Sendable {
         guard let flag = item[kSecAttrSynchronizable as String] else {
             throw AxisRemoteCredentialFailure(code: .corrupt, stage: .syncMissing)
         }
-        guard let sync = credentialBoolean(flag) else {
-            throw AxisRemoteCredentialFailure(code: .corrupt, stage: .syncInvalid)
-        }
-        guard !sync else {
-            throw AxisRemoteCredentialFailure(code: .corrupt, stage: .syncUnexpected)
+        let numericSyncZero: Bool
+        if let sync = credentialBoolean(flag) {
+            guard !sync else {
+                throw AxisRemoteCredentialFailure(code: .corrupt, stage: .syncUnexpected)
+            }
+            numericSyncZero = false
+        } else {
+            // SecItem.h documents CFBoolean, not CFNumber. Some native
+            // results bridge the stored flag as a number. Integral zero is
+            // merely a candidate, NOT proof that the item is non-sync.
+            guard let number = flag as? NSNumber,
+                  CFGetTypeID(number) == CFNumberGetTypeID(),
+                  ["c", "s", "i", "l", "q", "C", "S", "I", "L", "Q"].contains(String(cString: number.objCType))
+            else { throw AxisRemoteCredentialFailure(code: .corrupt, stage: .syncUnsupportedType) }
+            guard number.compare(NSNumber(value: 0)) == .orderedSame else {
+                throw AxisRemoteCredentialFailure(code: .corrupt, stage: .syncNonzero)
+            }
+            numericSyncZero = true
         }
         if let group = item[kSecAttrAccessGroup as String] {
             guard let text = group as? String, !text.isEmpty, text.utf8.count <= 512
@@ -313,7 +336,8 @@ final class AxisRemoteCredentialStore: @unchecked Sendable {
         }
         return Metadata(accessGroup: item[kSecAttrAccessGroup as String] as? String,
                         creationDate: try dateAttribute(kSecAttrCreationDate),
-                        modificationDate: try dateAttribute(kSecAttrModificationDate))
+                        modificationDate: try dateAttribute(kSecAttrModificationDate),
+                        numericSyncZero: numericSyncZero)
     }
 
     private func enumerateMetadata() throws -> Metadata? {
@@ -325,7 +349,12 @@ final class AxisRemoteCredentialStore: @unchecked Sendable {
         query[kSecMatchLimit as String] = kSecMatchLimitAll
         query[kSecReturnAttributes as String] = true
         let (status, result) = api.copyMatching(query)
-        if status == errSecItemNotFound { return nil }
+        if status == errSecItemNotFound {
+            guard result == nil else {
+                throw AxisRemoteCredentialFailure(code: .corrupt, stage: .metadataShape)
+            }
+            return nil
+        }
         guard status == errSecSuccess else {
             throw AxisRemoteCredentialFailure(code: statusError(status), stage: .metadataStatus)
         }
@@ -336,7 +365,53 @@ final class AxisRemoteCredentialStore: @unchecked Sendable {
         guard item[kSecValueData as String] == nil,
               item[kSecValuePersistentRef as String] == nil
         else { throw AxisRemoteCredentialFailure(code: .corrupt, stage: .metadataShape) }
-        return try credentialStage(.metadataProfile) { try validatedMetadata(item) }
+        let profile = try credentialStage(.metadataProfile) { try validatedMetadata(item) }
+        if profile.numericSyncZero { try proveLocalProfile(profile) }
+        return profile
+    }
+
+    private func proveLocalProfile(_ expected: Metadata) throws {
+        // Security/SecItem.h guarantees true selects synchronizable results,
+        // while omitting this key returns *no* synchronizable results.
+        // A group is required on this compatibility path to bind both queries
+        // to the same exact service/account/group observed in the all-groups
+        // inventory. Never return data based on numeric conversion alone.
+        guard let group = expected.accessGroup else {
+            throw AxisRemoteCredentialFailure(code: .corrupt, stage: .syncInvalid)
+        }
+        var query = selector()
+        query[kSecAttrAccessGroup as String] = group
+        query[kSecMatchLimit as String] = kSecMatchLimitAll
+        query[kSecReturnAttributes as String] = true
+        query[kSecAttrSynchronizable as String] = true
+        let (syncStatus, syncResult) = api.copyMatching(query)
+        if syncStatus == errSecSuccess {
+            throw AxisRemoteCredentialFailure(code: .corrupt, stage: .syncUnexpected)
+        }
+        guard syncStatus == errSecItemNotFound else {
+            throw AxisRemoteCredentialFailure(code: statusError(syncStatus), stage: .metadataStatus)
+        }
+        guard syncResult == nil else {
+            throw AxisRemoteCredentialFailure(code: .corrupt, stage: .metadataShape)
+        }
+
+        query.removeValue(forKey: kSecAttrSynchronizable as String)
+        let (localStatus, localResult) = api.copyMatching(query)
+        if localStatus == errSecItemNotFound {
+            throw AxisRemoteCredentialFailure(code: .conflict, stage: .metadataChanged)
+        }
+        guard localStatus == errSecSuccess else {
+            throw AxisRemoteCredentialFailure(code: statusError(localStatus), stage: .metadataStatus)
+        }
+        guard let local = localResult as? [[String: Any]], local.count == 1,
+              local[0][kSecValueData as String] == nil,
+              local[0][kSecValuePersistentRef as String] == nil else {
+            throw AxisRemoteCredentialFailure(code: .corrupt, stage: .metadataShape)
+        }
+        let confirmed = try credentialStage(.metadataProfile) { try validatedMetadata(local[0]) }
+        guard confirmed.sameIdentity(as: expected) else {
+            throw AxisRemoteCredentialFailure(code: .conflict, stage: .metadataChanged)
+        }
     }
 
     private func readItem() throws -> Item? {
@@ -344,6 +419,7 @@ final class AxisRemoteCredentialStore: @unchecked Sendable {
         // A single, non-sync password may return attributes, data and a
         // persistent reference together. A read of all items never does.
         var query = selector()
+        if expected.numericSyncZero { query[kSecAttrAccessGroup as String] = expected.accessGroup }
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         query[kSecReturnAttributes as String] = true
         query[kSecReturnData as String] = true
@@ -359,8 +435,14 @@ final class AxisRemoteCredentialStore: @unchecked Sendable {
               !ref.isEmpty, ref.count <= 4096
         else { throw AxisRemoteCredentialFailure(code: .corrupt, stage: .singleShape) }
         let observed = try credentialStage(.singleProfile) { try validatedMetadata(item) }
-        guard observed == expected, try enumerateMetadata() == observed
+        guard observed.sameIdentity(as: expected),
+              let final = try enumerateMetadata(), final.sameIdentity(as: observed)
         else { throw AxisRemoteCredentialFailure(code: .conflict, stage: .metadataChanged) }
+        // If only the data-returning call uses the numeric representation,
+        // independently prove the exact local profile before returning it.
+        if observed.numericSyncZero && !final.numericSyncZero {
+            try proveLocalProfile(observed)
+        }
         return Item(data: data, persistentRef: ref, metadata: observed)
     }
 

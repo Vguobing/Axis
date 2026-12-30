@@ -40,6 +40,8 @@ const _stages = {
   'add_status',
   'sync_missing',
   'sync_invalid',
+  'sync_unsupported_type',
+  'sync_nonzero',
   'sync_unexpected',
   'accessibility_mismatch',
 };

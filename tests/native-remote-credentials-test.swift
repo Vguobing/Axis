@@ -63,18 +63,28 @@ private final class FakeAPI: AxisRemoteCredentialKeychainAPI {
         let all = query[kSecMatchLimit as String] as? String == kSecMatchLimitAll as String
         let one = query[kSecMatchLimit as String] as? String == kSecMatchLimitOne as String
         let anySync = query[kSecAttrSynchronizable as String] as? String == kSecAttrSynchronizableAny as String
+        let onlySync = (query[kSecAttrSynchronizable as String] as? NSNumber).map {
+            CFGetTypeID($0) == CFBooleanGetTypeID() && $0.boolValue
+        } == true
+        let group = query[kSecAttrAccessGroup as String] as? String
+        let local = query[kSecAttrSynchronizable as String] == nil
         let data = query[kSecReturnData as String] as? Bool == true
         let ref = query[kSecReturnPersistentRef as String] as? Bool == true
         let attrs = query[kSecReturnAttributes as String] as? Bool == true
         // Model Apple's actual supported password queries, not invented
         // combinations. Match-limit-all cannot return password data; sync-any
         // metadata must not expose secrets or request persistent references.
-        guard attrs && ((all && anySync && !data && !ref) ||
-                       (one && query[kSecAttrSynchronizable as String] == nil && data && ref))
+        guard attrs && ((all && (anySync || ((onlySync || local) && group != nil)) && !data && !ref) ||
+                       (one && local && data && ref))
         else { return (errSecParam, nil) }
         if !plannedReads.isEmpty { return plannedReads.removeFirst() }
-        if all { return items.isEmpty ? (errSecItemNotFound, nil) : (errSecSuccess, items.map(metadata)) }
-        guard let item = items.first else { return (errSecItemNotFound, nil) }
+        let matching = items.filter { item in
+            if let group, item[kSecAttrAccessGroup as String] as? String != group { return false }
+            let isSync = (item[kSecAttrSynchronizable as String] as? NSNumber)?.boolValue == true
+            return anySync || (onlySync && isSync) || (local && !isSync)
+        }
+        if all { return matching.isEmpty ? (errSecItemNotFound, nil) : (errSecSuccess, matching.map(metadata)) }
+        guard let item = matching.first else { return (errSecItemNotFound, nil) }
         return (errSecSuccess, item)
     }
     func add(_ query: [String: Any]) -> OSStatus {
@@ -233,6 +243,67 @@ struct NativeRemoteCredentialTest {
         print("Fixed Keychain selectors, add/readback, idempotence, conflict/expiry and explicit reference forget: PASS")
     }
 
+    static func numericSyncCompatibility() throws {
+        let record = try AxisRemoteCredentialRecord(flat())
+        let bytes = try record.encoded()
+        let api = FakeAPI(), store = AxisRemoteCredentialStore(api: api, clock: { live })
+        let syncKey = kSecAttrSynchronizable as String
+        let groupKey = kSecAttrAccessGroup as String
+        var numeric = item(bytes)
+        numeric[syncKey] = NSNumber(value: 0)
+        try check(CFGetTypeID(numeric[syncKey] as! NSNumber) == CFNumberGetTypeID(),
+                  "fixture must actually be CFNumber, not CFBoolean")
+        api.items = [numeric]
+        let loaded = try store.load()
+        try check(loaded == record, "numeric zero restores exact record via query proof")
+        try check(api.reads.count == 7 && api.adds.isEmpty && api.deletes.isEmpty,
+                  "proof before and after exact read, no mutation")
+        let expectedGroup = numeric[groupKey] as! String
+        for index in [1, 2, 4 + 1, 4 + 2] {
+            let query = api.reads[index]
+            try check(query[groupKey] as? String == expectedGroup, "proof scoped to exact access group")
+            try check(query[kSecMatchLimit as String] as? String == kSecMatchLimitAll as String &&
+                      query[kSecReturnAttributes as String] as? Bool == true &&
+                      query[kSecReturnData as String] == nil &&
+                      query[kSecReturnPersistentRef as String] == nil, "attributes-only proof")
+        }
+        for index in [1, 5] {
+            let flag = api.reads[index][syncKey] as? NSNumber
+            try check(flag.map { CFGetTypeID($0) == CFBooleanGetTypeID() && $0.boolValue } == true,
+                      "explicit sync-only query")
+        }
+        try check(api.reads[2][syncKey] == nil && api.reads[6][syncKey] == nil, "documented local-only query")
+        try check(api.reads[3][groupKey] as? String == expectedGroup && api.reads[3][syncKey] == nil,
+                  "data read exact group and local-only")
+        try store.save(record)
+        try check(api.adds.isEmpty && api.deletes.isEmpty, "exact restore never overwrites")
+        let all: (OSStatus, Any?) = (errSecSuccess, [metadata(numeric)])
+        let noSync: (OSStatus, Any?) = (errSecItemNotFound, nil)
+        let local: (OSStatus, Any?) = (errSecSuccess, [metadata(numeric)])
+        var synced = numeric
+        synced[syncKey] = true
+        api.plannedReads = [all, (errSecSuccess, [metadata(synced)])]
+        try denied(.corrupt, "sync collision even with singleton sync-any", stage: .syncUnexpected) { _ = try store.load() }
+        api.plannedReads = [all, (errSecInteractionNotAllowed, nil)]
+        try denied(.locked, "sync status unknown", stage: .metadataStatus) { _ = try store.load() }
+        api.plannedReads = [all, (errSecItemNotFound, [metadata(synced)])]
+        try denied(.corrupt, "contradictory no-sync result", stage: .metadataShape) { _ = try store.load() }
+        api.plannedReads = [all, noSync, (errSecItemNotFound, nil)]
+        try denied(.conflict, "missing local proof", stage: .metadataChanged) { _ = try store.load() }
+        api.plannedReads = [all, noSync, (errSecSuccess, [metadata(numeric), metadata(numeric)])]
+        try denied(.corrupt, "duplicate local proof", stage: .metadataShape) { _ = try store.load() }
+        var wrongGroup = numeric; wrongGroup[groupKey] = "SYNTHETIC.other"
+        api.plannedReads = [all, noSync, (errSecSuccess, [metadata(wrongGroup)])]
+        try denied(.conflict, "wrong group in local proof", stage: .metadataChanged) { _ = try store.load() }
+        api.plannedReads = [all, noSync, local, (errSecSuccess, numeric), all,
+                            (errSecSuccess, [metadata(synced)])]
+        try denied(.corrupt, "late sync collision", stage: .syncUnexpected) { _ = try store.load() }
+        var noGroup = numeric; noGroup.removeValue(forKey: groupKey)
+        api.plannedReads = [(errSecSuccess, [metadata(noGroup)])]
+        try denied(.corrupt, "numeric zero without access group", stage: .syncInvalid) { _ = try store.load() }
+        try check(api.adds.isEmpty && api.deletes.isEmpty, "failed proofs never mutate")
+    }
+
     static func corruptionAndRace() throws {
         let record = try AxisRemoteCredentialRecord(flat())
         let other = try AxisRemoteCredentialRecord(flat(tokenB))
@@ -249,7 +320,10 @@ struct NativeRemoteCredentialTest {
             (kSecAttrAccount as String, "wrong-account"),
             (kSecAttrAccessible as String, kSecAttrAccessibleAfterFirstUnlock),
             (kSecAttrSynchronizable as String, true),
-            (kSecAttrSynchronizable as String, 0),
+            (kSecAttrSynchronizable as String, 2),
+            (kSecAttrSynchronizable as String, "0"),
+            (kSecAttrSynchronizable as String, -1),
+            (kSecAttrSynchronizable as String, 0.5),
             (kSecClass as String, kSecClassInternetPassword),
             (kSecClass as String, 123),
             (kSecValuePersistentRef as String, Data()),
@@ -325,9 +399,12 @@ struct NativeRemoteCredentialTest {
         var absentSync = item(bytes); absentSync.removeValue(forKey: kSecAttrSynchronizable as String)
         api.plannedReads = [(errSecSuccess, [metadata(absentSync)])]
         try denied(.corrupt, "no proof of nonsync metadata", stage: .syncMissing) { _ = try store.load() }
-        var invalidSync = item(bytes); invalidSync[kSecAttrSynchronizable as String] = 0
+        var invalidSync = item(bytes); invalidSync[kSecAttrSynchronizable as String] = "false"
         api.plannedReads = [(errSecSuccess, [metadata(invalidSync)])]
-        try denied(.corrupt, "non-boolean sync flag", stage: .syncInvalid) { _ = try store.load() }
+        try denied(.corrupt, "non-boolean nonnumeric sync flag", stage: .syncUnsupportedType) { _ = try store.load() }
+        invalidSync[kSecAttrSynchronizable as String] = 1
+        api.plannedReads = [(errSecSuccess, [metadata(invalidSync)])]
+        try denied(.corrupt, "numeric sync flag nonzero", stage: .syncNonzero) { _ = try store.load() }
         api.plannedReads = [(errSecSuccess, [item(bytes)])]
         try denied(.corrupt, "unexpected secret/ref in metadata result") { _ = try store.load() }
         var changedGroup = item(bytes); changedGroup[kSecAttrAccessGroup as String] = "SYNTHETIC.other"
@@ -362,6 +439,7 @@ struct NativeRemoteCredentialTest {
         print("Display-only device model mapping: PASS")
         try schema()
         try normal()
+        try numericSyncCompatibility()
         try corruptionAndRace()
     }
 }
