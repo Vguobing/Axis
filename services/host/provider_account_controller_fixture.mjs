@@ -154,7 +154,11 @@ export function createDisposableProviderAccountController(options){
           runtimeId:c.identity.runtimeId,journalId:c.identity.journalId,credentialEpoch:a.credentialEpoch,expiresAt:p.authorizationExpiresAt});
         activeNative.set(a.attemptId,op);
         try{
-          const e=await abortable(op.controller.signal,()=>options.completeNativeBinding(expected,op.controller.signal));
+          // Additional context is derived exclusively from the authenticated host
+          // and pending registry attempt. Old fixture callbacks may ignore it.
+          const nativeContext=Object.freeze({fixtureOnly:true,scope:publicScope(c.identity),intentId:p.intentId,
+            attemptExpiresAt:a.expiresAt,isCurrent:()=>live(c)&&approval(c)&&pending(p)===a&&activeNative.get(a.attemptId)===op&&!op.controller.signal.aborted});
+          const e=await abortable(op.controller.signal,()=>options.completeNativeBinding(expected,op.controller.signal,nativeContext));
           if(!live(c)||!approval(c)||pending(p)!==a||activeNative.get(a.attemptId)!==op||op.controller.signal.aborted||
              !exact(e,evidenceKeys)||!same(e,expected,evidenceKeys.filter(k=>k!=='credentialRef'))||!match(e.credentialRef,ref))denied();
           nativeEvidence=Object.freeze(Object.fromEntries(evidenceKeys.map(k=>[k,e[k]])));
