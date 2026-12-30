@@ -12,7 +12,7 @@ node="$(command -v node)"
 helper="$app/Contents/Helpers/AxisHost.app"
 [[ ! -e "$helper" ]] || { echo "Refuse to overwrite existing helper" >&2; exit 1; }
 mkdir -p "$helper/Contents/MacOS" "$helper/Contents/Resources/host"
-for f in host-manager.mjs lifecycle.mjs server.mjs store.mjs workbench.mjs directory_project_admin.mjs directory_project_registry.mjs local_model_inventory.mjs local_model_inventory_admin.mjs native_model_qa_admin.mjs remote_pairing.mjs remote_control.mjs remote_certificate.mjs remote_listener.mjs remote_store_bridge.mjs remote_store_bridge_v2.mjs remote_device_identity_registry.mjs remote_device_list_v2.mjs remote_device_identity_contract.mjs remote_transport.mjs; do
+for f in host-manager.mjs lifecycle.mjs server.mjs store.mjs workbench.mjs directory_project_admin.mjs directory_project_registry.mjs local_model_inventory.mjs local_model_inventory_admin.mjs native_model_qa_admin.mjs provider_account_admin.mjs remote_pairing.mjs remote_control.mjs remote_certificate.mjs remote_listener.mjs remote_store_bridge.mjs remote_store_bridge_v2.mjs remote_device_identity_registry.mjs remote_device_list_v2.mjs remote_device_identity_contract.mjs remote_transport.mjs; do
   cp "services/host/$f" "$helper/Contents/Resources/host/$f"
 done
 /usr/bin/xcrun swiftc -parse-as-library -O scripts/AxisHostLauncher.swift -o "$helper/Contents/MacOS/AxisHost"

@@ -1,6 +1,7 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import { tmpdir } from 'node:os';
 import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { AxisStore,Fault } from './store.mjs';
@@ -8,10 +9,25 @@ import { privateDirectory,privateFile,assertRuntimeFiles,acquireRuntimeLock,make
 import { createDirectoryProjectAdminGate } from './directory_project_admin.mjs';
 import { createLocalModelInventoryAdmin } from './local_model_inventory_admin.mjs';
 import { createNativeModelQAAdminGate } from './native_model_qa_admin.mjs';
+import { createProviderAccountAdminGate } from './provider_account_admin.mjs';
 import { createRemoteControlGate,executeRemoteControl } from './remote_control.mjs';
 import { readRemoteDeviceAuthorizationsV2 } from './remote_device_list_v2.mjs';
 import { createRemoteListenerManager } from './remote_listener.mjs';
 import { loadOrCreateRemoteCertificate } from './remote_certificate.mjs';
+// A trusted injection alone is insufficient: the server independently checks
+// disposable fixture path/identity before opening a host DB, then privately
+// associates that exact controller with the store and identity it created.
+const providerFixtureStarts=new WeakMap();
+function providerFixtureRoot(candidate){
+  try{
+    const root=fs.realpathSync.native(candidate),stat=fs.lstatSync(root);
+    if(!/^axis-provider-account-http-fixture-[A-Za-z0-9]{6}$/.test(path.basename(root))||
+       path.dirname(root)!==fs.realpathSync.native(tmpdir())||!stat.isDirectory()||
+       stat.uid!==process.getuid()||(stat.mode&0o777)!==0o700||fs.readdirSync(root).length!==0)return null;
+    return {root,dev:stat.dev,ino:stat.ino};
+  }catch{return null;}
+}
+const providerRuntimeDenied=()=>Object.assign(Error('Provider account fixture unavailable'),{code:'PROVIDER_FIXTURE_RUNTIME_DENIED'});
 const LIMIT=16*1024;
 async function body(req,{canonical=false}={}){
   if(!String(req.headers['content-type']??'').toLowerCase().startsWith('application/json'))throw new Fault(415,'json_required','Use application/json');
@@ -24,7 +40,7 @@ function reply(res,status,obj){
   res.writeHead(status,{'content-type':'application/json; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff'});
   res.end(JSON.stringify(obj));
 }
-export function createServer(storeOrProvider,{identity:identityProvider=()=>null,onStopBegin=()=>{},onStop=()=>{},remoteManager:remoteManagerProvider=null,remoteClock=Date.now,enableEnrollmentV2=false,directoryProjectAdmin=null,directoryClock=Date.now,localModelInventoryAdmin=null,nativeModelController=null,nativeModelClock=Date.now}={}){
+export function createServer(storeOrProvider,{identity:identityProvider=()=>null,onStopBegin=()=>{},onStop=()=>{},remoteManager:remoteManagerProvider=null,remoteClock=Date.now,enableEnrollmentV2=false,directoryProjectAdmin=null,directoryClock=Date.now,localModelInventoryAdmin=null,nativeModelController=null,nativeModelClock=Date.now,providerAccountController=null,providerAccountClock=Date.now}={}){
   if(typeof enableEnrollmentV2!=='boolean'||(enableEnrollmentV2&&typeof remoteManagerProvider!=='function'))throw TypeError('Invalid enrollment control configuration');
   if(directoryProjectAdmin!==null&&(typeof directoryProjectAdmin.dispatch!=='function'||typeof directoryProjectAdmin.close!=='function'))
     throw TypeError('Invalid directory project admin configuration');
@@ -54,6 +70,27 @@ export function createServer(storeOrProvider,{identity:identityProvider=()=>null
     nativeClose=nativeClose.catch(()=>console.error('Axis native QA shutdown could not be confirmed'));return nativeClose;
   };
   const nativeSupports=store=>!nativeClosed&&nativeModelController?.supportsStatus===true&&nativeModelController.supportsHost(store)===true;
+  // Default-off account control. The managed application and CLI never
+  // construct a provider controller, fixture, native vault or provider API.
+  if(providerAccountController!==null&&['dispatch','close','interrupt','supportsHost','validateStartRuntime'].some(k=>typeof providerAccountController[k]!=='function'))
+    throw TypeError('Invalid provider account controller');
+  const providerGate=createProviderAccountAdminGate({clock:providerAccountClock});let providerClosed=false,providerClose=null;
+  const closeProvider=()=>{
+    if(providerClosed||!providerAccountController)return providerClose;
+    providerClosed=true;
+    const bound=providerFixtureStarts.get(providerAccountController);
+    if(bound&&bound.server!==server)return providerClose;
+    providerFixtureStarts.delete(providerAccountController);
+    try{providerClose=Promise.resolve(providerAccountController.close());}
+    catch(error){providerClose=Promise.reject(error);}
+    providerClose=providerClose.catch(()=>console.error('Axis account control shutdown could not be confirmed'));return providerClose;
+  };
+  const providerSupports=store=>{
+    if(providerClosed||!providerAccountController)return false;
+    const bound=providerFixtureStarts.get(providerAccountController);
+    try{return !!bound&&bound.server===server&&bound.store===store&&bound.identity===identityProvider()&&
+      providerAccountController.supportsStatus===true&&providerAccountController.supportsHost(store)===true;}catch{return false;}
+  };
   const remoteGate=createRemoteControlGate({clock:remoteClock,enableEnrollmentV2});
   const server=http.createServer({requestTimeout:10000,headersTimeout:5000,maxHeaderSize:8192}, async(req,res)=>{
     try{
@@ -67,7 +104,35 @@ export function createServer(storeOrProvider,{identity:identityProvider=()=>null
       // Never sign an identity for a journal other than the actual open store.
       if(identity?.journalId!=null&&identity.journalId!==store.journalId)
         throw new Fault(503,'journal_identity_mismatch','Host journal identity could not be confirmed');
-      if(m==='GET'&&p==='/api/health')return reply(res,200,{ok:true,protocol:1,mode:'local-demo-marker',host:'127.0.0.1',capabilities:['workbench-v1','request-recovery-v1','history-v1',...(identity?['host-proof-v1']:[]),...(identity?.journalId?['journal-proof-v1']:[]),...(identity?.journalId&&remoteManagerProvider?['remote-control-v1',...(enableEnrollmentV2?['remote-control-v2','remote-device-list-v2']:[])]:[]),...(identity?.journalId&&!directoryClosed&&directoryProjectAdmin?.supportsStatus?['directory-project-status-v1',...(directoryProjectAdmin.supportsRegister?['directory-project-register-v1']:[])]:[]),...(identity?.journalId&&!inventoryClosed&&localModelInventoryAdmin?.supportsStatus?['local-model-inventory-v1']:[]),...(identity?.journalId&&nativeSupports(store)?['native-model-qa-v1']:[])]});
+      // Classify raw account namespace before normalized generic routes.
+      // No traversal/query alias may reach health, host stop or another path.
+      let rawAccountNamespace=false;
+      try{rawAccountNamespace=decodeURIComponent(req.url.split('?')[0]).startsWith('/api/host/provider-accounts');}catch{}
+      if(p.startsWith('/api/host/provider-accounts')||req.url.startsWith('/api/host/provider-accounts')||rawAccountNamespace){
+        const match=/^\/api\/host\/provider-accounts\/(status|begin|add|cancel|reauthorize|disable|revoke|refresh)$/.exec(req.url);
+        const countHeader=name=>req.rawHeaders.filter((_,i)=>i%2===0&&req.rawHeaders[i].toLowerCase()===name).length;
+        const denied=()=>{throw new Fault(403,'provider_account_denied','Verified local account authorization required');};
+        if(!providerSupports(store))throw new Fault(404,'not_found','Provider account control unavailable');
+        if(m!=='POST'||!match||match[0]!==req.url||!identity?.journalId||
+           req.socket.localAddress!=='127.0.0.1'||req.socket.remoteAddress!=='127.0.0.1'||req.socket.localPort!==identity.port||
+           req.headers.host!==`127.0.0.1:${identity.port}`||req.headers['x-axis-journal-id']!==store.journalId||
+           ['host','authorization','x-axis-journal-id','content-type','content-length'].some(k=>countHeader(k)!==1)||
+           ['origin','sec-fetch-site','proxy-authorization','expect','transfer-encoding'].some(k=>countHeader(k)!==0)||
+           req.headers['content-type']!=='application/json'||!/^([1-9][0-9]{0,3})$/.test(req.headers['content-length']??'')||
+           Number(req.headers['content-length'])>4096)denied();
+        const header=req.headers.authorization;if(typeof header!=='string'||header.length!==50||!header.startsWith('Bearer '))denied();
+        const data=await body(req,{canonical:true}),token=header.slice(7),action=match[1];
+        const isHostCurrent=()=>!providerClosed&&identityProvider()===identity&&(typeof storeOrProvider==='function'?storeOrProvider():storeOrProvider)===store;
+        const isRequestCurrent=()=>isHostCurrent()&&!req.aborted&&!res.destroyed;
+        if(!isRequestCurrent())denied();
+        const params=providerGate.authorize({token,identity,store,action,data});
+        const context={token,identity,store,action,params,isHostCurrent,isRequestCurrent};
+        res.once('close',()=>{if(!res.writableFinished)try{providerAccountController.interrupt(context);}catch{}});
+        const result=await providerAccountController.dispatch(context);
+        if(!isRequestCurrent())denied();
+        return reply(res,200,result);
+      }
+      if(m==='GET'&&p==='/api/health')return reply(res,200,{ok:true,protocol:1,mode:'local-demo-marker',host:'127.0.0.1',capabilities:['workbench-v1','request-recovery-v1','history-v1',...(identity?['host-proof-v1']:[]),...(identity?.journalId?['journal-proof-v1']:[]),...(identity?.journalId&&remoteManagerProvider?['remote-control-v1',...(enableEnrollmentV2?['remote-control-v2','remote-device-list-v2']:[])]:[]),...(identity?.journalId&&!directoryClosed&&directoryProjectAdmin?.supportsStatus?['directory-project-status-v1',...(directoryProjectAdmin.supportsRegister?['directory-project-register-v1']:[])]:[]),...(identity?.journalId&&!inventoryClosed&&localModelInventoryAdmin?.supportsStatus?['local-model-inventory-v1']:[]),...(identity?.journalId&&nativeSupports(store)?['native-model-qa-v1']:[]),...(identity?.journalId&&providerSupports(store)?['provider-account-fixture-v1']:[])]});
       if(m==='GET'&&p==='/api/host/identity'){
         if(!identity)throw new Fault(404,'not_found','Managed host identity unavailable');
         const nonce=url.searchParams.get('challenge');
@@ -85,6 +150,7 @@ export function createServer(storeOrProvider,{identity:identityProvider=()=>null
         closeDirectory();
         closeInventory();
         closeNative();
+        closeProvider();
         onStopBegin();
         let shutdownRequested=false;
         const shutdown=()=>{if(!shutdownRequested){shutdownRequested=true;onStop();}};
@@ -238,17 +304,18 @@ export function createServer(storeOrProvider,{identity:identityProvider=()=>null
   // Optional local controls release before server drain and remain unavailable
   // to in-flight requests. Directory registration is opt-in; managed model
   // inventory is inert until a separately authenticated explicit refresh.
-  if(directoryProjectAdmin||localModelInventoryAdmin||nativeModelController){
-    const closeControls=()=>{closeDirectory();closeInventory();closeNative();};
+  if(directoryProjectAdmin||localModelInventoryAdmin||nativeModelController||providerAccountController){
+    const closeControls=()=>{closeDirectory();closeInventory();closeNative();closeProvider();};
     const closeLocal=server.close.bind(server);
     server.close=(...args)=>{closeControls();return closeLocal(...args);};
     server.once('error',closeControls);
     server.once('close',closeControls);
   }
   Object.defineProperty(server,'nativeModelClose',{value:()=>nativeClose});
+  Object.defineProperty(server,'providerAccountClose',{value:()=>providerClose});
   return server;
 }
-export function start({runtimeDir,port=8788,instanceId,enableEnrollmentV2=false,localModelInventoryAdmin=undefined,nativeModelController=null,nativeModelClock=Date.now}){
+export function start({runtimeDir,port=8788,instanceId,enableEnrollmentV2=false,localModelInventoryAdmin=undefined,nativeModelController=null,nativeModelClock=Date.now,providerAccountController=null,providerAccountClock=Date.now}){
   if(typeof enableEnrollmentV2!=='boolean')throw new TypeError('Invalid enrollment control configuration');
   // Managed hosts advertise the read-only feature; construction is inert.
   // A test owner may inject a fixture controller or explicitly disable it;
@@ -290,34 +357,51 @@ export function start({runtimeDir,port=8788,instanceId,enableEnrollmentV2=false,
       remoteClose=remoteClose.catch(()=>console.error('Axis remote shutdown could not be confirmed'));
     }
   };
-  const server=createServer(()=>store,{identity:()=>identity,onStopBegin:beginClosing,onStop:()=>server.close(),remoteManager,enableEnrollmentV2,localModelInventoryAdmin:modelInventory,nativeModelController,nativeModelClock});
+  const server=createServer(()=>store,{identity:()=>identity,onStopBegin:beginClosing,onStop:()=>server.close(),remoteManager,enableEnrollmentV2,localModelInventoryAdmin:modelInventory,nativeModelController,nativeModelClock,providerAccountController,providerAccountClock});
   const closeLocal=server.close.bind(server);
   server.close=(...args)=>{beginClosing();return closeLocal(...args);};
   server.on('close',()=>{
     beginClosing();
     const finish=()=>{try{store?.close();}finally{lock?.release();server.emit('axis-closed');}};
-    const nativeClose=server.nativeModelClose();
-    if(!remoteClose&&!nativeClose){finish();return;}
+    const nativeClose=server.nativeModelClose(),providerClose=server.providerAccountClose();
+    if(!remoteClose&&!nativeClose&&!providerClose){finish();return;}
     // Keep SQLite and lock until optional owned listeners have drained.
-    Promise.allSettled([remoteClose,nativeClose]).finally(finish);
+    Promise.allSettled([remoteClose,nativeClose,providerClose]).finally(finish);
   });
   // Bind BEFORE touching runtime files; lock BEFORE token/DB migration.
   server.listen(port,'127.0.0.1',()=>{
     if(closing)return;
     try{
+      // An explicitly injected fixture cannot even open an existing or
+      // different host runtime. Check before privateDirectory/token/SQLite.
+      let fixtureRoot=null;
+      if(providerAccountController){
+        fixtureRoot=providerFixtureRoot(runtimeDir);
+        if(!fixtureRoot||providerAccountController.validateStartRuntime(runtimeDir)!==true)throw providerRuntimeDenied();
+        const again=providerFixtureRoot(runtimeDir);
+        if(!again||again.root!==fixtureRoot.root||again.dev!==fixtureRoot.dev||again.ino!==fixtureRoot.ino)throw providerRuntimeDenied();
+      }
       const dir=privateDirectory(runtimeDir);
+      if(fixtureRoot){
+        const s=fs.lstatSync(dir);
+        if(fs.realpathSync.native(dir)!==fixtureRoot.root||s.dev!==fixtureRoot.dev||s.ino!==fixtureRoot.ino)throw providerRuntimeDenied();
+      }
       runtime=dir;
       assertRuntimeFiles(dir);
       lock=acquireRuntimeLock(dir);
       assertRuntimeFiles(dir);
+      if(fixtureRoot&&fs.existsSync(path.join(dir,'axis.sqlite')))throw providerRuntimeDenied();
       const tokenPath=path.join(dir,'admin-token');
       try{fs.writeFileSync(tokenPath,randomBytes(32).toString('base64url')+'\n',{flag:'wx',mode:0o600});}
       catch(e){if(e.code!=='EEXIST')throw e;}
       privateFile(tokenPath,{restrict:true});
       const token=fs.readFileSync(tokenPath,'utf8').trim();
       if(!/^[A-Za-z0-9_-]{43}$/.test(token))throw Object.assign(Error('Invalid private token file'),{code:'INVALID_RUNTIME_TOKEN'});
+      if(providerAccountController&&fs.existsSync(path.join(dir,'axis.sqlite')))
+        throw providerRuntimeDenied();
       store=new AxisStore(path.join(dir,'axis.sqlite'),token);
       identity=makeHostIdentity(token,server.address().port,instanceId,store.journalId);
+      if(providerAccountController)providerFixtureStarts.set(providerAccountController,{server,store,identity});
       console.log('Axis local demo host: http://127.0.0.1:'+server.address().port+' (admin token stored privately in runtime directory)');
       server.emit('axis-ready');
     }catch(err){server.close();server.emit('error',err);}
