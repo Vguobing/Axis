@@ -11,18 +11,21 @@ node="$(command -v node)"
 "$node" -e 'if(Number(process.versions.node.split(".")[0])<24)process.exit(1)'
 helper="$app/Contents/Helpers/AxisHost.app"
 [[ ! -e "$helper" ]] || { echo "Refuse to overwrite existing helper" >&2; exit 1; }
+# Do not create or sign any helper until the staged parent and host source
+# agree exactly. Optional metadata is copied only from a verified parent seal.
+parent_metadata="$(python3 scripts/host-helper-version.py "$app" services/host/package.json)"
 mkdir -p "$helper/Contents/MacOS" "$helper/Contents/Resources/host"
 for f in host-manager.mjs lifecycle.mjs server.mjs store.mjs workbench.mjs directory_project_admin.mjs directory_project_registry.mjs local_model_inventory.mjs local_model_inventory_admin.mjs native_model_qa_admin.mjs provider_account_admin.mjs remote_pairing.mjs remote_control.mjs remote_certificate.mjs remote_listener.mjs remote_store_bridge.mjs remote_store_bridge_v2.mjs remote_device_identity_registry.mjs remote_device_list_v2.mjs remote_device_identity_contract.mjs remote_transport.mjs; do
   cp "services/host/$f" "$helper/Contents/Resources/host/$f"
 done
 /usr/bin/xcrun swiftc -parse-as-library -O scripts/AxisHostLauncher.swift -o "$helper/Contents/MacOS/AxisHost"
-python3 - "$helper/Contents/Info.plist" "$node" "$runtime" "$port" "$helper_id" <<'PY'
-import plistlib,sys
-dest,node,runtime,port,bundle=sys.argv[1:]
+python3 - "$helper/Contents/Info.plist" "$node" "$runtime" "$port" "$helper_id" "$parent_metadata" <<'PY'
+import json,plistlib,sys
+dest,node,runtime,port,bundle,metadata=sys.argv[1:]
 port=int(port)
 assert 1024<=port<=65535 and bundle.startswith("com.axis.local.")
 with open(dest,"wb") as f:
- plistlib.dump({"CFBundleExecutable":"AxisHost","CFBundleIdentifier":bundle,"CFBundleName":"Axis Host","CFBundlePackageType":"APPL","CFBundleVersion":"1","CFBundleShortVersionString":"0.1","LSUIElement":True,"AxisNodePath":node,"AxisRuntimePath":runtime,"AxisPort":port},f)
+ plistlib.dump({"CFBundleExecutable":"AxisHost","CFBundleIdentifier":bundle,"CFBundleName":"Axis Host","CFBundlePackageType":"APPL",**json.loads(metadata),"LSUIElement":True,"AxisNodePath":node,"AxisRuntimePath":runtime,"AxisPort":port},f)
 PY
 /usr/bin/codesign --force --sign - "$helper"
 # The generated Mac app is debug/ad hoc signed. Preserve its original sandbox

@@ -26,3 +26,5 @@
 - 合成验证：`bash scripts/native-build-info-test.sh`（只编译临时 Swift CLI）、`cd apps/axis_client && flutter --no-version-check test --no-pub test/build_info_test.dart`。实际 Mac/iPhone 安装与原生无障碍测试仍属独立门槛。
 
 更新清单候选补充：签名字段包含 `minOS`、`notesZh`、`notesEn`，每语言 4000 UTF-8 字节 / 1500 Unicode 标量以内的纯文本，拒控制字符和隐形方向控制。同一序号必须对应同一构建号 `0.0.N+N`，N≤999999999；`current` 仅当签名清单与实际安装包封装的源码修订也完全相同时成立，否则 `unknown`。不满足最低系统版本时 `unsupported`；已验证较新版本仅显示 `newer` 与说明，不提供自动下载安装。实际生产仍无可信发布者配置，默认为 `unconfigured`。`python3 scripts/verify-version-consistency.py` 仅检查源码版本一致性；可选 `--bundle-plist` 检查明确选择的生成包；`--release` 还核对公开标签对应源码修订和封装渠道，但不代表签名、发布或安装许可。测试 `node --test tests/version-consistency.test.mjs`。
+
+Mac 生成包的嵌入式 AxisHost helper 不再使用独立硬编码版本。包装前读取明确 staged parent Info.plist（包括 XML/binary）、校验 0.0.N / N 与 host package.json；不一致立即拒绝，未创建 helper。可选 source/channel 仅从原有严格校验成功的封包读取，绝不从当前 Git HEAD 猜测。参见 scripts/host-helper-version.py；这仍不是正式开发者签名或安装许可。
