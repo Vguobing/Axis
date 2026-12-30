@@ -31,6 +31,8 @@ class _FakeRemoteApi extends AxisApi {
       invites = 0,
       revokes = 0;
   Json? startedBinding;
+  List<Json>? records;
+  final revokedIds = <String>[];
   Object? statusError;
   Completer<Json>? pendingStart;
   @override
@@ -77,7 +79,7 @@ class _FakeRemoteApi extends AxisApi {
   @override
   Future<List<Json>> remoteDevices() async {
     deviceReads++;
-    return [device];
+    return records ?? [device];
   }
 
   @override
@@ -125,9 +127,17 @@ class _FakeRemoteApi extends AxisApi {
     required String deviceId,
     required bool confirm,
   }) async {
-    expect(deviceId, _actor);
     expect(confirm, isTrue);
     revokes++;
+    revokedIds.add(deviceId);
+    if (records != null) {
+      final index = records!.indexWhere((row) => row['id'] == deviceId);
+      expect(index, isNonNegative);
+      final updated = {...records![index], 'revokedAt': now};
+      records![index] = updated;
+      return updated;
+    }
+    expect(deviceId, _actor);
     revoked = true;
     return device;
   }
@@ -281,6 +291,92 @@ void main() {
             final png = await image.toByteData(format: ui.ImageByteFormat.png);
             await File(
               '$visualDir/qr-${english ? 'light-narrow' : 'dark-wide'}.png',
+            ).writeAsBytes(png!.buffer.asUint8List());
+          } finally {
+            image.dispose();
+          }
+        });
+        await _tap(tester, 'remote-done');
+      });
+    }
+  }
+
+  // Opt-in screenshots contain only synthetic authorization rows and never
+  // generate or reveal an invitation. The usual widget suite remains hermetic.
+  final recordsVisualDir = Platform.environment['AXIS_QA_DEVICE_RECORDS_DIR'];
+  if (recordsVisualDir != null) {
+    for (final english in [false, true]) {
+      testWidgets('synthetic authorization visual fixture $english', (
+        tester,
+      ) async {
+        final key = GlobalKey();
+        final api = _FakeRemoteApi()..active = true;
+        api.records = [
+          {...api.device, 'name': 'iPhone 15 Pro Max'},
+          {
+            ...api.device,
+            'id': 'remote-11234567-89ab-4cde-8fab-0123456789ac',
+            'name': 'iPhone 15 Pro Max',
+            'createdAt': api.now - 86500000,
+            'expiresAt': api.now - 100000,
+          },
+          {
+            ...api.device,
+            'id': 'remote-21234567-89ab-4cde-8fab-0123456789ad',
+            'name': 'iPhone 15 Pro Max',
+            'revokedAt': api.now,
+          },
+        ];
+        var theme = AxisTheme.create(
+          english ? Brightness.light : Brightness.dark,
+        );
+        await tester.runAsync(() async {
+          final font = File('/System/Library/Fonts/STHeiti Medium.ttc');
+          if (font.existsSync()) {
+            await (FontLoader(
+              'AxisRecordsQA',
+            )..addFont(font.readAsBytes().then(ByteData.sublistView))).load();
+            theme = theme.copyWith(
+              textTheme: theme.textTheme.apply(fontFamily: 'AxisRecordsQA'),
+              primaryTextTheme: theme.primaryTextTheme.apply(
+                fontFamily: 'AxisRecordsQA',
+              ),
+            );
+          }
+          final icons = File(
+            'build/macos/Build/Products/Debug/App.framework/Versions/A/Resources/flutter_assets/fonts/MaterialIcons-Regular.otf',
+          );
+          if (icons.existsSync()) {
+            await (FontLoader(
+              'MaterialIcons',
+            )..addFont(icons.readAsBytes().then(ByteData.sublistView))).load();
+          }
+        });
+        await _open(
+          tester,
+          api,
+          english: english,
+          size: english ? const Size(390, 680) : const Size(1000, 800),
+          captureKey: key,
+          qaTheme: theme,
+        );
+        await tester.ensureVisible(
+          _key(
+            'remote-record-status-remote-21234567-89ab-4cde-8fab-0123456789ad',
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(api.invites, 0);
+        expect(api.revokes, 0);
+        await tester.runAsync(() async {
+          final boundary =
+              key.currentContext!.findRenderObject()! as RenderRepaintBoundary;
+          final image = await boundary.toImage(pixelRatio: 1);
+          try {
+            final png = await image.toByteData(format: ui.ImageByteFormat.png);
+            await File(
+              '$recordsVisualDir/records-${english ? 'light-narrow' : 'dark-wide'}.png',
             ).writeAsBytes(png!.buffer.asUint8List());
           } finally {
             image.dispose();
@@ -613,7 +709,7 @@ void main() {
       await _tap(tester, 'remote-invite');
       expect(_key('remote-copy'), findsOneWidget);
       await _tap(tester, 'remote-revoke-$_actor');
-      expect(find.text('撤销此设备？'), findsOneWidget);
+      expect(find.text('撤销此授权？'), findsOneWidget);
       expect(api.revokes, 0);
       await tester.tap(find.text('取消'));
       await tester.pumpAndSettle();
@@ -621,7 +717,8 @@ void main() {
       await _tap(tester, 'remote-revoke-$_actor');
       await _tap(tester, 'remote-confirm');
       expect(api.revokes, 1);
-      expect(find.textContaining('已撤销'), findsOneWidget);
+      expect(find.text('已撤销 1'), findsOneWidget);
+      expect(find.text('已撤销'), findsOneWidget);
       expect(_key('remote-copy'), findsNothing);
       await _tap(tester, 'remote-invite');
       await _tap(tester, 'remote-stop');
@@ -632,6 +729,127 @@ void main() {
       expect(find.text('已关闭'), findsOneWidget);
       expect(_key('remote-copy'), findsNothing);
       expect(_key('remote-invite'), findsNothing);
+      await _tap(tester, 'remote-done');
+    },
+  );
+
+  testWidgets(
+    'same display names remain distinct, truthful records; revoke exact selected ID only',
+    (tester) async {
+      const second = 'remote-11234567-89ab-4cde-8fab-0123456789ab';
+      const third = 'remote-21234567-89ab-4cde-8fab-0123456789ac';
+      final api = _FakeRemoteApi()..active = true;
+      api.records = [
+        {...api.device, 'name': 'iPhone 15 Pro Max'},
+        {...api.device, 'id': second, 'name': 'iPhone 15 Pro Max'},
+        {
+          ...api.device,
+          'id': third,
+          'name': 'iPhone 15 Pro Max',
+          'createdAt': api.now - 86400000,
+          'expiresAt': api.now,
+        },
+      ];
+      await _open(tester, api, size: const Size(390, 560));
+      expect(find.text('手机授权记录'), findsOneWidget);
+      expect(find.text('共 3 条记录'), findsOneWidget);
+      expect(find.text('未过期 2'), findsOneWidget);
+      expect(find.text('已过期 1'), findsOneWidget);
+      expect(find.text('已撤销 0'), findsOneWidget);
+      expect(find.textContaining('记录数不等于手机数量'), findsOneWidget);
+      expect(find.textContaining('使用已保存授权重连'), findsOneWidget);
+      expect(find.text('iPhone 15 Pro Max'), findsNWidgets(3));
+      expect(find.text('记录 …6789ab · 第 1 条'), findsOneWidget);
+      expect(find.text('记录 …6789ab · 第 2 条'), findsOneWidget);
+      expect(find.textContaining('有记录尾号相同'), findsOneWidget);
+      expect(
+        find.textContaining(_actor),
+        findsNothing,
+        reason: 'full IDs stay hidden until explicit confirmation',
+      );
+      expect(find.textContaining(second), findsNothing);
+      expect(api.invites, 0);
+      expect(api.revokes, 0);
+      await _tap(tester, 'remote-revoke-$second');
+      expect(find.text('撤销此授权？'), findsOneWidget);
+      expect(find.textContaining('记录：$second'), findsOneWidget);
+      expect(find.textContaining('记录：$_actor'), findsNothing);
+      expect(api.revokes, 0);
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+      expect(api.revokes, 0);
+      await _tap(tester, 'remote-revoke-$second');
+      await _tap(tester, 'remote-confirm');
+      expect(api.revokedIds, [second]);
+      expect(find.text('共 3 条记录'), findsOneWidget);
+      expect(find.text('未过期 1'), findsOneWidget);
+      expect(find.text('已过期 1'), findsOneWidget);
+      expect(find.text('已撤销 1'), findsOneWidget);
+      expect(
+        tester.widget<Text>(_key('remote-record-status-$_actor')).data,
+        '未过期',
+      );
+      expect(
+        tester.widget<Text>(_key('remote-record-status-$second')).data,
+        '已撤销',
+      );
+      expect(
+        tester.widget<Text>(_key('remote-record-status-$third')).data,
+        '已过期',
+      );
+      expect(_key('remote-revoke-$second'), findsNothing);
+      expect(api.invites, 0);
+      expect(tester.takeException(), isNull);
+      await _tap(tester, 'remote-done');
+    },
+  );
+
+  testWidgets(
+    'narrow dialog wraps the complete model and expires a record without polling',
+    (tester) async {
+      final api = _FakeRemoteApi()..active = true;
+      final name = 'iPhone 15 Pro Max · ${'W' * 40}';
+      api.records = [
+        {
+          ...api.device,
+          'name': name,
+          'createdAt': api.now - 86399000,
+          'expiresAt': api.now + 1000,
+        },
+      ];
+      await _open(tester, api, english: true, size: const Size(320, 500));
+      expect(find.text('Phone authorization records'), findsOneWidget);
+      expect(find.text('1 record'), findsOneWidget);
+      expect(find.text('Unexpired 1'), findsOneWidget);
+      final label = _key('remote-record-name-$_actor');
+      await tester.ensureVisible(label);
+      await tester.pumpAndSettle();
+      final widget = tester.widget<Text>(label);
+      expect(widget.data, name);
+      expect(widget.maxLines, isNull);
+      expect(widget.softWrap, isTrue);
+      final text = tester.renderObject<RenderParagraph>(label);
+      expect(text.didExceedMaxLines, isFalse);
+      expect(
+        text.size.height,
+        greaterThan(30),
+        reason: 'full model/name occupies multiple lines at 320px',
+      );
+      final reads = api.deviceReads, statuses = api.statuses;
+      api.now += 1000;
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+      expect(find.text('Unexpired 0'), findsOneWidget);
+      expect(find.text('Expired 1'), findsOneWidget);
+      expect(
+        tester.widget<Text>(_key('remote-record-status-$_actor')).data,
+        'Expired',
+      );
+      expect(api.deviceReads, reads);
+      expect(api.statuses, statuses);
+      expect(api.invites, 0);
+      expect(api.revokes, 0);
+      expect(tester.takeException(), isNull);
       await _tap(tester, 'remote-done');
     },
   );

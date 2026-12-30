@@ -55,9 +55,15 @@ final class _InterfaceChoice {
 }
 
 final class _DeviceRow {
-  const _DeviceRow(this.id, this.name, this.expiresAt, this.revoked);
+  const _DeviceRow(
+    this.id,
+    this.name,
+    this.createdAt,
+    this.expiresAt,
+    this.revoked,
+  );
   final String id, name;
-  final int expiresAt;
+  final int createdAt, expiresAt;
   final bool revoked;
   String get suffix => id.substring(id.length - 6);
 }
@@ -125,6 +131,7 @@ class _AxisRemoteDevicesDialogState extends State<AxisRemoteDevicesDialog>
   int? _checkedAt;
   List<_InterfaceChoice> _interfaces = const [];
   List<_DeviceRow> _devices = const [];
+  int? _deviceStatusTime;
   String? _chosen;
   RemoteInvitation? _invitation;
   Timer? _tick, _qrExpiry;
@@ -184,7 +191,24 @@ class _AxisRemoteDevicesDialogState extends State<AxisRemoteDevicesDialog>
         if (_fresh || _invitation != null || _status != null) {
           setState(_connectionChanged);
         }
-      } else if (_invitation != null) {
+      } else {
+        // Rebuild the list when a record crosses its deadline, not every
+        // second. The local timer cannot establish a phone's live connection.
+        final now = _now;
+        final previous = _deviceStatusTime;
+        _deviceStatusTime = now;
+        final deviceExpiryChanged =
+            _fresh &&
+            previous != null &&
+            _devices.any(
+              (row) =>
+                  !row.revoked &&
+                  (row.expiresAt <= now) != (row.expiresAt <= previous),
+            );
+        if (_invitation == null) {
+          if (deviceExpiryChanged) setState(() {});
+          return;
+        }
         // Do not retain a credential beyond expiry or a moved clock.
         setState(() {
           if (!_invitation!.isLiveAt(_now)) {
@@ -311,7 +335,7 @@ class _AxisRemoteDevicesDialogState extends State<AxisRemoteDevicesDialog>
         (revoked != null && (revoked is! int || revoked < created))) {
       throw const FormatException('remote device');
     }
-    return _DeviceRow(id as String, name, expires, revoked != null);
+    return _DeviceRow(id as String, name, created, expires, revoked != null);
   }
 
   List<_DeviceRow> _parseDevices(List<Json> values) {
@@ -413,6 +437,7 @@ class _AxisRemoteDevicesDialogState extends State<AxisRemoteDevicesDialog>
     setState(() {
       _applyStatus(status);
       _devices = devices;
+      _deviceStatusTime = _now;
       _interfaces = interfaces;
       if (_selection == null) _chosen = null;
       if (_invitation != null && !_invitation!.isLiveAt(_now)) {
@@ -734,12 +759,12 @@ class _AxisRemoteDevicesDialogState extends State<AxisRemoteDevicesDialog>
   Future<void> _revoke(_DeviceRow device) async {
     if (!_canMutate || device.revoked) return;
     final ok = await _confirm(
-      tr('撤销此设备？', 'Revoke this device?'),
+      tr('撤销此授权？', 'Revoke this authorization?'),
       tr(
-        '${device.name} · …${device.suffix}\n撤销后该设备立即失去访问权限，再使用需重新配对。',
-        '${device.name} · …${device.suffix}\nRevocation removes this device’s access immediately. Pair again to reconnect.',
+        '${device.name}\n记录：${device.id}\n授权于 ${_dateLabel(device.createdAt)}\n\n仅撤销这一条授权，使用该授权的设备将立即失去访问权限；其他记录不受影响。',
+        '${device.name}\nRecord: ${device.id}\nIssued ${_dateLabel(device.createdAt)}\n\nOnly this authorization is revoked. A device using it loses access immediately; other records are unchanged.',
       ),
-      tr('撤销设备', 'Revoke device'),
+      tr('撤销授权', 'Revoke authorization'),
     );
     if (!ok || !_canMutate) return;
     setState(() => _invitation = null);
@@ -996,6 +1021,13 @@ class _AxisRemoteDevicesDialogState extends State<AxisRemoteDevicesDialog>
         const SizedBox(height: 5),
         _small(
           tr(
+            '已配对的手机，先尝试使用已保存授权重连。仅在新增设备或需要重新授权时生成邀请。',
+            'Already paired? Try reconnecting with saved authorization first. Generate an invite only for a new device or renewed authorization.',
+          ),
+        ),
+        const SizedBox(height: 4),
+        _small(
+          tr(
             '一次性邀请，5 分钟内使用。生成新邀请会使旧邀请失效。',
             'Single-use invite, valid for 5 minutes. Generating a new invite invalidates the old one.',
           ),
@@ -1102,56 +1134,161 @@ class _AxisRemoteDevicesDialogState extends State<AxisRemoteDevicesDialog>
     );
   }
 
-  Widget _deviceList() {
+  String _dateLabel(int millis) {
+    final local = DateTime.fromMillisecondsSinceEpoch(millis);
+    String pad(int n) => n.toString().padLeft(2, '0');
+    return '${local.year}-${pad(local.month)}-${pad(local.day)} '
+        '${pad(local.hour)}:${pad(local.minute)}:${pad(local.second)}';
+  }
+
+  Widget _deviceRecord(_DeviceRow row, int now, int? collisionPosition) {
     final colors = Theme.of(context).colorScheme;
+    final expired = row.expiresAt <= now;
+    final status = row.revoked
+        ? tr('已撤销', 'Revoked')
+        : expired
+        ? tr('已过期', 'Expired')
+        : tr('未过期', 'Unexpired');
+    // Do not expose the full record identifier in the list. Where suffixes
+    // collide, preserve every row and display its position. Revocation's
+    // explicit confirmation identifies the exact full record.
+    final reference = collisionPosition == null
+        ? '…${row.suffix}'
+        : tr(
+            '…${row.suffix} · 第 $collisionPosition 条',
+            '…${row.suffix} · Row $collisionPosition',
+          );
+    return Padding(
+      key: ValueKey('remote-record-${row.id}'),
+      padding: const EdgeInsets.symmetric(vertical: 9),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(top: 3),
+            child: Icon(
+              Icons.phone_iphone,
+              size: 20,
+              color: colors.onSurfaceVariant,
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  row.name,
+                  key: ValueKey('remote-record-name-${row.id}'),
+                  softWrap: true,
+                  style: Theme.of(context).textTheme.bodyMedium
+                      ?.copyWith(fontWeight: FontWeight.w600),
+                ),
+                const SizedBox(height: 3),
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 3,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      status,
+                      key: ValueKey('remote-record-status-${row.id}'),
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: row.revoked || expired
+                            ? colors.onSurfaceVariant
+                            : colors.primary,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    _small(tr('记录 $reference', 'Record $reference')),
+                  ],
+                ),
+                _small(
+                  tr(
+                    '授权于 ${_dateLabel(row.createdAt)}',
+                    'Issued ${_dateLabel(row.createdAt)}',
+                  ),
+                ),
+                _small(
+                  tr(
+                    '到期于 ${_dateLabel(row.expiresAt)}',
+                    'Expires ${_dateLabel(row.expiresAt)}',
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (!row.revoked)
+            TextButton(
+              key: ValueKey('remote-revoke-${row.id}'),
+              onPressed: _canMutate ? () => _revoke(row) : null,
+              style: TextButton.styleFrom(foregroundColor: colors.error),
+              child: Text(tr('撤销', 'Revoke')),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _deviceList() {
+    final now = _now;
+    final revoked = _devices.where((row) => row.revoked).length;
+    final expired = _devices
+        .where((row) => !row.revoked && row.expiresAt <= now)
+        .length;
+    final unexpired = _devices.length - revoked - expired;
+    final suffixCounts = <String, int>{};
+    for (final row in _devices) {
+      suffixCounts.update(row.suffix, (count) => count + 1, ifAbsent: () => 1);
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        _section(tr('已配对设备', 'Paired devices')),
+        _section(tr('手机授权记录', 'Phone authorization records')),
         const SizedBox(height: 5),
         if (!_fresh)
-          _small(tr('刷新后才可管理设备。', 'Refresh before managing devices.'))
+          _small(tr('刷新后才可管理授权记录。', 'Refresh before managing authorizations.'))
         else if (_devices.isEmpty)
-          _small(tr('还没有远程设备。', 'No remote devices yet.'))
+          _small(tr('还没有远程授权记录。', 'No remote authorization records yet.'))
         else ...[
+          Wrap(
+            spacing: 12,
+            runSpacing: 4,
+            children: [
+              _small(
+                tr(
+                  '共 ${_devices.length} 条记录',
+                  _devices.length == 1
+                      ? '1 record'
+                      : '${_devices.length} records',
+                ),
+              ),
+              _small(tr('未过期 $unexpired', 'Unexpired $unexpired')),
+              _small(tr('已过期 $expired', 'Expired $expired')),
+              _small(tr('已撤销 $revoked', 'Revoked $revoked')),
+            ],
+          ),
+          const SizedBox(height: 4),
+          _small(
+            tr(
+              '记录数不等于手机数量。同名记录不一定来自同一部手机；未过期不代表在线。',
+              'Record count is not phone count. Matching names do not establish device identity; unexpired does not mean online.',
+            ),
+          ),
+          if (suffixCounts.values.any((count) => count > 1))
+            _small(
+              tr(
+                '有记录尾号相同；请在撤销确认中核对完整记录标识。',
+                'Some record suffixes match; check the full identifier in the revoke confirmation.',
+              ),
+            ),
+          const SizedBox(height: 4),
           for (var i = 0; i < _devices.length; i++) ...[
             if (i > 0) const Divider(height: 1),
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 6),
-              child: Row(
-                children: [
-                  const Icon(Icons.phone_iphone, size: 20),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          _devices[i].name,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        _small(
-                          '…${_devices[i].suffix} · ${_devices[i].revoked
-                              ? tr('已撤销', 'Revoked')
-                              : _devices[i].expiresAt <= _now
-                              ? tr('已过期', 'Expired')
-                              : tr('授权未过期', 'Enrollment unexpired')}',
-                        ),
-                      ],
-                    ),
-                  ),
-                  if (!_devices[i].revoked)
-                    TextButton(
-                      key: ValueKey('remote-revoke-${_devices[i].id}'),
-                      onPressed: _canMutate ? () => _revoke(_devices[i]) : null,
-                      style: TextButton.styleFrom(
-                        foregroundColor: colors.error,
-                      ),
-                      child: Text(tr('撤销', 'Revoke')),
-                    ),
-                ],
-              ),
+            _deviceRecord(
+              _devices[i],
+              now,
+              suffixCounts[_devices[i].suffix]! > 1 ? i + 1 : null,
             ),
           ],
         ],
