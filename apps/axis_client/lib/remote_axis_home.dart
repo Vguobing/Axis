@@ -5,6 +5,7 @@ import 'dart:convert';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'approval_presentation.dart';
 import 'axis_api.dart' show Json, newDecisionId, AxisHistoryPage, AxisApiError;
 import 'mutation_recovery.dart';
 import 'native_remote_wire.dart';
@@ -1176,7 +1177,7 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
       choice == 'approve'
           ? tr('确认批准', 'Confirm approval')
           : tr('确认拒绝', 'Confirm rejection'),
-      '${a['title'] as String}\n\n${a['description'] as String}\n\n${tr('目标：', 'Target: ')}$target\n${tr('版本：', 'Revision: ')}$rev\n${tr('校验值：', 'Digest: ')}$digest\n\n${tr('仅处理此演练请求，不调用 AI 或运行命令。', 'Only this demo request; no AI calls or commands.')}',
+      '${approvalTitleForDisplay(a, widget.english)}\n\n${approvalDescriptionForDisplay(a, widget.english)}\n\n${tr('目标：', 'Target: ')}$target\n${tr('版本：', 'Revision: ')}$rev\n${tr('校验值：', 'Digest: ')}$digest\n\n${tr('仅处理此明确的本地记录请求，不调用 AI 或运行命令。', 'Only this exact local record request; no AI calls or commands.')}',
       tr('确认', 'Confirm'),
     );
     if (!confirm || !_current(epoch) || !_canWrite) return;
@@ -1388,11 +1389,11 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
             Text(status, style: Theme.of(context).textTheme.labelMedium),
             const SizedBox(height: 6),
             Text(
-              a['title'] as String,
+              approvalTitleForDisplay(a, widget.english),
               style: Theme.of(context).textTheme.titleSmall,
             ),
             const SizedBox(height: 6),
-            Text(a['description'] as String),
+            Text(approvalDescriptionForDisplay(a, widget.english)),
             if (a['status'] == 'pending' && !unresolved)
               Padding(
                 padding: const EdgeInsets.only(top: 10),
@@ -1901,8 +1902,10 @@ class _OriginalRetryDialogState extends State<_OriginalRetryDialog> {
                 ),
               ),
             ] else ...[
-              Text(widget.action?['title']?.toString() ?? ''),
-              Text(widget.action?['description']?.toString() ?? ''),
+              Text(approvalTitleForDisplay(widget.action, widget.english)),
+              Text(
+                approvalDescriptionForDisplay(widget.action, widget.english),
+              ),
               const SizedBox(height: 8),
               Text(tr('原选择：', 'Original choice: ') + choice),
               Text(tr('请求目标：', 'Target: ') + entry.target),

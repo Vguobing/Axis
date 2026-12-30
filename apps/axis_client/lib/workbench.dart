@@ -15,6 +15,7 @@ import 'provider_usage_bar.dart';
 import 'mutation_recovery.dart';
 import 'text_input_shortcut_policy.dart';
 import 'workspace_layout.dart';
+import 'workspace_settings.dart';
 
 typedef CreateProject = Future<MutationOutcome<String>> Function(
   String name,
@@ -80,6 +81,7 @@ class AxisWorkbench extends StatefulWidget {
     this.onPreferences,
     this.onRecoverHost,
     this.layoutStore,
+    this.workspaceSettings,
     this.localModelStatus,
     required this.approvalTile,
   });
@@ -108,6 +110,7 @@ class AxisWorkbench extends StatefulWidget {
       onRemoteDevices,
       onExportConversation;
   final WorkspaceLayoutStore? layoutStore;
+  final WorkspaceSettingsController? workspaceSettings;
   final LocalModelStatusController? localModelStatus;
   final Widget Function(Json) approvalTile;
   @override
@@ -139,7 +142,70 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
     return store == null ? null : serializedWorkspaceLayoutStore(store);
   }
 
+  double _settingsWidth = 0;
   bool _focusMode = false;
+  WorkspaceSettingsSnapshot _settingsSnapshot() {
+    final desktop = _settingsWidth >= WorkspaceLayout.desktopBreakpoint;
+    final wide = _settingsWidth >= WorkspaceLayout.wideBreakpoint;
+    final unlocked = !localBusy && !locked && !widget.busy;
+    return (
+      scope: (
+        host: widget.host,
+        device: widget.deviceName,
+        history: widget.historyScope,
+      ),
+      layoutAvailable: desktop || widget.integratedMacChrome,
+      sidebarsAvailable: desktop,
+      projectsVisible: leftOpen,
+      approvalsVisible: wide ? rightOpen : tab == 2,
+      focusActive: _focusMode,
+      layoutStorageFailed: _layoutStorageFailed,
+      devicesVisible: widget.onRemoteDevices != null,
+      devicesEnabled:
+          unlocked &&
+          widget.fresh &&
+          widget.admin &&
+          widget.onRemoteDevices != null,
+      developerVisible: widget.showDeveloperTools,
+      developerEnabled: unlocked && widget.showDeveloperTools,
+    );
+  }
+
+  void _attachWorkspaceSettings() => widget.workspaceSettings?.attach(
+    this,
+    _settingsSnapshot,
+    _applyLayoutSetting,
+    _openSettingsDestination,
+  );
+  void _applyLayoutSetting(WorkspaceLayoutSetting action) {
+    if (!mounted) return;
+    final state = _settingsSnapshot();
+    if (!state.layoutAvailable) return;
+    switch (action) {
+      case WorkspaceLayoutSetting.projects:
+        if (state.sidebarsAvailable) _toggleLeft();
+      case WorkspaceLayoutSetting.approvals:
+        if (state.sidebarsAvailable) {
+          _toggleRight(_settingsWidth >= WorkspaceLayout.wideBreakpoint);
+        }
+      case WorkspaceLayoutSetting.focus:
+        _chooseLayoutAction(_WorkspaceLayoutAction.focus);
+      case WorkspaceLayoutSetting.reset:
+        _chooseLayoutAction(_WorkspaceLayoutAction.reset);
+    }
+  }
+
+  void _openSettingsDestination(WorkspaceSettingsDestination destination) {
+    if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+    final state = _settingsSnapshot();
+    switch (destination) {
+      case WorkspaceSettingsDestination.devices:
+        if (state.devicesEnabled) widget.onRemoteDevices?.call();
+      case WorkspaceSettingsDestination.developer:
+        if (state.developerEnabled) widget.onDeveloper();
+    }
+  }
+
   int? _focusReturnTab;
   int _layoutGeneration = 0;
   int _saveGeneration = 0;
@@ -860,15 +926,29 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
       sessions.where((s) => s['projectId'] == chosenProject).toList();
   bool get showConversation =>
       selectedSession != null && selectedSession!['projectId'] == chosenProject;
-  String projectTitle(Json p) => p['id'] == 'axis-demo'
-      ? tr('Axis · 本地演练', 'Axis · Local demo')
+  String projectTitle(Json p) =>
+      p['id'] == 'axis-demo' && p['name'] == 'Axis · 本地演练'
+      ? tr('Axis 工作区', 'Axis workspace')
       : p['name'].toString();
-  String sessionTitle(Json s) => widget.english && s['title'] == '第一条演练会话'
-      ? 'First demo conversation'
+  // The current host seeds one immutable default session in axis-demo. Never
+  // alias a user-created matching name, duplicate, or arbitrary project.
+  String sessionTitle(Json s) =>
+      s['projectId'] == 'axis-demo' &&
+          s['title'] == '第一条演练会话' &&
+          sessions
+                  .where(
+                    (row) =>
+                        row['projectId'] == 'axis-demo' &&
+                        row['title'] == '第一条演练会话',
+                  )
+                  .length ==
+              1
+      ? tr('第一条会话', 'First conversation')
       : s['title'].toString();
   @override
   void initState() {
     super.initState();
+    _attachWorkspaceSettings();
     draftSession = selected;
     messageScroll.addListener(_scheduleLatestPosition);
     if (widget.integratedMacChrome) {
@@ -886,6 +966,10 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
   @override
   void didUpdateWidget(covariant AxisWorkbench oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.workspaceSettings != widget.workspaceSettings) {
+      oldWidget.workspaceSettings?.detach(this);
+      _attachWorkspaceSettings();
+    }
     final changedSession =
         widget.data['selectedSessionId'] != oldWidget.data['selectedSessionId'];
     final oldMessages = (oldWidget.data['messages'] as List? ?? []);
@@ -942,6 +1026,7 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
 
   @override
   void dispose() {
+    widget.workspaceSettings?.detach(this);
     _firstUseWindow?.cancel();
     composerFocus.removeListener(_markEditorFocus);
     searchFocus.removeListener(_markEditorFocus);
@@ -1021,8 +1106,8 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
       final draftKey = (kind: kind, parent: parent);
       final value = await askName(
         kind == 'project'
-            ? tr('新建演练项目', 'New demo project')
-            : tr('新建演练会话', 'New demo conversation'),
+            ? tr('新建项目', 'New project')
+            : tr('新建会话', 'New conversation'),
         kind == 'project'
             ? tr('例如：我的开发练习', 'e.g. My coding practice')
             : tr('例如：检查项目结构', 'e.g. Review project structure'),
@@ -1411,7 +1496,7 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
       key: ValueKey(project ? 'create-demo-project' : 'create-demo-session'),
       icon: Icons.add,
       tooltip: project
-          ? tr('新建演练项目', 'New demo project')
+          ? tr('新建项目', 'New project')
           : tr('新建会话', 'New conversation'),
       action: canCreateKind(kind) ? () => create(kind) : null,
       desktop: desktop,
@@ -1729,13 +1814,21 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
       };
       if (concise != null) return concise;
     }
-    if (!widget.english || role == 'user') return body;
-    // Preserve previously supported exact bilingual approval displays.
+    if (role != 'system') return body;
+    // Exact known safety records retain the complete substantive boundary.
     return switch (body) {
-      '主机提出一项演练审批：保存无害数据库标记。需要你明确批准或拒绝；不会操作任何真实文件。' => 'Host requested a demo approval for a harmless database marker. No real files will be changed.',
-      '演练审批已批准：主机保存了一条无害数据库标记（1 次）。' =>
-        'Demo approved: exactly one harmless database marker was stored.',
-      '演练审批已拒绝：未保存标记（0 次）。' => 'Demo rejected: no marker was stored.',
+      '主机提出一项演练审批：保存无害数据库标记。需要你明确批准或拒绝；不会操作任何真实文件。' => tr(
+        '主机提出一项审批：保存无害数据库标记。需要你明确批准或拒绝；不会操作任何真实文件。',
+        'Host requested approval for a harmless database marker. Explicit approval or rejection is required. No real files will be changed.',
+      ),
+      '演练审批已批准：主机保存了一条无害数据库标记（1 次）。' => tr(
+        '审批已批准：主机保存了一条无害数据库标记（1 次）。',
+        'Approved: exactly one harmless database marker was stored.',
+      ),
+      '演练审批已拒绝：未保存标记（0 次）。' => tr(
+        '审批已拒绝：未保存标记（0 次）。',
+        'Rejected: no marker was stored.',
+      ),
       _ => body,
     };
   }
@@ -1784,7 +1877,7 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
         ? tr('我 / 授权设备', 'You / paired device')
         : system
         ? tr('主机事件', 'Host event')
-        : tr('固定回执', 'Scripted reply');
+        : tr('系统回执', 'System receipt');
     final muted = type.labelSmall?.copyWith(color: colors.onSurfaceVariant);
     return Align(
       alignment: user ? Alignment.centerRight : Alignment.centerLeft,
@@ -2173,8 +2266,8 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
               const SizedBox(height: 8),
               Text(
                 tr(
-                  '选择项目与会话，或创建新的演练会话。',
-                  'Choose a project and conversation, or create a demo chat.',
+                  '选择项目与会话，或创建新的会话。',
+                  'Choose a project and conversation, or create a chat.',
                 ),
                 textAlign: TextAlign.center,
                 style: type.bodyMedium?.copyWith(
@@ -2505,7 +2598,7 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
     Widget approvalControl(bool short) {
       final fullLabel = pendingApproval != null
           ? tr('重试原审批请求', 'Retry approval request')
-          : tr('创建演练审批', 'Create demo approval');
+          : tr('创建审批', 'Create approval');
       final button = TextButton.icon(
         style: compactTextStyle(desktop: desktop).merge(
           TextButton.styleFrom(
@@ -2642,8 +2735,8 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
         ? tr('审批与结果跟随当前会话。', 'Approvals follow the selected conversation.')
         : scoped.isEmpty
         ? tr(
-            '创建演练审批后，原请求和处理结果会显示在这里。',
-            'Demo requests and their results appear here.',
+            '创建审批后，原请求和处理结果会显示在这里。',
+            'Approval requests and their results appear here.',
           )
         : tr('在「全部」查看已有的审批结果。', 'Open All to see recorded results.');
     return ColoredBox(
@@ -2807,15 +2900,15 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
   Widget _demoMode({required bool shortChrome, bool narrowPhone = false}) =>
       Tooltip(
         message: tr(
-          '本地演练：未调用 AI 模型，不运行命令，不读取工程文件。外部额度未查询。',
-          'Local demo: no AI model calls, commands or project file access. External quotas not queried.',
+          '本机记录：固定回执，不接入真实模型、命令或工程文件。',
+          'Local records: scripted replies; no live model, command or project file connection.',
         ),
         child: Text(
           shortChrome
-              ? tr('本地演练', 'Local demo')
+              ? tr('本机记录', 'Local records')
               : narrowPhone
-              ? tr('演练 · 无 AI', 'Demo · no AI')
-              : tr('本地演练 · 未调用 AI', 'Local demo · no AI'),
+              ? tr('本机记录', 'Local records')
+              : tr('本机记录', 'Local records'),
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
           style: type.labelSmall?.copyWith(color: colors.onSurfaceVariant),
@@ -2844,13 +2937,6 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
           )
         : null;
     final busy = localBusy || locked;
-    final layoutIcon = Icon(
-      _focusMode
-          ? Icons.center_focus_strong
-          : Icons.dashboard_customize_outlined,
-      size: 17,
-      color: _focusMode ? colors.primary : null,
-    );
     return Material(
       key: const ValueKey('axis-workspace-toolbar'),
       color: compactChrome ? chromeSurface : colors.surfaceContainerLow,
@@ -2975,55 +3061,6 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
                   ),
                 ),
               ),
-            if (desktop || integrated)
-              PopupMenuButton<_WorkspaceLayoutAction>(
-                key: const ValueKey('axis-workspace-layout-menu'),
-                tooltip: tr('工作区布局', 'Workspace layout'),
-                padding: integrated ? EdgeInsets.zero : const EdgeInsets.all(6),
-                style: menuIconStyle,
-                icon: wide ? null : layoutIcon,
-                onSelected: _chooseLayoutAction,
-                itemBuilder: (_) => [
-                  PopupMenuItem(
-                    value: _WorkspaceLayoutAction.focus,
-                    child: Text(
-                      _focusMode
-                          ? tr('退出专注模式', 'Exit focus mode')
-                          : tr('进入专注模式', 'Enter focus mode'),
-                    ),
-                  ),
-                  PopupMenuItem(
-                    value: _WorkspaceLayoutAction.reset,
-                    child: Text(tr('恢复默认布局', 'Restore default layout')),
-                  ),
-                  if (_layoutStorageFailed)
-                    PopupMenuItem(
-                      enabled: false,
-                      child: Text(
-                        tr('布局偏好暂无法保存', 'Layout preferences unavailable'),
-                      ),
-                    ),
-                ],
-                // Wide desktop has a visible name, not a mystery icon.
-                child: wide
-                    ? Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 6,
-                          vertical: 7,
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            layoutIcon,
-                            const SizedBox(width: 5),
-                            Text(tr('布局', 'Layout'), style: type.labelMedium),
-                            const SizedBox(width: 2),
-                            const Icon(Icons.expand_more, size: 14),
-                          ],
-                        ),
-                      )
-                    : null,
-              ),
             if (wide) ...[
               const SizedBox(width: 4),
               Container(width: 1, height: 18, color: colors.outlineVariant),
@@ -3042,9 +3079,7 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
               icon: Icons.refresh,
               desktop: compactChrome,
             ),
-            if (widget.showDeveloperTools ||
-                widget.onRemoteDevices != null ||
-                widget.onExportConversation != null)
+            if (widget.onExportConversation != null)
               PopupMenuButton<String>(
                 key: const ValueKey('axis-workspace-more-menu'),
                 tooltip: tr('更多操作', 'More actions'),
@@ -3072,16 +3107,6 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
                     }
                     return;
                   }
-                  // Recheck the current lock: a request may have become
-                  // uncertain while the overflow menu was open.
-                  if (!localBusy && !locked) {
-                    if (value == 'developer' && widget.showDeveloperTools) {
-                      widget.onDeveloper();
-                    }
-                    if (value == 'remote-devices') {
-                      widget.onRemoteDevices?.call();
-                    }
-                  }
                 },
                 itemBuilder: (_) => [
                   if (widget.onExportConversation != null)
@@ -3103,36 +3128,6 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
                             ),
                           ],
                         ),
-                      ),
-                    ),
-                  if (widget.onRemoteDevices != null)
-                    PopupMenuItem<String>(
-                      key: const ValueKey('axis-workspace-remote-devices-item'),
-                      value: 'remote-devices',
-                      enabled: !busy,
-                      child: Row(
-                        children: [
-                          const Icon(Icons.devices_outlined, size: 17),
-                          const SizedBox(width: 10),
-                          Flexible(child: Text(tr('手机与设备', 'Phone & devices'))),
-                        ],
-                      ),
-                    ),
-                  if (widget.showDeveloperTools)
-                    PopupMenuItem(
-                      key: const ValueKey('axis-workspace-developer-item'),
-                      value: 'developer',
-                      enabled: !busy,
-                      child: Row(
-                        children: [
-                          const Icon(Icons.lan_outlined, size: 17),
-                          const SizedBox(width: 10),
-                          Flexible(
-                            child: Text(
-                              tr('连接与开发者工具', 'Connection & developer tools'),
-                            ),
-                          ),
-                        ],
                       ),
                     ),
                   if (busy)
@@ -3411,6 +3406,27 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
       return KeyEventResult.handled;
     }
     if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    // Layout shortcuts are app-local, not global, and never steal a text
+    // editor or IME composition. Existing direct pane controls remain.
+    if (!composerFocus.hasFocus &&
+        !searchFocus.hasFocus &&
+        _settingsSnapshot().layoutAvailable) {
+      for (final (key, setting) in [
+        (LogicalKeyboardKey.digit1, WorkspaceLayoutSetting.projects),
+        (LogicalKeyboardKey.digit2, WorkspaceLayoutSetting.approvals),
+        (LogicalKeyboardKey.digit3, WorkspaceLayoutSetting.focus),
+      ]) {
+        if (SingleActivator(
+          key,
+          meta: true,
+          alt: true,
+          includeRepeats: false,
+        ).accepts(event, keyboard)) {
+          _applyLayoutSetting(setting);
+          return KeyEventResult.handled;
+        }
+      }
+    }
     if (searchFocus.hasFocus &&
         searchController.text.isNotEmpty &&
         const SingleActivator(
@@ -3454,6 +3470,15 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
           builder: (ctx, c) {
             // The toolbar and pane layout use the same actual allocated width,
             // not screen size (which may be larger than this workbench).
+            _settingsWidth = c.maxWidth;
+            final settings = widget.workspaceSettings;
+            if (settings != null) {
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (mounted && widget.workspaceSettings == settings) {
+                  settings.refresh(this);
+                }
+              });
+            }
             final geometry = _layout.resolve(c.maxWidth, focus: _focusMode);
             final noKeyboard = MediaQuery.viewInsetsOf(context).bottom == 0;
             final desktopUtilities =

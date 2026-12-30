@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'axis_api.dart';
+import 'approval_presentation.dart';
 import 'axis_theme.dart';
 import 'conversation_export.dart';
 import 'conversation_export_flow.dart';
@@ -19,6 +20,7 @@ import 'preferences.dart';
 import 'remote_axis_home.dart';
 import 'remote_devices_dialog.dart';
 import 'workbench.dart';
+import 'workspace_settings.dart';
 
 void main() => runApp(
   AxisApp(integratedMacChrome: Platform.isMacOS, remoteMobile: Platform.isIOS),
@@ -248,6 +250,7 @@ class _AxisHomeState extends State<AxisHome> {
       remoteDevicesOpen = false;
   int syncGeneration = 0;
   final localModels = LocalModelStatusController();
+  final workspaceSettings = WorkspaceSettingsController();
   static const _nativeExport = NativeConversationSavePlatform();
   _LocalExportScope? _nativeExportScope;
   int _nativeExportEpoch = 0;
@@ -406,8 +409,8 @@ class _AxisHomeState extends State<AxisHome> {
     if (scope == null || outbox.store == null) {
       outbox.reset();
       outboxIssue(
-        '此主机或设备未提供已验证的持久恢复能力，当前仅可查看演练记录。请使用新版本机主机。',
-        'Verified durable recovery is unavailable on this host or device. View demo records only; use the updated local host.',
+        '此主机或设备未提供已验证的持久恢复能力，当前仅可查看本机记录。请使用新版本机主机。',
+        'Verified durable recovery is unavailable on this host or device. View local records only; use the updated local host.',
       );
       return;
     }
@@ -789,7 +792,7 @@ class _AxisHomeState extends State<AxisHome> {
     }
     preferencesOpen = true;
     try {
-      await showDialog<void>(
+      final launch = await showDialog<WorkspaceSettingsLaunch>(
         context: context,
         builder: (_) => AxisPreferences(
           english: widget.english,
@@ -800,8 +803,23 @@ class _AxisHomeState extends State<AxisHome> {
           storageFailed: widget.appearanceStorageFailed,
           appearanceListenable: widget.appearanceListenable,
           appearanceFailureListenable: widget.appearanceFailureListenable,
+          workspaceSettings: workspaceSettings,
         ),
       );
+      if (launch != null && mounted) {
+        if (!workspaceSettings.launch(launch)) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                tr(
+                  '工作区状态已变化，请核实后重新打开设置。',
+                  'Workspace changed. Verify it, then reopen Settings.',
+                ),
+              ),
+            ),
+          );
+        }
+      }
     } finally {
       preferencesOpen = false;
     }
@@ -923,6 +941,7 @@ class _AxisHomeState extends State<AxisHome> {
   void dispose() {
     timer?.cancel();
     localModels.dispose();
+    workspaceSettings.dispose();
     _invalidateNativeExport();
     if (Platform.isMacOS) preferencesChannel.setMethodCallHandler(null);
     api?.close();
@@ -956,7 +975,10 @@ class _AxisHomeState extends State<AxisHome> {
                         '主机身份未通过验证。没有发送令牌，请启动新版天枢主机后重试。',
                         'Host identity could not be verified. No token was sent. Start the updated host and retry.',
                       )
-                    : e.message)
+                    : tr(
+                        '未能确认请求结果，请先核实连接与原请求状态。',
+                        'Request outcome unconfirmed. Verify the connection and original request state first.',
+                      ))
               : tr(
                   '连接或请求失败，状态未知。请重新同步，不要盲目重试。',
                   'Request failed; state unknown. Refresh before retrying.',
@@ -1976,12 +1998,7 @@ class _AxisHomeState extends State<AxisHome> {
     'succeeded' => tr('已执行标记', 'Marker committed'),
     _ => s,
   };
-  String title(Json a) => a['title'] == '保存演练标记'
-      ? tr('保存演练标记', 'Save demo marker')
-      : tr(
-          '演练标记 ${a['title'].toString().split(' ').last}',
-          a['title'].toString(),
-        );
+  String title(Json a) => approvalTitleForDisplay(a, widget.english);
   Widget section(String title, String sub) => Padding(
     padding: const EdgeInsets.only(bottom: 12),
     child: Column(
@@ -2226,7 +2243,7 @@ class _AxisHomeState extends State<AxisHome> {
                     ? null
                     : createDemo,
                 icon: const Icon(Icons.add),
-                label: Text(tr('创建演练 A/B', 'Create demo A/B')),
+                label: Text(tr('创建标记 A/B', 'Create markers A/B')),
               ),
             if (admin &&
                 widget.autoLaunchLocalHost &&
@@ -2354,8 +2371,8 @@ class _AxisHomeState extends State<AxisHome> {
           const SizedBox(height: 9),
           Text(
             tr(
-              '只保存一条本地演练记录，不运行命令。',
-              'Saves one local demo record; runs no command.',
+              '只保存一条无害本地标记，不运行命令。',
+              'Saves one harmless local marker; runs no command.',
             ),
             style: theme.textTheme.bodySmall,
           ),
@@ -2653,8 +2670,8 @@ class _AxisHomeState extends State<AxisHome> {
                             const SizedBox(height: 16),
                             Text(
                               tr(
-                                '本地演练 · 无需 API Key · 实体手机连接仍在开发',
-                                'Local demo · no API key · physical phone connection in development',
+                                '本机授权 · 无需模型 API Key',
+                                'Local authorization · no model API key',
                               ),
                               style: Theme.of(context).textTheme.bodySmall,
                               textAlign: TextAlign.center,
@@ -2747,7 +2764,6 @@ class _AxisHomeState extends State<AxisHome> {
                           onRemoteDevices:
                               Platform.isMacOS &&
                                   admin &&
-                                  fresh &&
                                   (api?.remoteAvailable ?? false)
                               ? () => unawaited(openRemoteDevices())
                               : null,
@@ -2755,6 +2771,7 @@ class _AxisHomeState extends State<AxisHome> {
                               ? () => unawaited(exportConversation())
                               : null,
                           onPreferences: openPreferences,
+                          workspaceSettings: workspaceSettings,
                           approvalTile: actionTile,
                         ),
                       ),

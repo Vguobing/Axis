@@ -2,6 +2,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'workspace_settings.dart';
+
 /// Non-sensitive client appearance. Never contains host/session settings.
 class AxisAppearance {
   const AxisAppearance({this.themeMode = ThemeMode.dark, this.english = false});
@@ -82,7 +84,7 @@ class NativeAppearanceStore implements AppearanceStore {
   }
 }
 
-enum _SettingsSection { appearance, keyboard, guide }
+enum _SettingsSection { appearance, layout, keyboard, connection, guide }
 
 /// View preferences without destroying the current chat or mutating host state.
 class AxisPreferences extends StatefulWidget {
@@ -96,8 +98,10 @@ class AxisPreferences extends StatefulWidget {
     this.storageFailed = false,
     this.appearanceListenable,
     this.appearanceFailureListenable,
+    this.workspaceSettings,
   });
   final bool english, isMac, storageFailed;
+  final WorkspaceSettingsController? workspaceSettings;
   final ThemeMode mode;
   final ValueChanged<bool> onLanguage;
   final ValueListenable<AxisAppearance>? appearanceListenable;
@@ -122,6 +126,18 @@ class _AxisPreferencesState extends State<AxisPreferences> {
   bool get storageFailed =>
       widget.appearanceFailureListenable?.value ?? widget.storageFailed;
   _SettingsSection section = _SettingsSection.appearance;
+  List<_SettingsSection> get _sections => [
+    _SettingsSection.appearance,
+    if (widget.workspaceSettings?.snapshot?.layoutAvailable == true)
+      _SettingsSection.layout,
+    _SettingsSection.keyboard,
+    if (widget.workspaceSettings?.snapshot case final current?)
+      if (current.devicesVisible || current.developerVisible)
+        _SettingsSection.connection,
+    _SettingsSection.guide,
+  ];
+  _SettingsSection get _activeSection =>
+      _sections.contains(section) ? section : _SettingsSection.appearance;
   final _themeFocus = FocusNode(debugLabel: 'Settings theme');
   final _languageFocus = FocusNode(debugLabel: 'Settings language');
   final _contentScroll = ScrollController();
@@ -145,6 +161,8 @@ class _AxisPreferencesState extends State<AxisPreferences> {
 
   String _sectionLabel(_SettingsSection value) => switch (value) {
     _SettingsSection.appearance => tr('通用', 'General'),
+    _SettingsSection.layout => tr('布局', 'Layout'),
+    _SettingsSection.connection => tr('连接与设备', 'Connections'),
     _SettingsSection.keyboard => tr('快捷键', 'Shortcuts'),
     _SettingsSection.guide => tr('帮助', 'Help'),
   };
@@ -159,6 +177,8 @@ class _AxisPreferencesState extends State<AxisPreferences> {
 
   IconData _sectionIcon(_SettingsSection value) => switch (value) {
     _SettingsSection.appearance => Icons.tune_rounded,
+    _SettingsSection.layout => Icons.dashboard_customize_outlined,
+    _SettingsSection.connection => Icons.devices_outlined,
     _SettingsSection.keyboard => Icons.keyboard_outlined,
     _SettingsSection.guide => Icons.help_outline_rounded,
   };
@@ -392,6 +412,172 @@ class _AxisPreferencesState extends State<AxisPreferences> {
     );
   }
 
+  Widget _layoutSettings() {
+    final state = widget.workspaceSettings?.snapshot;
+    final controller = widget.workspaceSettings;
+    if (state == null || controller == null || !state.layoutAvailable) {
+      return _appearance();
+    }
+    final type = Theme.of(context).textTheme;
+    final colors = Theme.of(context).colorScheme;
+    Widget toggle(
+      String key,
+      String label,
+      String shortcut,
+      bool value,
+      WorkspaceLayoutSetting action,
+    ) => SwitchListTile(
+      key: ValueKey(key),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 12),
+      title: Text(label),
+      subtitle: Text(shortcut, style: type.bodySmall),
+      value: value,
+      onChanged: (_) => controller.layout(action),
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        _heading(
+          tr('工作区布局', 'Workspace layout'),
+          tr(
+            '按你的工作习惯调整面板，窗口大小变化不会覆盖已保存偏好。',
+            'Arrange panels without losing your saved preferences when the window changes.',
+          ),
+        ),
+        _groupLabel(tr('面板与专注', 'Panels & focus')),
+        _group([
+          if (state.sidebarsAvailable) ...[
+            toggle(
+              'axis-settings-layout-projects',
+              tr('项目与会话侧栏', 'Projects & chats sidebar'),
+              'Cmd+Option+1',
+              state.projectsVisible,
+              WorkspaceLayoutSetting.projects,
+            ),
+            toggle(
+              'axis-settings-layout-approvals',
+              tr('审批面板', 'Approval panel'),
+              'Cmd+Option+2',
+              state.approvalsVisible,
+              WorkspaceLayoutSetting.approvals,
+            ),
+          ] else
+            Padding(
+              padding: const EdgeInsets.all(12),
+              child: Text(
+                tr(
+                  '窄窗口使用底部导航；侧栏偏好在宽窗口生效。',
+                  'Use bottom navigation in narrow windows; sidebar preferences apply when wider.',
+                ),
+              ),
+            ),
+          toggle(
+            'axis-settings-layout-focus',
+            tr('专注模式', 'Focus mode'),
+            'Cmd+Option+3',
+            state.focusActive,
+            WorkspaceLayoutSetting.focus,
+          ),
+          ListTile(
+            key: const ValueKey('axis-settings-layout-reset'),
+            title: Text(tr('恢复默认布局', 'Restore default layout')),
+            trailing: const Icon(Icons.restore),
+            onTap: () => controller.layout(WorkspaceLayoutSetting.reset),
+          ),
+        ]),
+        const SizedBox(height: 12),
+        Text(
+          tr(
+            '拖动分隔线调整面板；选中分隔线后方向键微调，双击还原宽度。布局组合键在文本输入框外生效。',
+            'Drag dividers, focus one and use arrow keys to fine-tune, or double-click to reset width. Layout shortcuts work outside text fields.',
+          ),
+          style: type.bodySmall,
+        ),
+        if (state.layoutStorageFailed)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Text(
+              tr('布局偏好暂无法保存', 'Layout preferences unavailable'),
+              style: type.bodySmall?.copyWith(color: colors.error),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _connectionSettings() {
+    final state = widget.workspaceSettings?.snapshot;
+    if (state == null) return _appearance();
+    final type = Theme.of(context).textTheme;
+    Widget destination({
+      required String key,
+      required String label,
+      required String detail,
+      required bool enabled,
+      required WorkspaceSettingsDestination target,
+    }) => ListTile(
+      key: ValueKey(key),
+      enabled: enabled,
+      title: Text(label),
+      subtitle: Text(detail),
+      trailing: const Icon(Icons.chevron_right_rounded),
+      onTap: enabled
+          ? () {
+              final ticket = widget.workspaceSettings?.prepare(target);
+              if (ticket != null) Navigator.of(context).pop(ticket);
+            }
+          : null,
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        _heading(
+          tr('连接与设备', 'Connections & devices'),
+          tr(
+            '管理本机连接与已授权设备。',
+            'Manage local connections and authorized devices.',
+          ),
+        ),
+        _group([
+          if (state.devicesVisible)
+            destination(
+              key: 'axis-settings-phone-devices',
+              label: tr('手机与设备', 'Phone & devices'),
+              detail: tr(
+                '查看授权记录及配对设置',
+                'View authorization records and pairing settings',
+              ),
+              enabled: state.devicesEnabled,
+              target: WorkspaceSettingsDestination.devices,
+            ),
+          if (state.developerVisible)
+            destination(
+              key: 'axis-settings-developer',
+              label: tr('连接与开发者工具', 'Connection & developer tools'),
+              detail: tr(
+                '查看主机状态、连接和审计记录',
+                'Inspect host status, connections and audit records',
+              ),
+              enabled: state.developerEnabled,
+              target: WorkspaceSettingsDestination.developer,
+            ),
+        ]),
+        const SizedBox(height: 12),
+        if ((state.devicesVisible && !state.devicesEnabled) ||
+            (state.developerVisible && !state.developerEnabled))
+          Text(
+            tr(
+              '请先核实连接或处理原请求，再进入对应工具。',
+              'Verify the connection or resolve the retained request before opening the affected tool.',
+            ),
+            style: type.bodySmall,
+          ),
+      ],
+    );
+  }
+
   Widget _keycaps(List<String> keys) {
     final colors = Theme.of(context).colorScheme;
     final type = Theme.of(context).textTheme;
@@ -486,6 +672,14 @@ class _AxisPreferencesState extends State<AxisPreferences> {
           _groupLabel(tr('窗口与导航', 'Window & navigation')),
           _group([
             _shortcut(tr('搜索项目与会话', 'Search projects and chats'), ['Cmd+F']),
+            if (widget.workspaceSettings?.snapshot?.layoutAvailable ==
+                true) ...[
+              _shortcut(tr('项目与会话侧栏', 'Projects & chats sidebar'), [
+                'Cmd+Option+1',
+              ]),
+              _shortcut(tr('审批面板', 'Approval panel'), ['Cmd+Option+2']),
+              _shortcut(tr('专注模式', 'Focus mode'), ['Cmd+Option+3']),
+            ],
             _shortcut(tr('打开设置', 'Open settings'), ['Cmd+,']),
             _shortcut(tr('关闭对话框', 'Close dialog'), ['Esc']),
             _shortcut(
@@ -540,8 +734,8 @@ class _AxisPreferencesState extends State<AxisPreferences> {
           _guideItem(
             tr('项目与审批', 'Projects and approvals'),
             tr(
-              '项目中选择会话；当前审批只保存无害的演练标记。',
-              'Pick a chat in its project. Approvals currently save only harmless demo markers.',
+              '项目中选择会话；审批只保存明确批准的本地记录。',
+              'Pick a chat in its project. Approvals save only explicitly approved local records.',
             ),
           ),
         ]),
@@ -571,8 +765,8 @@ class _AxisPreferencesState extends State<AxisPreferences> {
             _guideItem(
               tr('连接与开发者工具', 'Connection & developer tools'),
               tr(
-                '如果当前工作区提供开发者工具，可从右上角更多菜单进入。连接令牌不是模型 API Key。',
-                'When available in the workspace, connection and developer tools are in the More menu. Connection credentials are not model API keys.',
+                '如果当前工作区提供开发者工具，可从设置的连接与设备进入。连接令牌不是模型 API Key。',
+                'When available, open developer tools in Settings → Connections. Connection credentials are not model API keys.',
               ),
             ),
         ]),
@@ -580,10 +774,10 @@ class _AxisPreferencesState extends State<AxisPreferences> {
         _groupLabel(tr('关于天枢', 'About Axis')),
         _group([
           _guideItem(
-            tr('本地演练', 'Local demo'),
+            tr('当前能力', 'Current capabilities'),
             tr(
-              '未接入真实模型或工程文件。不在这里配置账号和 API Key。',
-              'No real model or project files are connected. No account or API key setup here.',
+              '当前消息由本机记录并返回固定回执；未接入真实 AI、命令或工程文件。审批仅写入明确批准的本地标记。',
+              'Messages are stored locally with scripted replies; no live AI, command or project file connection. Approvals only write explicitly approved local markers.',
             ),
           ),
           if (widget.isMac)
@@ -607,8 +801,10 @@ class _AxisPreferencesState extends State<AxisPreferences> {
     );
   }
 
-  Widget _content() => switch (section) {
+  Widget _content() => switch (_activeSection) {
     _SettingsSection.appearance => _appearance(),
+    _SettingsSection.layout => _layoutSettings(),
+    _SettingsSection.connection => _connectionSettings(),
     _SettingsSection.keyboard => _keyboard(),
     _SettingsSection.guide => _guide(),
   };
@@ -617,7 +813,7 @@ class _AxisPreferencesState extends State<AxisPreferences> {
     final colors = Theme.of(context).colorScheme;
     final type = Theme.of(context).textTheme;
     Widget button(_SettingsSection value) {
-      final selected = value == section;
+      final selected = value == _activeSection;
       final color = selected
           ? colors.onPrimaryContainer
           : colors.onSurfaceVariant;
@@ -677,7 +873,7 @@ class _AxisPreferencesState extends State<AxisPreferences> {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          for (final value in _SettingsSection.values)
+          for (final value in _sections)
             Padding(
               padding: const EdgeInsets.only(bottom: 4),
               child: button(value),
@@ -685,9 +881,28 @@ class _AxisPreferencesState extends State<AxisPreferences> {
         ],
       );
     }
+    if (_sections.length > 3) {
+      return LayoutBuilder(
+        builder: (context, constraints) {
+          final columns = constraints.maxWidth >= 480 ? _sections.length : 3;
+          return Wrap(
+            children: [
+              for (final value in _sections)
+                SizedBox(
+                  width: constraints.maxWidth / columns,
+                  child: Padding(
+                    padding: const EdgeInsets.all(2),
+                    child: button(value),
+                  ),
+                ),
+            ],
+          );
+        },
+      );
+    }
     return Row(
       children: [
-        for (final value in _SettingsSection.values)
+        for (final value in _sections)
           Expanded(
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 2),
@@ -703,6 +918,7 @@ class _AxisPreferencesState extends State<AxisPreferences> {
     listenable: Listenable.merge([
       widget.appearanceListenable,
       widget.appearanceFailureListenable,
+      widget.workspaceSettings,
     ]),
     builder: (context, _) => _buildDialog(context),
   );
@@ -737,7 +953,7 @@ class _AxisPreferencesState extends State<AxisPreferences> {
                 radius: const Radius.circular(3),
                 child: SingleChildScrollView(
                   controller: _contentScroll,
-                  key: ValueKey('axis-settings-page-${section.name}'),
+                  key: ValueKey('axis-settings-page-${_activeSection.name}'),
                   padding: EdgeInsets.fromLTRB(
                     vertical ? 24 : 14,
                     compact ? 10 : 20,

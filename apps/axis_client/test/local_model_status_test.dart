@@ -27,7 +27,14 @@ class _LayoutStore implements WorkspaceLayoutStore {
 const _qa = String.fromEnvironment('AXIS_INVENTORY_QA_DIR');
 
 class Fake extends DurableFake {
-  Fake({this.initialFresh = false}) : super(MemoryStore());
+  Fake({this.initialFresh = false}) : super(MemoryStore()) {
+    // Full fixed production greeting, not the abbreviated arbitrary base fixture.
+    msgs[0] = {
+      'id': 'first',
+      'role': 'assistant',
+      'body': '你好！这是本地演练助手。你输入文字后，主机将保存消息并返回固定的演练回执。没有接入任何真实模型，也不会运行命令。',
+    };
+  }
   bool initialFresh;
   final calls = <String>[];
   int cancels = 0;
@@ -105,7 +112,7 @@ void main() {
         find.byKey(const ValueKey('axis-conversation-route-label')),
         findsOneWidget,
       );
-      expect(find.text('本地演练（未调用 AI）'), findsOneWidget);
+      expect(find.text('本机记录'), findsOneWidget);
       expect(find.text('DeepSeek API'), findsNothing);
       expect(find.text('合成示例'), findsNothing);
       final gear = find.byKey(const ValueKey('axis-workspace-bottom-settings'));

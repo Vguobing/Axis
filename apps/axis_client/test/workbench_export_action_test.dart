@@ -110,8 +110,8 @@ void main() {
     expect(_menu, findsNothing);
     expect(_export, findsNothing);
     await _mount(tester, english: true, developer: true);
-    await _openMenu(tester);
-    expect(find.text('Connection & developer tools'), findsOneWidget);
+    expect(_menu, findsNothing);
+    expect(find.text('Connection & developer tools'), findsNothing);
     expect(_export, findsNothing);
   });
 

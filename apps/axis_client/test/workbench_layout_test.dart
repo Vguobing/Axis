@@ -49,9 +49,19 @@ List<Map<String, dynamic>> history() => [
 ];
 
 Future<void> menu(WidgetTester tester, String label) async {
-  await tester.tap(layoutMenu);
+  await tester.tap(
+    find.byKey(const ValueKey('axis-workspace-bottom-settings')),
+  );
   await tester.pumpAndSettle();
-  await tester.tap(find.text(label));
+  await tester.tap(find.byKey(const ValueKey('axis-settings-section-layout')));
+  await tester.pumpAndSettle();
+  final control = label == '恢复默认布局'
+      ? find.byKey(const ValueKey('axis-settings-layout-reset'))
+      : find.byKey(const ValueKey('axis-settings-layout-focus'));
+  await tester.ensureVisible(control);
+  await tester.tap(control);
+  await tester.pumpAndSettle();
+  await tester.tap(find.widgetWithText(FilledButton, '完成'));
   await tester.pumpAndSettle();
 }
 
@@ -270,7 +280,13 @@ void main() {
       await tester.pumpAndSettle();
       expect(approvalsPane, findsNothing);
       expect(composerFinder, findsOneWidget);
-      await tester.tap(layoutMenu);
+      await tester.tap(
+        find.byKey(const ValueKey('axis-workspace-bottom-settings')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey('axis-settings-section-layout')),
+      );
       await tester.pumpAndSettle();
       expect(find.text('布局偏好暂无法保存'), findsOneWidget);
       expect(tester.takeException(), isNull);

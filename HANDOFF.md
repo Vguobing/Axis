@@ -1,6 +1,6 @@
 # 天枢 Axis · 接手入口（持续更新）
 
-**最后独立验收快照：2026-12-30 17:27 CST。** 当前分支 main；已验证源码基线包含本次UI提交（用 `git log -1` 确认实际版本）。公开开发预览标签为 `v0.0.0001`，并非正式产品发行。本文只是快照和阅读索引，不替代 Git、测试或真实设备证据；后续更新本页时用最新确认事实替换状态表，历史只追加到工作日志。
+**最后独立验收快照：2026-12-30 17:28 CST。** 当前分支 main；已验证源码基线包含本次UI提交（用 `git log -1` 确认实际版本）。公开开发预览标签为 `v0.0.0001`，并非正式产品发行。本文只是快照和阅读索引，不替代 Git、测试或真实设备证据；后续更新本页时用最新确认事实替换状态表，历史只追加到工作日志。
 
 ## 1. 产品是什么、做到什么才算完成
 
@@ -34,7 +34,7 @@
 | 板块 | 已证实 | 仍需完成 |
 |---|---|---|
 | Mac/iPhone V1 | 真实实体手机原有授权恢复、完整型号、同 LAN 双向演练、拒绝0/批准1、重连同 actor 历史。 | 真实同会话模型结果、持续体验、撤销及24小时以上续期；保留已有设备，不能按同名合并。 |
-| 桌面 UI | 三轮色阶、弹性两/三栏与安全会话 Markdown；首次空栏按需收起，不覆盖保存偏好。最新全量 Flutter 341/341；新综合Mac Debug构建成功，17:08 已在用户正常退出后备份、严格验签并安装1579ca1新客户端，实际稳定路径进程运行，后台host-manager身份核实ready。 | Shift+回车与用量栏157相关测试及完整综合构建已过，实际Mac物理键盘/输入法和用户视觉验收仍待证；已安装本轮候选。用户新增Orca设置入口位置、演练提示去重、稳定设置双栏已经实现，根164项相关测试及analyze通过，未安装；下一轮集中构建验收。 |
+| 桌面 UI | 三轮色阶、弹性两/三栏与安全会话 Markdown；首次空栏按需收起，不覆盖保存偏好。最新全量 Flutter 341/341；新综合Mac Debug构建成功，17:08 已在用户正常退出后备份、严格验签并安装1579ca1新客户端，实际稳定路径进程运行，后台host-manager身份核实ready。 | Shift+回车与用量栏157相关测试及完整综合构建已过，实际Mac物理键盘/输入法和用户视觉验收仍待证；已安装本轮候选。Orca式设置统一通用/布局/快捷键/连接与设备/帮助，Cmd+Option+1/2/3、单次scope复验及普通界面去重复演示措辞，专员187广回归+专项11、根52项相关通过，截图复核；能力真实、历史不篡改。当前未安装，正固定提交集中构建验收。 |
 | 本地引擎 | 真实独立 Qwen 0.5B 两次生成；第二次 10 tokens、EOG、UTF8 有效、包含42、五项探测零额外流量。严格仅42仍失败。 | 真实 Axis 同一权威 journal 内的授权→生成→持久化→手机恢复；不要降低答案标准，不自动重试或发布未经验证正文。 |
 | 原生模型监督 | 独立回执/启动票据，与真实临时 managed host HTTP gate 接线（默认 off）；Mac固定launcher与默认关闭channel已编入实际Runner目标，Dart/临时HTTP验证、综合候选成功；普通产品默认关闭；独立签名fixture原生HMAC/verifier、专用显式凭据选择、phase lease与channel已接目标, 根native5/Dart7合成回归过。 | 专用夹具实际可复现打包/手动OS Picker与独立端到端；生产运行库无启用/迁移。 |
 | 模型账号/额度 | 本机目录真实读取4列出/3候选，UI状态栏已随17:08新客户端安装，实际主机capability已确认，真实GUI刷新需用户体验复验；DeepSeek 官方余额契约、多账户注册、native 私有 vault/安全输入及实际临时managed HTTP默认关闭控制均独立通过（账号线96相关）；独立Dart fixture客户端同TCP身份验真、严格typed intent与金额/未知锁，根6/6与analyze clean；实际专用签名IPC已通过临时HTTP→原生协调器/内存假vault→registry，签名artifact、匿名pipe、一次性scope及未知burn，根1/1独立通过；typed用量栏生产仅已验证本机目录，外部状态合成fixture明确标记。 | 正式双向Team ID/指定签名/audit token身份验证、私有签名group、持久账户变更恢复、真实账户登录与合法只读余额接口（临时HTTP夹具并非正式服务）、其他provider；不得读取已登录 CLI 密钥，未确认余额和 token 用量必须未知。 |
@@ -46,7 +46,7 @@
 
 - **主机/本地引擎**：默认关闭的Dart/native受限启动已接实际目标；独立签名夹具显式凭据授权及phase验证已接目标，下一步可复现隔离打包与真实端到端；真实主机授权必须与原演练审批隔离。连接已验的真实临时 managed host/HMAC 到明确 native 选择，再以独立测试 journal 接可靠真实结果。依据 [监督](services/host/NATIVE_MODEL_SUPERVISOR.md)、[原生启动](services/host/NATIVE_MODEL_MAC_LAUNCHER.md)、[回执](services/host/NATIVE_INFERENCE_RECEIPT_FIXTURE.md)、[实际轻量测试](services/host/native/LOCAL_MODEL_QA.md)。
 - **账号与用量**：先合法单个 provider（DeepSeek）原生安全输入、单独真实授权、余额来源/币种/时效；后续按 provider 官方能力扩展。依据 [模型账户和用量](docs/MODEL-ACCOUNTS-USAGE.md)、[账户台账](docs/PROVIDER-ACCOUNT-REGISTRY-CONTRACT.md)、[私有凭据](docs/DEEPSEEK-NATIVE-CREDENTIAL-CONTRACT.md)、[安全输入](docs/DEEPSEEK-SECURE-ENTRY-CONTRACT.md)。当前不允许任何实际账户读取。
-- **UI/UX**：专职持续迭代。用户要求 Shift+Return 发送，同时保留 Cmd+Return 和普通 Return 换行、IME 安全；Gravitas 本地发布文档未确认其真实绑定；按用户习惯实现并通过合成回归，实际Mac键盘待验。Orca 风格底栏区别本机目录、正式运行、金额、时间窗口、未知、失效；当前会话实际路由独立于查看额度，不能自动切换。 用户17:14明确所有布局、快捷键、手机连接及开发工具归入Orca式设置中心；主界面正常、简洁措辞，未接入真实AI的状态仍诚实可查。专职UI优先实现，尚未完成。
+- **UI/UX**：专职持续迭代。用户要求 Shift+Return 发送，同时保留 Cmd+Return 和普通 Return 换行、IME 安全；Gravitas 本地发布文档未确认其真实绑定；按用户习惯实现并通过合成回归，实际Mac键盘待验。Orca 风格底栏区别本机目录、正式运行、金额、时间窗口、未知、失效；当前会话实际路由独立于查看额度，不能自动切换。 用户17:14明确所有布局、快捷键、手机连接及开发工具归入Orca式设置中心；主界面正常、简洁措辞，未接入真实AI的状态仍诚实可查。专职UI完成源码并独立回归与视觉审查，未安装；待集成验证。
 - **发布合规与协议（待办）**： [RELEASE-COMPLIANCE-TODO](docs/RELEASE-COMPLIANCE-TODO.md)，根 LICENSE 由所有者决定，第三方来源/模型/素材/依赖/SBOM、服务商条款、用户与隐私协议和发行签名逐一核查。
 - 17:08用户确认退出，已统一更新并正常重开客户端；后续实际用户只需在合适时集中体验验证；不反复发扫码/本地模型实验。新的真实模型、账户、Keychain/签名组、WAN/迁移/发布仍分别需要清楚 scope 与当期明确许可。
 

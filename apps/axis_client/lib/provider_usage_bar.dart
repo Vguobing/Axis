@@ -444,8 +444,8 @@ class ConversationRouteBadge extends StatelessWidget {
         ? ''
         : _tr(
             english,
-            '。演练模式不接入模型、命令或工程文件。',
-            '. Demo mode has no model, command or project file connection.',
+            '。固定回执，未接入真实模型、命令或工程文件。',
+            '. Scripted replies; no live model, command or project file connection.',
           );
     return Tooltip(
       message: '$meaning$boundary',

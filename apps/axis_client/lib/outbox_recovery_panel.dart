@@ -242,10 +242,10 @@ class _OutboxRecoveryPanelState extends State<OutboxRecoveryPanel> {
 }
 
 String _kindLabel(OutboxKind kind, bool english) => switch (kind) {
-  OutboxKind.project => english ? 'Create demo project' : '新建演练项目',
-  OutboxKind.session => english ? 'Create demo conversation' : '新建演练会话',
-  OutboxKind.message => english ? 'Send demo message' : '发送演练消息',
-  OutboxKind.demoApproval => english ? 'Create demo approval' : '创建演练审批',
+  OutboxKind.project => english ? 'Create project' : '新建项目',
+  OutboxKind.session => english ? 'Create conversation' : '新建会话',
+  OutboxKind.message => english ? 'Send message' : '发送消息',
+  OutboxKind.demoApproval => english ? 'Create approval' : '创建审批',
   OutboxKind.decision => english ? 'Approval decision' : '审批决定',
 };
 
@@ -329,8 +329,8 @@ class _RetryDialogState extends State<_RetryDialog> {
                       'Re-enter the complete original text. Its digest must match before the same request can be retried. No new request ID will be generated.',
                     )
                   : tr(
-                      '确认重试上方对应的原操作。这只是无害演练，仍然使用原请求编号。',
-                      'Confirm retry of the original operation above. It is a harmless demo and reuses the same request ID.',
+                      '确认重试上方对应的原本机记录操作，仍然使用原请求编号。',
+                      'Confirm retry of the exact local record operation above, reusing the same request ID.',
                     ),
             ),
             if (input) ...[

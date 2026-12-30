@@ -167,9 +167,9 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('桌面测试消息'), findsOneWidget);
       expect(fake.msgs.length, 3);
-      await tester.tap(find.text('创建演练审批'));
+      await tester.tap(find.text('创建审批'));
       await tester.pumpAndSettle();
-      expect(find.text('保存演练标记'), findsOneWidget);
+      expect(find.text('保存本地标记'), findsOneWidget);
       await tester.tap(find.widgetWithText(FilledButton, '批准'));
       await tester.pumpAndSettle();
       expect(find.text('确认批准'), findsOneWidget);
@@ -178,11 +178,17 @@ void main() {
       expect(find.text('已执行标记'), findsOneWidget);
       expect(fake.cards.single['effectCount'], 1);
       expect(find.text('连接与开发者工具'), findsNothing);
-      await tester.tap(find.byKey(const ValueKey('axis-workspace-more-menu')));
+      await tester.tap(
+        find.byKey(const ValueKey('axis-workspace-bottom-settings')),
+      );
       await tester.pumpAndSettle();
-      await tester.tap(find.text('连接与开发者工具'));
+      await tester.tap(
+        find.byKey(const ValueKey('axis-settings-section-connection')),
+      );
       await tester.pumpAndSettle();
-      expect(find.text('创建演练 A/B'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('axis-settings-developer')));
+      await tester.pumpAndSettle();
+      expect(find.text('创建标记 A/B'), findsOneWidget);
       expect(find.text('返回工作台'), findsOneWidget);
       await tester.tap(find.text('返回工作台'));
       await tester.pumpAndSettle();
@@ -196,7 +202,7 @@ void main() {
     tester,
   ) async {
     final fake = await connect(tester, const Size(390, 844));
-    expect(find.text('第一条演练会话'), findsOneWidget);
+    expect(find.text('第一条会话'), findsOneWidget);
     fake.failOnce = true;
     await tester.enterText(find.byKey(const ValueKey('composer')), '重试消息');
     await tester.pump();
@@ -217,7 +223,7 @@ void main() {
     await tester.tap(find.text('项目').last);
     await tester.pumpAndSettle();
     expect(find.text('项目与会话'), findsOneWidget);
-    await tester.tap(find.text('第一条演练会话'));
+    await tester.tap(find.text('第一条会话'));
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('composer')), findsOneWidget);
     await tester.tap(find.text('审批').last);

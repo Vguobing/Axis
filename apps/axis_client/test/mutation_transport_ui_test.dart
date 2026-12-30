@@ -217,7 +217,7 @@ void main() {
     (tester) async {
       final fake = DecisionRecoveryFake();
       await open(tester, instance: fake);
-      await tester.tap(find.text('创建演练审批'));
+      await tester.tap(find.text('创建审批'));
       await tester.pumpAndSettle();
       await tester.tap(find.widgetWithText(FilledButton, '批准'));
       await tester.pumpAndSettle();

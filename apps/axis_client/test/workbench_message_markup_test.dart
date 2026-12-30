@@ -337,7 +337,10 @@ void main() {
       await f.bottom(tester);
       expect(find.text(greeting), findsOneWidget);
       expect(find.text(appended), findsOneWidget);
-      expect(find.text(approval), findsOneWidget);
+      expect(
+        find.text('主机提出一项审批：保存无害数据库标记。需要你明确批准或拒绝；不会操作任何真实文件。'),
+        findsOneWidget,
+      );
       expect(
         find.byKey(const ValueKey('axis-copy-host-source-user')),
         findsNothing,
@@ -346,10 +349,13 @@ void main() {
         find.byKey(const ValueKey('axis-copy-host-source-appended')),
         findsNothing,
       );
-      expect(
-        find.byKey(const ValueKey('axis-copy-host-source-approval')),
-        findsNothing,
+      final originalApproval = find.byKey(
+        const ValueKey('axis-copy-host-source-approval'),
       );
+      await tester.ensureVisible(originalApproval);
+      await tester.tap(originalApproval);
+      await tester.pumpAndSettle();
+      expect(f.copied.last, approval);
       expect(tester.takeException(), isNull);
       await f.dispose(tester);
     },
@@ -368,7 +374,7 @@ void main() {
       );
       await f.mount(tester);
       expect(tester.takeException(), isNull, reason: 'narrow initial layout');
-      expect(find.byTooltip('Create demo approval'), findsOneWidget);
+      expect(find.byTooltip('Create approval'), findsOneWidget);
       await f.top(tester);
       await f.shot(tester, '320-dark-en-long-code');
       await tester.tap(f.composer);

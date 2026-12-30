@@ -327,8 +327,8 @@ final class ConversationRoutePresentation {
   final UsageEntryKey? accountKey;
   factory ConversationRoutePresentation.localDemo({required bool fresh}) =>
       ConversationRoutePresentation._(
-        labelZh: fresh ? '本地演练（未调用 AI）' : '本地演练（状态待核实）',
-        labelEn: fresh ? 'Local demo (no AI)' : 'Local demo (unconfirmed)',
+        labelZh: fresh ? '本机记录' : '本机记录（状态待核实）',
+        labelEn: fresh ? 'Local records' : 'Local records (unconfirmed)',
         synthetic: false,
       );
   factory ConversationRoutePresentation.fixtureAccount(

@@ -1,4 +1,6 @@
 import 'package:axis_client/workbench.dart';
+import 'package:axis_client/preferences.dart';
+import 'package:axis_client/workspace_settings.dart';
 import 'package:axis_client/workspace_layout.dart';
 import 'package:axis_client/mutation_recovery.dart';
 import 'package:flutter/services.dart';
@@ -36,6 +38,8 @@ Future<void> fixture(
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.resetPhysicalSize);
   addTearDown(tester.view.resetDevicePixelRatio);
+  final settings = WorkspaceSettingsController();
+  addTearDown(settings.dispose);
   await tester.pumpWidget(
     MaterialApp(
       home: Scaffold(
@@ -93,7 +97,23 @@ Future<void> fixture(
               fresh: fresh,
               integratedMacChrome: integratedMacChrome,
               onRecoverHost: recoverHost,
-              onPreferences: preferences,
+              workspaceSettings: settings,
+              onPreferences:
+                  preferences ??
+                  () async {
+                    final launch = await showDialog<WorkspaceSettingsLaunch>(
+                      context: context,
+                      builder: (_) => AxisPreferences(
+                        english: english,
+                        mode: ThemeMode.dark,
+                        onLanguage: (_) {},
+                        onTheme: (_) {},
+                        isMac: integratedMacChrome || size.width >= 720,
+                        workspaceSettings: settings,
+                      ),
+                    );
+                    if (launch != null) settings.launch(launch);
+                  },
               busy: false,
               admin: admin,
               showDeveloperTools: showDeveloperTools,
@@ -160,7 +180,7 @@ void main() {
       expect(tester.getSize(spacer).width, 78);
       expect(tester.getSize(toolbar).height, lessThanOrEqualTo(44));
       expect(
-        tester.getRect(menu).left,
+        tester.getRect(find.byTooltip('刷新主机')).left,
         greaterThan(tester.getRect(spacer).right),
       );
       expect(find.text('审批 (1)'), findsOneWidget);
@@ -177,14 +197,14 @@ void main() {
         tester.getRect(bottomGear).top,
         greaterThan(tester.getRect(toolbar).bottom),
       );
-      expect(find.text('本地演练（状态待核实）'), findsOneWidget);
+      expect(find.text('本机记录（状态待核实）'), findsOneWidget);
       expect(find.text('本地演练 · 未调用 AI'), findsNothing);
       for (final width in [720.0, 390.0]) {
         tester.view.physicalSize = Size(width, 500);
         await tester.pumpAndSettle();
         expect(spacer, findsOneWidget);
-        expect(menu.hitTestable(), findsOneWidget);
-        expect(layout.hitTestable(), findsOneWidget);
+        expect(menu, findsNothing);
+        expect(layout, findsNothing);
         expect(find.byTooltip('恢复本地主机').hitTestable(), findsOneWidget);
         expect(find.byTooltip('刷新主机').hitTestable(), findsOneWidget);
         expect(find.byTooltip('设置 (⌘,)').hitTestable(), findsOneWidget);
@@ -193,10 +213,8 @@ void main() {
         expect(tester.takeException(), isNull);
       }
       expect(find.text('审批'), findsOneWidget);
-      expect(find.text('本地演练'), findsOneWidget);
-      await tester.tap(layout);
-      await tester.pumpAndSettle();
-      expect(find.text('恢复默认布局'), findsOneWidget);
+      expect(find.text('本机记录'), findsOneWidget);
+      expect(layout, findsNothing);
       expect(tester.takeException(), isNull);
     },
   );
@@ -224,11 +242,11 @@ void main() {
       await tester.tap(find.byTooltip('隐藏项目与会话'));
       await tester.pumpAndSettle();
       expect(tester.getRect(gear), original);
-      await tester.tap(
-        find.byKey(const ValueKey('axis-workspace-layout-menu')),
-      );
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('进入专注模式'));
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.digit3);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('axis-projects-pane')), findsNothing);
       expect(find.byKey(const ValueKey('axis-approvals-pane')), findsNothing);
@@ -241,13 +259,13 @@ void main() {
       await tester.pumpAndSettle();
       expect(gear.hitTestable(), findsOneWidget);
       expect(route, findsNothing);
-      expect(find.text('本地演练'), findsOneWidget);
+      expect(find.text('本机记录'), findsOneWidget);
       expect(tester.takeException(), isNull);
       await fixture(tester, const Size(390, 844), preferences: () => opens++);
       expect(gear, findsNothing);
       expect(topGear.hitTestable(), findsOneWidget);
       expect(tester.getSize(topGear).height, greaterThanOrEqualTo(44));
-      expect(find.text('本地演练 · 未调用 AI'), findsOneWidget);
+      expect(find.text('本机记录'), findsOneWidget);
       await tester.tap(topGear);
       await tester.pumpAndSettle();
       expect(opens, 2);
@@ -267,7 +285,7 @@ void main() {
         findsNothing,
       );
       expect(find.text('审批'), findsOneWidget);
-      expect(find.text('本地演练 · 未调用 AI'), findsOneWidget);
+      expect(find.text('本机记录'), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
   );
@@ -419,18 +437,26 @@ void main() {
     },
   );
   testWidgets(
-    'mobile overflow exposes developer tools without a permanent tech label',
+    'connection settings exposes developer tools without a permanent tech label',
     (tester) async {
       var opened = 0;
       await fixture(tester, const Size(390, 844), developer: () => opened++);
-      expect(find.text('本地演练 · 未调用 AI'), findsOneWidget);
+      expect(find.text('本机记录'), findsOneWidget);
       expect(find.text('连接与开发者工具'), findsNothing);
-      await tester.tap(find.byKey(const ValueKey('axis-workspace-more-menu')));
+      expect(
+        find.byKey(const ValueKey('axis-workspace-more-menu')),
+        findsNothing,
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('axis-workspace-mobile-settings')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey('axis-settings-section-connection')),
+      );
       await tester.pumpAndSettle();
       expect(find.text('连接与开发者工具'), findsOneWidget);
-      await tester.tap(
-        find.byKey(const ValueKey('axis-workspace-developer-item')),
-      );
+      await tester.tap(find.byKey(const ValueKey('axis-settings-developer')));
       await tester.pumpAndSettle();
       expect(opened, 1);
       expect(find.text('连接与开发者工具'), findsNothing);
@@ -509,17 +535,23 @@ void main() {
       expect(submitted[1], submitted[0]);
       expect(find.text('重试原消息'), findsOneWidget);
       expect(tester.widget<TextField>(field).controller!.text, '不重放新请求');
-      await tester.tap(find.byKey(const ValueKey('axis-workspace-more-menu')));
+      await tester.tap(
+        find.byKey(const ValueKey('axis-workspace-bottom-settings')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey('axis-settings-section-connection')),
+      );
       await tester.pumpAndSettle();
       expect(
         tester
-            .widget<PopupMenuItem<String>>(
-              find.byKey(const ValueKey('axis-workspace-developer-item')),
+            .widget<ListTile>(
+              find.byKey(const ValueKey('axis-settings-developer')),
             )
             .enabled,
         isFalse,
       );
-      expect(find.text('请先处理原请求'), findsOneWidget);
+      expect(find.text('请先核实连接或处理原请求，再进入对应工具。'), findsOneWidget);
       await tester.sendKeyEvent(LogicalKeyboardKey.escape);
       await tester.pumpAndSettle();
       selected.value = 's2';
@@ -581,7 +613,7 @@ void main() {
       expect(creations, hasLength(2));
       expect(creations[0].key, isNot(creations[1].key));
       expect(creations[1].name, '修改项目名');
-      await tester.tap(find.text('创建演练审批'));
+      await tester.tap(find.text('创建审批'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('重试原审批请求'));
       await tester.pumpAndSettle();
@@ -591,7 +623,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(approvals, hasLength(3));
       expect(approvals[2], approvals[0]);
-      expect(find.text('创建演练审批'), findsOneWidget);
+      expect(find.text('创建审批'), findsOneWidget);
     },
   );
   testWidgets(
@@ -612,7 +644,7 @@ void main() {
       final session = find.byKey(const ValueKey('create-demo-session'));
       expect(project, findsOneWidget);
       expect(session, findsOneWidget);
-      expect(find.byTooltip('New demo project'), findsOneWidget);
+      expect(find.byTooltip('New project'), findsOneWidget);
       expect(find.byTooltip('New conversation'), findsOneWidget);
       expect(
         tester.getCenter(project).dy,
@@ -622,7 +654,7 @@ void main() {
         tester.getCenter(session).dy,
         closeTo(tester.getCenter(find.text('Conversations')).dy, 2),
       );
-      expect(find.text('Layout'), findsOneWidget);
+      expect(find.text('Layout'), findsNothing);
       expect(
         find.byWidgetPredicate((w) => w is Tooltip && w.message == longProject),
         findsWidgets,
@@ -733,7 +765,7 @@ void main() {
               : const MutationOutcome.confirmed(true);
         },
       );
-      await tester.tap(find.text('创建演练审批'));
+      await tester.tap(find.text('创建审批'));
       await tester.pumpAndSettle();
       expect(requests, hasLength(1));
       tester.view.viewInsets = const FakeViewPadding(bottom: 420);
@@ -774,7 +806,7 @@ void main() {
     },
   );
   testWidgets(
-    'Mac phone management is a real overflow item, remote mobile hides developer tools',
+    'Mac phone management is a real settings item, remote mobile hides developer tools',
     (tester) async {
       var visits = 0;
       await fixture(
@@ -782,11 +814,19 @@ void main() {
         const Size(1250, 820),
         remoteDevices: () => visits++,
       );
-      await tester.tap(find.byKey(const ValueKey('axis-workspace-more-menu')));
-      await tester.pumpAndSettle();
-      final item = find.byKey(
-        const ValueKey('axis-workspace-remote-devices-item'),
+      expect(
+        find.byKey(const ValueKey('axis-workspace-more-menu')),
+        findsNothing,
       );
+      await tester.tap(
+        find.byKey(const ValueKey('axis-workspace-bottom-settings')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey('axis-settings-section-connection')),
+      );
+      await tester.pumpAndSettle();
+      final item = find.byKey(const ValueKey('axis-settings-phone-devices'));
       expect(item, findsOneWidget);
       expect(find.text('手机与设备'), findsOneWidget);
       await tester.tap(item);
@@ -805,6 +845,14 @@ void main() {
       );
       expect(
         find.byKey(const ValueKey('axis-workspace-remote-devices-item')),
+        findsNothing,
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('axis-workspace-mobile-settings')),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('axis-settings-section-connection')),
         findsNothing,
       );
     },

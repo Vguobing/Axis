@@ -130,8 +130,11 @@ Future<void> open(
 }
 
 Future<void> openMenu(WidgetTester tester) async {
-  await tester.tap(find.byKey(const ValueKey('axis-workspace-more-menu')));
-  await tester.pumpAndSettle();
+  final menu = find.byKey(const ValueKey('axis-workspace-more-menu'));
+  if (menu.evaluate().isNotEmpty) {
+    await tester.tap(menu);
+    await tester.pumpAndSettle();
+  }
 }
 
 Future<void> dispose(WidgetTester tester) async {
