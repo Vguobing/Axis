@@ -102,6 +102,20 @@ export function createContainerModelProtocol(nonce,digest=MODEL_LIGHT){
   function accept(line){
     if(typeof line!=='string'||!line.startsWith('AXIS_CONTAINER_MODEL_QA1 '))failure('protocol_format');
     const kind=line.split(' ')[1];
+    if(kind==='DIAGNOSTIC'){
+      // Only a terminal post-RUN_GRANT diagnostic; strict bounded enums,
+      // no arbitrary strings, no contradictory success-shaped metadata.
+      if(state!=='running'||core.stage!=='running')failure('protocol_stage');
+      const parts=line.split(' ');
+      const [prefix,_,n,h,t,e,u,c]=parts;
+      if(parts.length!==8||prefix!=='AXIS_CONTAINER_MODEL_QA1'||n!==nonce||h!==digest||
+        !/^(?:[1-9]|[12][0-9]|3[0-2])$/.test(t)||!['0','1'].includes(e)||!['0','1'].includes(u)||
+        !['exact42','other_integer','contains42','other','empty','invalid_utf8'].includes(c)||
+        (e==='0'&&t!=='32')||(e==='1'&&t==='32')||((u==='0')!==(c==='invalid_utf8'))||
+        (c==='exact42'&&e==='1'))failure('protocol_diagnostic');
+      state='failed';
+      return {kind:'diagnostic',generated:Number(t),eog:e==='1',utf8:u==='1',answerClass:c};
+    }
     if(kind==='FAIL'&&!['complete','failed'].includes(state)){const result=core.accept(line.replace('AXIS_CONTAINER_MODEL_QA1','AXIS_QA1'));state='failed';return result;}
     if((kind==='PROBE'&&state!=='waiting-probe')||(kind==='SELECTED'&&state!=='granted')||
        (kind==='RUN'&&state!=='ready')||(kind==='RESULT'&&state!=='running')||

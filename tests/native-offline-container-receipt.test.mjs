@@ -67,3 +67,39 @@ test('fixed light model container protocol requires all three independent one-us
   assert.equal(p.accept(result).exact,true);assert.equal(p.state,'complete');
   assert.throws(()=>p.heartbeat(Date.now()));assert.throws(()=>p.accept(result));
 });
+
+test('diagnostic terminal metadata only after RUN_GRANT; malformed, contradictions, replay and premature diagnostics never accepted',()=>{
+  const hash='1d9614638d18024d0fbb36575a15f1302a3adf044df10345688ec4f6e1c4ff32';
+  const base=kind=>'AXIS_CONTAINER_MODEL_QA1 '+kind+' '+nonce+' '+hash;
+  const counts=[1,1,1,1,1],required=491400064+1.5*1073741824+2*1073741824;
+  const diagnostic=base('DIAGNOSTIC')+' 4 1 1 contains42';
+  const p=createContainerModelProtocol(nonce);
+  assert.throws(()=>p.accept(diagnostic));
+  p.accept(base('PROBE')+' EPERM EACCES EPERM EACCES EPERM');p.grant(counts);
+  p.accept(base('SELECTED')+' 491400064 '+(required+1)+' '+required);p.ready(counts);
+  p.accept(base('RUN'));assert.throws(()=>p.accept(diagnostic));
+  p.runGrant(counts);
+  for(const fields of ['0 1 1 other','33 1 1 other','032 0 1 exact42','1 0 1 exact42','32 1 1 other',
+    '1 1 1 exact42','1 1 0 other','1 1 1 invalid_utf8','1 1 1 arbitrary_user_output','4 1 1 contains42 trailing',
+    '4 2 1 contains42','4 1 2 contains42']){
+    assert.throws(()=>p.accept(base('DIAGNOSTIC')+' '+fields));
+  }
+  assert.throws(()=>p.accept(diagnostic.replace(nonce,other)));
+  assert.throws(()=>p.accept(diagnostic.replace(hash,'0'.repeat(64))));
+  assert.deepEqual(p.accept(diagnostic),{kind:'diagnostic',generated:4,eog:true,utf8:true,answerClass:'contains42'});
+  assert.equal(p.state,'failed');assert.throws(()=>p.accept(diagnostic));assert.throws(()=>p.accept(base('RESULT')+' 1 1 3432'));
+  assert.throws(()=>p.heartbeat(Date.now()));
+});
+test('exact42 without EOG, invalid UTF8 and other integer remain diagnostic failures only',()=>{
+  const hash='1d9614638d18024d0fbb36575a15f1302a3adf044df10345688ec4f6e1c4ff32';
+  const base=kind=>'AXIS_CONTAINER_MODEL_QA1 '+kind+' '+nonce+' '+hash;
+  const counts=[1,1,1,1,1],required=491400064+1.5*1073741824+2*1073741824;
+  for(const [fields,answerClass] of [['32 0 1 exact42','exact42'],['1 1 0 invalid_utf8','invalid_utf8'],['3 1 1 other_integer','other_integer']]){
+    const p=createContainerModelProtocol(nonce);
+    p.accept(base('PROBE')+' EPERM EACCES EPERM EACCES EPERM');p.grant(counts);
+    p.accept(base('SELECTED')+' 491400064 '+(required+1)+' '+required);p.ready(counts);
+    p.accept(base('RUN'));p.runGrant(counts);
+    assert.equal(p.accept(base('DIAGNOSTIC')+' '+fields).answerClass,answerClass);
+    assert.equal(p.state,'failed');
+  }
+});

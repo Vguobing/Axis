@@ -6,6 +6,7 @@
 #include <sys/stat.h>
 #include <stdbool.h>
 #include <stddef.h>
+#include <string.h>
 // Compile-time exact allowlist; one artifact per candidate, never runtime
 // switching or lookup. Default existing 7B remains exactly unchanged.
 #if defined(AXIS_LOCAL_MODEL_PROFILE_LIGHT) && AXIS_LOCAL_MODEL_PROFILE_LIGHT == 1
@@ -30,6 +31,9 @@
 #define AXIS_THREADS 2
 #define AXIS_OUTPUT_BYTES 8192
 #define AXIS_SYNTHETIC_PROMPT "Return only the integer: 17 + 25 = ?"
+#define AXIS_QWEN_SYSTEM "You are Qwen, created by Alibaba Cloud. You are a helpful assistant."
+// Exact public no-tools ChatML form, including the default system turn.
+#define AXIS_QWEN_FORMATTED "<|im_start|>system\n" AXIS_QWEN_SYSTEM "<|im_end|>\n<|im_start|>user\n" AXIS_SYNTHETIC_PROMPT "<|im_end|>\n<|im_start|>assistant\n"
 static inline bool axis_memory_gate(uint64_t total,uint64_t available){
     return total>=AXIS_REQUIRED_AVAILABLE && available<=total && available>=AXIS_REQUIRED_AVAILABLE;
 }
@@ -41,6 +45,27 @@ static inline bool axis_model_stat_same(const struct stat *a,const struct stat *
 }
 static inline bool axis_model_shape(const struct stat *s){
     return S_ISREG(s->st_mode)&&s->st_nlink==1&&s->st_size>=0&&(uint64_t)s->st_size==AXIS_MODEL_BYTES;
+}
+static inline bool axis_ascii_space(char c){
+    return c==' '||c=='\t'||c=='\r'||c=='\n';
+}
+// Only a closed, coarse diagnostic category. Never emit actual output,
+// arbitrary bytes, numerical values, substrings, or model-specific text.
+static inline const char *axis_synthetic_answer_class(const char *bytes,size_t length,bool utf8){
+    if(!bytes||length>AXIS_OUTPUT_BYTES)return "invalid";
+    if(!utf8)return "invalid_utf8";
+    size_t first=0,last=length;
+    while(first<last&&axis_ascii_space(bytes[first]))first++;
+    while(last>first&&axis_ascii_space(bytes[last-1]))last--;
+    if(first==last)return "empty";
+    if(last-first==2&&bytes[first]=='4'&&bytes[first+1]=='2')return "exact42";
+    bool integer=true;size_t i=first;
+    if(bytes[i]=='+'||bytes[i]=='-')i++;
+    if(i==last)integer=false;
+    for(;i<last;i++)if(bytes[i]<'0'||bytes[i]>'9')integer=false;
+    if(integer)return "other_integer";
+    for(i=first;i+1<last;i++)if(bytes[i]=='4'&&bytes[i+1]=='2')return "contains42";
+    return "other";
 }
 static inline bool axis_synthetic_answer_pass(const char *bytes,size_t length,int generated,bool eog){
     if(!bytes||length>AXIS_OUTPUT_BYTES||generated<=0||generated>AXIS_GENERATION_TOKENS||!eog)return false;

@@ -119,9 +119,12 @@ bool axis_run_local_model_fd(int fd,const struct stat *expected,const char *cpu_
     if(!vocab){r->reason="vocab_refused";goto cleanup;}
     const char *tmpl=llama_model_chat_template(model,NULL);
     char formatted[1024];
-    struct llama_chat_message message={"user",AXIS_SYNTHETIC_PROMPT};
-    int n=tmpl?llama_chat_apply_template(tmpl,&message,1,true,formatted,sizeof(formatted)):-1;
-    if(n<=0||n>=(int)sizeof(formatted)){r->reason="template_refused";goto cleanup;}
+    // The lightweight C API is heuristic rather than full Jinja evaluation;
+    // Qwen2.5's official no-tools template inserts a default system message.
+    // Supply it explicitly, then require the documented literal structure.
+    struct llama_chat_message messages[]={{"system",AXIS_QWEN_SYSTEM},{"user",AXIS_SYNTHETIC_PROMPT}};
+    int n=tmpl?llama_chat_apply_template(tmpl,messages,2,true,formatted,sizeof(formatted)):-1;
+    if(n!=(int)(sizeof(AXIS_QWEN_FORMATTED)-1)||memcmp(formatted,AXIS_QWEN_FORMATTED,sizeof(AXIS_QWEN_FORMATTED)-1)!=0){r->reason="template_refused";goto cleanup;}
     llama_token tokens[128];
     int nt=llama_tokenize(vocab,formatted,n,tokens,128,false,true);
     if(nt<=0||nt>128||nt+AXIS_GENERATION_TOKENS>AXIS_CONTEXT_TOKENS){r->reason="token_bound";goto cleanup;}

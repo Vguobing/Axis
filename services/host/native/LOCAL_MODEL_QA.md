@@ -308,3 +308,47 @@ It was not present in the inspected Ollama library and is not a fallback or conf
 
 ### 16:12 actual first lightweight-model run (failed exact-answer acceptance)
 Actual signed candidate, separately verified: five local OS denials and receiver grant; exact model size/hash, resource threshold and READY; user explicitly clicked run once, receiver RUN_GRANT. The app returned `output_not_exact` only after `axis_run_local_model_fd` returned successfully and receiver remained live; receiver exit 1. This is evidence of actual model generation, not the exact complete 42/EOG result. No arbitrary generated text was exported. No automatic retries or model substitution. The authorized synthetic run did not access the project, real Axis journal or cloud APIs. Diagnose formatting/answer behavior before a further explicit run.
+
+### Follow-up source correction (no second actual run)
+
+The installed libllama 1.0.0 formatter is a heuristic C convenience
+interface, not a Jinja evaluator. Qwen's official
+[no-tools ChatML example](https://qwen.readthedocs.io/en/v2.5/run_locally/llama.cpp.html#interactive-mode)
+and [control-token explanation](https://qwen.readthedocs.io/en/v2.5/getting_started/concepts.html#control-tokens-chat-template)
+specify the default system role before the user and generation turn. The
+[official upstream formatter implementation](https://github.com/ggml-org/llama.cpp/blob/master/src/llama-chat.cpp)
+only emits messages explicitly supplied in the ChatML branch. The
+[fixed official GGUF card](https://huggingface.co/Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF)
+also recommends that default system content.
+
+The independent `scripts/native-local-model-formatter-test.sh` confirmed
+the actual installed C formatter's user-only output lacked the default
+system turn, whereas two explicit messages produced the exact documented
+no-tools structure. It invokes only the public literal formatter (no
+model file, backend initialization or inference). The corrected candidate
+supplies the default system message and, before tokenization, requires
+the full formatted input to match that public literal exactly. Existing
+special-token parsing, no additional synthetic BOS, greedy sampler,
+resource bounds, artifact identity, original arithmetic prompt, strict
+42 and EOG checks are unchanged. This is a verified template discrepancy,
+**not proof that it caused the earlier actual output failure**; 0.5B
+quantization/model capability and termination remain plausible.
+
+For a future explicitly authorized actual one-shot run, a nonpassing
+bounded generation can emit a distinct terminal DIAGNOSTIC receipt:
+generated count (1–32), EOG bit, UTF-8 validity bit, and one fixed answer
+class (exact42, other_integer, contains42, other, empty, invalid_utf8).
+No source/generated text, numeric answer apart from the predefined
+success marker, or arbitrary bytes are returned. The receiver requires
+the exact current nonce/digest, RUN_GRANT, consistent termination,
+canonical syntax, no competing FAIL, final settle and zero extra local
+traffic. Diagnosis always exits nonzero; exact42 without EOG is still
+failure. Malformed/success-shaped diagnostics, early/repeated/foreign
+receipts and arbitrary text are rejected.
+
+Source-only verification: installed formatter unit PASS; both fixed
+resource/output policy profiles PASS; independent C private mailbox
+regression PASS; Node receipt and channel suites 8/8 PASS (including
+diagnostic contradictions and replay). No second model run, download,
+cloud API or application UI launch occurred. A fresh runtime test requires
+new explicit authorization and actual isolation/selection/run evidence.

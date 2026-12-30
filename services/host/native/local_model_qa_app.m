@@ -218,7 +218,15 @@ static NSString *memoryReport(BOOL *allowed){
             if(!ok||!model_container_live()){[self fail:"run_unconfirmed" label:[NSString stringWithFormat:@"本次真实推理未确认（%s）；未返回伪造答案。",result.reason?:"unknown"]];return;}
             NSString *answer=[[NSString alloc] initWithBytes:result.output length:result.output_bytes encoding:NSUTF8StringEncoding];
             BOOL correct=answer&&axis_synthetic_answer_pass(result.output,result.output_bytes,result.generated,result.reached_eog);
-            if(!correct){[self fail:"output_not_exact" label:@"实际生成结果未达到固定完整42验收；不传出任意文本。"];return;}
+            if(!correct){
+              // Terminal diagnostic has fixed enums only, never model bytes.
+              const char *kind=axis_synthetic_answer_class(result.output,result.output_bytes,answer!=nil);
+              if(!emitModelReceipt("04-result.txt",AXIS_MODEL_CONTAINER_PREFIX " DIAGNOSTIC %s %s %d %d %d %s\n",
+                nonce.UTF8String,AXIS_MODEL_SHA256,result.generated,result.reached_eog?1:0,answer?1:0,kind)){
+                [self fail:"result_receipt" label:@"实际结果回执未确认。"];return;
+              }
+              self.label.stringValue=[NSString stringWithFormat:@"本次真实生成未达完整42验收；token %d，EOG %d，UTF-8 %d，分类 %s。未传出任意文本。",result.generated,result.reached_eog?1:0,answer?1:0,kind];return;
+            }
             // Only the validated fixed public synthetic answer, never arbitrary
             // generated output, model metadata, paths, or user content.
             if(!emitModelReceipt("04-result.txt",AXIS_MODEL_CONTAINER_PREFIX " RESULT %s %s %d 1 3432\n",nonce.UTF8String,AXIS_MODEL_SHA256,result.generated)){

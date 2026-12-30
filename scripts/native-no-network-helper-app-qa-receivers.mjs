@@ -232,10 +232,11 @@ async function checkContainerModel(){
       }
     }else if(smokeProtocol.state==='running'&&earlyResult){
       stage='container_result';
-      const result=smokeProtocol.accept(earlyResult);if(result.kind!=='result')throw Error('Result invalid');
+      const result=smokeProtocol.accept(earlyResult);if(!['result','diagnostic'].includes(result.kind))throw Error('Result invalid');
       await new Promise(r=>setTimeout(r,150));
       if(stopping||!zeroExtra()||read('99-fail.txt'))throw Error('Final evidence invalid');
-      if(result.exact)await stop('RECEIVER_CONTAINER_MODEL_QA_PASS: fixed artifact, actual exact 42, generated tokens '+result.generated+', EOG, zero extra traffic',0);
+      if(result.kind==='diagnostic')await stop('RECEIVER_CONTAINER_MODEL_DIAGNOSTIC_FAIL: generated_tokens='+result.generated+'; eog='+Number(result.eog)+'; utf8='+Number(result.utf8)+'; answer_class='+result.answerClass+'; zero extra traffic; exact answer NOT confirmed',1);
+      else if(result.exact)await stop('RECEIVER_CONTAINER_MODEL_QA_PASS: fixed artifact, actual exact 42, generated tokens '+result.generated+', EOG, zero extra traffic',0);
       else await stop('RECEIVER_CONTAINER_MODEL_RESULT_FAIL: exact synthetic answer not confirmed',1);
       return;
     }

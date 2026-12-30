@@ -43,6 +43,14 @@ int main(void){
     assert(!axis_synthetic_answer_pass("42\0junk",7,1,true));
     assert(!axis_synthetic_answer_pass("43",2,1,true));
     assert(!axis_synthetic_answer_pass("42",AXIS_OUTPUT_BYTES+1,1,true));
+    assert(strcmp(axis_synthetic_answer_class(" 42\n",4,true),"exact42")==0);
+    assert(strcmp(axis_synthetic_answer_class("-43",3,true),"other_integer")==0);
+    assert(strcmp(axis_synthetic_answer_class("142",3,true),"other_integer")==0);
+    assert(strcmp(axis_synthetic_answer_class("42 is the answer",16,true),"contains42")==0);
+    assert(strcmp(axis_synthetic_answer_class("unknown",7,true),"other")==0);
+    assert(strcmp(axis_synthetic_answer_class(" \n",2,true),"empty")==0);
+    assert(strcmp(axis_synthetic_answer_class("\xff",1,false),"invalid_utf8")==0);
+    assert(strcmp(axis_synthetic_answer_class("42",AXIS_OUTPUT_BYTES+1,true),"invalid")==0);
     puts("PASS (synthetic resource threshold, fixed file identity and exact bounded generated answer)");
     return 0;
 }
