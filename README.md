@@ -2,7 +2,7 @@
 
 个人 AI 指挥台：统一 AI 编程会话、多端同步、安全审批、模型与用量管理。
 
-**公开开发预览标签：v0.0.0001（M2.3a）**。当前 main 已推进 M3f，Mac/iPhone 测试版已分别安装，真实手机尚未完成配对与双端验收，远端私网入口默认关闭。真实 AI 引擎、外部额度、真实 shell 与多 Agent 编排均未接入。演练的“执行”仅是 SQLite 内的一条无害记录。最终目标为完整可公开交付的产品，见 [产品发布标准](docs/PRODUCT-RELEASE-CRITERIA.md)；最新进度、剩余板块与次日审核见 [模块状态](docs/MVP-STATUS.md)。
+**公开开发预览标签：v0.0.0001（M2.3a）**。截至 2026-12-30 13:05 CST，实体 Mac 与 iPhone 已通过局域网 V1 原授权恢复、双向演练消息、拒绝效果0/批准效果1和手动重连。真实 AI 推理、用户项目目录访问、长期设备授权 V2、异网远程、真实 shell 与多 Agent 编排尚未开放；演练的“执行”仅是 SQLite 内的一条无害记录。最终目标为完整可公开交付的产品，而非演练版；参见 [产品发布标准](docs/PRODUCT-RELEASE-CRITERIA.md)、[产品验收矩阵与最短真实旅程](docs/PRODUCT-ACCEPTANCE.md) 及 [当前进度](CURRENT.md)。
 
 ## 60 秒了解项目
 
@@ -23,7 +23,8 @@
 | docs/ROADMAP.md | 后续里程碑与每阶段验收关卡 |
 | docs/MVP-STATUS.md | 最新全项目板块盘点及集中配合清单 |
 | docs/PRODUCT.md | 当前已批准范围、非目标与后续路线 |
-| docs/PRODUCT-RELEASE-CRITERIA.md | 完整产品范围、十个产品系统与公开交付验收 |
+| docs/PRODUCT-RELEASE-CRITERIA.md | 完整产品范围、公开交付标准 |
+| docs/PRODUCT-ACCEPTANCE.md | 14 个系统的事实证据、真实发布门槛、依赖与集中配合清单 |
 | docs/WORKING-MANUAL.md | 开发、测试、交接、记录的完整手册 |
 | docs/ARCHITECTURE.md | 结构、状态、信任边界 |
 | docs/PROTOCOL.md | HTTP 接口与错误语义 |
