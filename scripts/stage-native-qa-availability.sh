@@ -24,4 +24,4 @@ chmod 600 "$stage/.stage-commit"
 # Scoped environment only; never change global TMPDIR or Flutter settings.
 # Transfer lifecycle to the staged orchestrator, which owns its own roots.
 trap - EXIT
-exec env TMPDIR=/private/tmp CI=true FLUTTER_SUPPRESS_ANALYTICS=true /opt/homebrew/bin/node "$stage/source/scripts/stage-native-qa-availability.mjs" "$commit"
+exec env TMPDIR=/private/tmp CI=true FLUTTER_SUPPRESS_ANALYTICS=true /opt/homebrew/bin/node "$stage/source/scripts/stage-native-qa-availability.mjs" "$commit" "$identity"

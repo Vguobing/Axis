@@ -73,12 +73,29 @@ function command(exe,args,{cwd=source,timeout=15000,input}={}){
   if(r.status!==0||r.error||r.signal)deny('staged_command_failed');
   return r.stdout;
 }
+// Bootstrap uses BSD mktemp's literal dot prefix and passes its exact inode.
+// Only a verified root can be cleaned up; a substituted or foreign path is kept.
+export function stagePreflight(sourcePath,commit,bootstrapIdentity,argumentCount=4,tempPath=tmpdir()){
+  const stagePath=dirname(sourcePath);
+  const stage=ownDirectory(stagePath,'axis-native-client-qa-stage.');
+  if(typeof bootstrapIdentity!=='string'||bootstrapIdentity!==`${stage.dev}:${stage.ino}`)deny('unsafe_bootstrap_identity');
+  try{
+    if(argumentCount!==4||!exactCommit(commit)||tempPath!=='/private/tmp')deny('bad_invocation');
+    const marker=lstatSync(join(stagePath,'.stage-commit'));
+    if(!marker.isFile()||marker.isSymbolicLink()||marker.uid!==process.getuid()||(marker.mode&0o777)!==0o600||marker.nlink!==1||marker.size!==41||
+      realpathSync.native(sourcePath)!==sourcePath||basename(sourcePath)!=='source'||readFileSync(join(stagePath,'.stage-commit'),'utf8')!==commit+'\n')deny('unreviewed_archive');
+    const sourceStat=lstatSync(sourcePath);
+    if(!sourceStat.isDirectory()||sourceStat.isSymbolicLink()||sourceStat.uid!==process.getuid()||(sourceStat.mode&0o777)!==0o700)deny('unsafe_archive');
+    return {stage,sourceStat};
+  }catch(error){
+    // No process, app, or host can have been started at this point.
+    try{if(!removeOwned(stage))console.error('Owned preflight cleanup uncertain; preserved');}catch{console.error('Owned preflight cleanup uncertain; preserved');}
+    throw error;
+  }
+}
 async function main(){
   const commit=process.argv[2],stagePath=dirname(source),owned=[];
-  if(process.argv.length!==3||!exactCommit(commit)||tmpdir()!=='/private/tmp')deny('bad_invocation');
-  const stage=ownDirectory(stagePath,'axis-native-client-qa-stage-');
-  if(realpathSync.native(source)!==source||basename(source)!=='source'||readFileSync(join(stagePath,'.stage-commit'),'utf8')!==commit+'\n')deny('unreviewed_archive');
-  const sourceStat=lstatSync(source);if(!sourceStat.isDirectory()||sourceStat.isSymbolicLink()||sourceStat.uid!==process.getuid()||(sourceStat.mode&0o777)!==0o700)deny('unsafe_archive');
+  const {stage,sourceStat}=stagePreflight(source,commit,process.argv[3],process.argv.length);
   let host=null,hostDone=null,built=false,stopping=false,buildChild=null,buildDone=null,buildUncertain=false;
   let deadline,timer,rl;
   function sourceCurrent(){
@@ -184,4 +201,6 @@ async function main(){
     rl=createInterface({input:process.stdin});rl.on('line',line=>{if(line==='stop')void cleanup();});rl.on('close',()=>void cleanup());
   }catch(e){console.error('Availability-only staging refused or incomplete: '+(e?.message==='offline_build_failed'?'offline build failed':'verification failed'));await cleanup();process.exitCode=1;}
 }
-if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url))await main();
+if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
+  try{await main();}catch{console.error('Availability-only staging refused before build/host: preflight verification failed');process.exitCode=1;}
+}
