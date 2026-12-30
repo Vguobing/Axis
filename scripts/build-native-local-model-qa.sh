@@ -3,13 +3,21 @@
 # uses Ollama, downloads an artifact or modifies installed libraries/settings.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+profile=7b
+profile_flags=()
+if [[ $# -eq 1 && "$1" == --light-fixed ]]; then
+  profile=light-fixed
+  profile_flags=(-DAXIS_LOCAL_MODEL_PROFILE_LIGHT=1)
+elif [[ $# -ne 0 ]]; then
+  echo "Usage: $0 [--light-fixed]" >&2; exit 2
+fi
 llama=/opt/homebrew/Cellar/llama.cpp/1.0.0
 ggml=/opt/homebrew/opt/ggml
 omp=/opt/homebrew/opt/libomp
 root="$(mktemp -d /private/tmp/axis-local-model-qa.XXXXXX)"
 chmod 700 "$root"
 app="$root/AxisLocalModelQA.app"
-bundle="com.axis.qa.localmodel.$(uuidgen | tr '[:upper:]' '[:lower:]')"
+bundle="com.axis.qa.localmodel.$profile.$(uuidgen | tr '[:upper:]' '[:lower:]')"
 frameworks="$app/Contents/Frameworks"
 plugin="$app/Contents/Resources/CPU/libggml-cpu-apple_m1.so"
 mkdir -p "$app/Contents/MacOS" "$frameworks" "$(dirname "$plugin")"
@@ -55,7 +63,7 @@ done
 # Compile/link with the precise installed headers/library versions. No CLI or
 # server implementation linked. The only explicit CPU backend load is in the
 # bounded invocation, after all runtime gates and manual choice.
-common=(-Wall -Wextra -Werror -Wno-deprecated-declarations -O2 -I"$llama/include" -I"$ggml/include")
+common=(-Wall -Wextra -Werror -Wno-deprecated-declarations -O2 -I"$llama/include" -I"$ggml/include" "${profile_flags[@]}")
 /usr/bin/clang "${common[@]}" -c services/host/native/local_model_inference.c -o "$root/inference.o"
 /usr/bin/clang "${common[@]}" -fobjc-arc -c services/host/native/local_model_qa_app.m -o "$root/app.o"
 /usr/bin/clang "$root/app.o" "$root/inference.o" -framework AppKit -framework Foundation -framework CoreFoundation -framework Security \
@@ -72,6 +80,6 @@ codesign --verify --strict --deep "$app"
 codesign -d --xml --entitlements "$root/actual-entitlements.plist" "$app"
 plutil -convert json -o "$root/actual-entitlements.json" "$root/actual-entitlements.plist"
 node -e 'const x=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); if(Object.keys(x).length!==2||x["com.apple.security.app-sandbox"]!==true||x["com.apple.security.files.user-selected.read-only"]!==true) process.exit(1);' "$root/actual-entitlements.json"
-printf '%s\n' "APP=$app" "BUNDLE=$bundle" "ROOT=$root"
+printf '%s\n' "PROFILE=$profile" "APP=$app" "BUNDLE=$bundle" "ROOT=$root"
 shasum -a 256 "$app/Contents/MacOS/AxisLocalModelQA" "$frameworks/"*.dylib "$plugin"
 printf '%s\n' 'BUILD_AND_SIGNATURE_ONLY; NOT LAUNCHED; ACTUAL MODEL NOT LOADED; RUNTIME EGRESS AND POWERBOX NOT VERIFIED'

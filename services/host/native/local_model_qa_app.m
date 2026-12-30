@@ -39,8 +39,8 @@ static NSString *memoryReport(BOOL *allowed){
 - (void)applicationDidFinishLaunching:(NSNotification *)n{
     (void)n;self.modelFD=-1;
     self.window=[[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,690,485) styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:NO];
-    self.window.title=@"Axis · 本地 7B 单次合成实验（独立候选）";self.window.releasedWhenClosed=NO;
-    self.label=[NSTextField wrappingLabelWithString:@"仅测试本机已安装的固定 Qwen2.5-coder 7B 权重，不连接 Ollama 服务，不下载、不读取聊天记录。\n必须先完成本应用的本地隔离与外部零流量验证；再手动选择只读单文件。无自动运行。"];
+    self.window.title=[NSString stringWithFormat:@"Axis · %s 单次合成实验（独立候选）",AXIS_MODEL_LABEL];self.window.releasedWhenClosed=NO;
+    self.label=[NSTextField wrappingLabelWithString:[NSString stringWithFormat:@"仅测试固定的 %s 本机权重，不连接 Ollama 服务，不下载、不读取聊天记录。\n必须先完成本应用的本地隔离与外部零流量验证；再手动选择只读单文件。无自动运行。",AXIS_MODEL_LABEL]];
     self.label.frame=NSMakeRect(24,80,642,378);self.label.font=[NSFont systemFontOfSize:14];
     self.probeButton=[NSButton buttonWithTitle:@"1. 验证本进程隔离" target:self action:@selector(probeOnce:)];
     self.chooseButton=[NSButton buttonWithTitle:@"2. 外部零流量已确认，选择文件" target:self action:@selector(chooseOnce:)];
@@ -85,11 +85,11 @@ static NSString *memoryReport(BOOL *allowed){
     if(!axis_proxy_environment_empty()){self.label.stringValue=@"未通过：代理环境重新出现。";return;}
     NSOpenPanel *panel=NSOpenPanel.openPanel;
     panel.canChooseFiles=YES;panel.canChooseDirectories=NO;panel.allowsMultipleSelection=NO;panel.resolvesAliases=NO;
-    panel.prompt=@"只读选择";panel.message=@"选择已核对的现有 Qwen2.5-coder 7B 单个权重文件；不会复制或修改。";
+    panel.prompt=@"只读选择";panel.message=[NSString stringWithFormat:@"选择已核对的 %s 单个权重文件；不会复制或修改。",AXIS_MODEL_LABEL];
     [panel beginWithCompletionHandler:^(NSModalResponse response){
       if(response!=NSModalResponseOK||panel.URLs.count!=1){self.label.stringValue=@"未选择文件；没有推理。";return;}
       NSURL *url=panel.URL;
-      NSString *expectedName=[@"sha256-" stringByAppendingString:@AXIS_MODEL_SHA256];
+      NSString *expectedName=@AXIS_MODEL_FILENAME;
       if(!url.isFileURL||![url.lastPathComponent isEqualToString:expectedName]){
         self.label.stringValue=@"不是本次固定的模型文件；没有读取或加载。";return;
       }
@@ -117,7 +117,7 @@ static NSString *memoryReport(BOOL *allowed){
           alarm(0);self.hashing=NO;
           if(!verified){[self closeSelection];self.label.stringValue=@"模型SHA256或同一文件描述符身份未确认；不加载。";return;}
           BOOL allowed=NO;NSString *mem=memoryReport(&allowed);
-          self.label.stringValue=[NSString stringWithFormat:@"固定 Qwen2.5-coder 7B 权重 SHA256真实匹配，合成任务：%s\n\n%@\n同一只读FD；不自动执行。",AXIS_SYNTHETIC_PROMPT,mem];
+          self.label.stringValue=[NSString stringWithFormat:@"固定 %s 权重 SHA256真实匹配，合成任务：%s\n\n%@\n同一只读FD；不自动执行。",AXIS_MODEL_LABEL,AXIS_SYNTHETIC_PROMPT,mem];
           if(!allowed){[self closeSelection];return;}
           self.runButton.enabled=YES;
         });

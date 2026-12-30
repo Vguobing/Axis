@@ -5,7 +5,17 @@
 #include <stdio.h>
 #include <string.h>
 int main(void){
+    #ifdef AXIS_LOCAL_MODEL_PROFILE_LIGHT
+    assert(AXIS_MODEL_BYTES==UINT64_C(491400064));
+    assert(strcmp(AXIS_MODEL_FILENAME,"qwen2.5-coder-0.5b-instruct-q4_k_m.gguf")==0);
+    assert(strcmp(AXIS_MODEL_SHA256,"1d9614638d18024d0fbb36575a15f1302a3adf044df10345688ec4f6e1c4ff32")==0);
+    assert(!axis_memory_gate(16*AXIS_GIB,3*AXIS_GIB+AXIS_GIB/2));
+    assert(axis_memory_gate(16*AXIS_GIB,4*AXIS_GIB));
+#else
     assert(AXIS_MODEL_BYTES==UINT64_C(4683074048));
+    assert(strcmp(AXIS_MODEL_FILENAME,"sha256-60e05f2100071479f596b964f89f510f057ce397ea22f2833a0cfe029bfc2463")==0);
+    assert(!axis_memory_gate(16*AXIS_GIB,4*AXIS_GIB));
+#endif
     assert(AXIS_REQUIRED_AVAILABLE==AXIS_MODEL_BYTES+AXIS_MODEL_WORKSPACE+AXIS_OS_RESERVE);
     assert(!axis_memory_gate(16*AXIS_GIB,3*AXIS_GIB+AXIS_GIB/2));
     assert(!axis_memory_gate(16*AXIS_GIB,AXIS_REQUIRED_AVAILABLE-1));

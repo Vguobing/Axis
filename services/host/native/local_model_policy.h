@@ -6,8 +6,21 @@
 #include <sys/stat.h>
 #include <stdbool.h>
 #include <stddef.h>
+// Compile-time exact allowlist; one artifact per candidate, never runtime
+// switching or lookup. Default existing 7B remains exactly unchanged.
+#if defined(AXIS_LOCAL_MODEL_PROFILE_LIGHT) && AXIS_LOCAL_MODEL_PROFILE_LIGHT == 1
+#define AXIS_MODEL_LABEL "Qwen2.5-Coder 0.5B Q4_K_M"
+#define AXIS_MODEL_FILENAME "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf"
+#define AXIS_MODEL_BYTES UINT64_C(491400064)
+#define AXIS_MODEL_SHA256 "1d9614638d18024d0fbb36575a15f1302a3adf044df10345688ec4f6e1c4ff32"
+#elif !defined(AXIS_LOCAL_MODEL_PROFILE_LIGHT)
+#define AXIS_MODEL_LABEL "Qwen2.5-Coder 7B"
 #define AXIS_MODEL_BYTES UINT64_C(4683074048)
 #define AXIS_MODEL_SHA256 "60e05f2100071479f596b964f89f510f057ce397ea22f2833a0cfe029bfc2463"
+#define AXIS_MODEL_FILENAME "sha256-" AXIS_MODEL_SHA256
+#else
+#error Unsupported model profile
+#endif
 #define AXIS_GIB UINT64_C(1073741824)
 #define AXIS_MODEL_WORKSPACE (AXIS_GIB + AXIS_GIB/2) // runtime + small context/batch
 #define AXIS_OS_RESERVE (2*AXIS_GIB)

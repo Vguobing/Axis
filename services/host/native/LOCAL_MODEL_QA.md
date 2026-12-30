@@ -20,6 +20,44 @@ smallest matching cached main GGUF in the authorized Ollama library inventory
 (another 7B vision and 8B were larger). Do not launch a 7B generation at the
 observed resource level. No smaller artifact was downloaded.
 
+## Explicit lightweight profile (separate build)
+
+After the user separately chose the lightweight model for this local QA,
+the official current LFS pointer confirmed exact size 491,400,064 bytes and
+SHA256 1d9614638d18024d0fbb36575a15f1302a3adf044df10345688ec4f6e1c4ff32.
+The official file's last modification is upload revision
+bf1da6ca8f02b444067db175f02a14e74f49c5c0 (Apache-2.0).
+Official [weight commit](https://huggingface.co/Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF/commit/bf1da6ca8f02b444067db175f02a14e74f49c5c0)
+and [Git LFS pointer](https://huggingface.co/Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF/raw/main/qwen2.5-coder-0.5b-instruct-q4_k_m.gguf)
+provide the public metadata. The candidate's optional, explicitly selected
+build flag --light-fixed bakes in **only** that exact official filename,
+size and hash. The existing default 7B candidate and its identity remain
+unchanged; no runtime switching, fallback or alternate prompt is introduced.
+For 0.5B the same conservative weight + 1.5 GiB runtime + 2 GiB OS reserve
+formula is approximately 3.96 GiB available. Resource rechecks remain
+mandatory, not a guarantee or hard OS cap.
+
+### Acquisition outcome
+
+The user explicitly approved downloading only this public lightweight
+artifact. Local direct anonymous official metadata HTTPS returned connection
+refused. After separate approval of the user's **existing**, validated,
+credential-free literal-loopback HTTPS proxy for this public asset only,
+the single logical pinned asset GET reached the initial HTTPS service,
+but its redirect was outside the predeclared exact official HTTPS/CDN host
+allowlist. The downloader refused the redirect, did not fetch redirected
+asset bytes, and removed its own incomplete private staging directory.
+No model file was published or loaded. No retry, mirror, alternative CDN
+allowlist expansion, VPN or proxy modification occurred. This is an asset
+acquisition blocker, not a failure of the lightweight model profile or
+evidence of isolated inference. A manually obtained official pinned weight
+must still pass exact file identity, size, full SHA256, and every runtime
+gate before actual use.
+
+The lightweight candidate and default 7B policy synthetic tests both
+passed; a separately signed build was produced but not launched. The
+model remains absent from this QA staging and no inference has run.
+
 ## Standalone candidate
 
 `scripts/build-native-local-model-qa.sh` compiles, links, stages and signs
@@ -96,7 +134,4 @@ If a smaller alternative is wanted later, Qwen's official
 [Qwen2.5-Coder-0.5B-Instruct Q4_K_M GGUF](https://huggingface.co/Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF/blob/main/qwen2.5-coder-0.5b-instruct-q4_k_m.gguf)
 is 491 MB at weight commit `bf1da6ca8f02b444067db175f02a14e74f49c5c0`
 and SHA256 `1d9614638d18024d0fbb36575a15f1302a3adf044df10345688ec4f6e1c4ff32`.
-It is not present in the inspected Ollama library, has not been downloaded,
-and is not a fallback or configured model. Acquisition and actual test would
-require a distinct decision and the same fixed-artifact/isolation/resource
-gate.
+It was not present in the inspected Ollama library and is not a fallback or configured production model. A later user-approved acquisition is tracked separately from actual inference; the exact identity, isolation, and resource gates still apply.
