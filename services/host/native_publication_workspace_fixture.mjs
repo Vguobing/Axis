@@ -7,6 +7,7 @@ import {join} from 'node:path';
 import {randomBytes,createHash} from 'node:crypto';
 import {AxisStore} from './store.mjs';
 import {WorkbenchStore} from './workbench.mjs';
+import {makeHostIdentity} from './lifecycle.mjs';
 import {MODEL_LIGHT,MODEL_BYTES} from '../../scripts/native-local-model-qa-protocol.mjs';
 const source='synthetic_native_publication_fixture',actorId='fixture-native-owner';
 const id=()=>randomBytes(32).toString('hex'),hash=x=>createHash('sha256').update(x).digest('hex');
@@ -105,11 +106,27 @@ export function createNativePublicationWorkspaceFixture(options){
   function cancel(c,raw){ownerOnly(c);const b=check(raw);return tx(()=>{const r=row(b);if(!r)deny('fixture_state');if(r.technical==='dispatch_committed')return terminal(b,r.technical,'unknown','cancel_requested');if(r.technical==='prepared')return terminal(b,r.technical,'not_dispatched','cancel_requested');return out(b);});}
   function recover(c,raw){ownerOnly(c);const b=check(raw);return tx(()=>out(b));}
   const readScope=Object.freeze({journalId:scope.journalId,projectId:scope.projectId,sessionId:scope.sessionId});
-  function history(c,requested,beforeSeq=Number.MAX_SAFE_INTEGER,limit=50){if(![desktop,phone].includes(c)||!current()||!exact(requested,Object.keys(readScope))||!Object.keys(readScope).every(k=>requested[k]===readScope[k]))deny('fixture_read_scope');
+  function readOnly(c,requested){if(![desktop,phone].includes(c)||!current()||!exact(requested,Object.keys(readScope))||!Object.keys(readScope).every(k=>requested[k]===readScope[k]))deny('fixture_read_scope');}
+  function history(c,requested,beforeSeq=Number.MAX_SAFE_INTEGER,limit=50){readOnly(c,requested);
     return tx(()=>Object.freeze({source,journalId:scope.journalId,...workbench.history(scope.sessionId,beforeSeq,limit),eventSequence:db.prepare('SELECT coalesce(max(seq),0) AS seq FROM events').get().seq}));}
+  // The wire adapter receives only an explicitly owner-authorized synthetic
+  // credential. No token file or production credential is read or retained.
+  function gateway(c){ownerOnly(c);return Object.freeze({token,runtimeId:scope.runtimeId,proof(port,nonce){ownerOnly(c);return makeHostIdentity(token,port,instanceId,scope.journalId).proof(nonce);}});}
+  function snapshot(c,requested,device){readOnly(c,requested);
+    if(!exact(device,['id','name','role'])||typeof device.id!=='string'||typeof device.name!=='string'||device.name.length>64||
+      (c===desktop?(device.id!=='host-admin'||device.role!=='admin'):(!/^remote-[a-f0-9-]{36}$/.test(device.id)||device.role!=='approver')))deny('fixture_read_scope');
+    return tx(()=>{
+      const workspace=workbench.snapshot(scope.sessionId,()=>deny('fixture_action'));
+      const project=workspace.projects.filter(x=>x.id===scope.projectId),sessions=workspace.sessions.filter(x=>x.id===scope.sessionId&&x.projectId===scope.projectId);
+      if(project.length!==1||sessions.length!==1||workspace.selectedSessionId!==scope.sessionId||workspace.actions.length!==0)deny('fixture_read_scope');
+      const sequence=db.prepare('SELECT coalesce(max(seq),0) AS seq FROM events').get().seq;
+      const events=db.prepare("SELECT e.seq,e.kind,e.action_id AS actionId,e.actor,e.at,e.detail FROM events e JOIN axis_native_publication_links l ON l.event_seq=e.seq ORDER BY e.seq DESC LIMIT 200").all().reverse();
+      return Object.freeze({device:{...device},sessions:[],actions:[],events,sequence,serverTime:Date.now(),workbench:{...workspace,projects:project,sessions}});
+    });
+  }
   function reopen(c){ownerOnly(c);epoch++;instanceId=id();db.close();db=null;open();return tx(()=>{for(const r of db.prepare("SELECT * FROM axis_native_publication_requests WHERE technical IN('prepared','dispatch_committed')").all())terminal(check(JSON.parse(r.binding)),r.technical,r.technical==='prepared'?'not_dispatched':'unknown','host_reopened');return readScope;});}
   function failPublication(c){ownerOnly(c);db.exec("CREATE TEMP TRIGGER native_publication_fail BEFORE INSERT ON axis_native_publication_links BEGIN SELECT RAISE(ABORT,'synthetic failure'); END");}
   function ordinaryRefuses(c){ownerOnly(c);try{const s=new AxisStore(path,token);s.close();return false;}catch(e){return e.message==='Unsupported database version';}}
   function close(){if(closed)return;closed=true;epoch++;try{db?.close();}finally{if(rootCurrent())rmSync(root,{recursive:true,force:true});}}
-  return Object.freeze({owner,desktop,phone,readScope,binding,decide,claim,cancel,recover,history,reopen,failPublication,ordinaryRefuses,close});
+  return Object.freeze({owner,desktop,phone,readScope,binding,decide,claim,cancel,recover,history,snapshot,gateway,reopen,failPublication,ordinaryRefuses,close});
 }
