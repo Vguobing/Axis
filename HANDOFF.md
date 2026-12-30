@@ -1,0 +1,67 @@
+# 天枢 Axis · 接手入口（持续更新）
+
+**最后独立验收快照：2026-12-30 16:47 CST。** 当前分支 main；已验证源码基线 `bc7c3a4`（用 `git log -1` 确认后续提交）。公开开发预览标签为 `v0.0.0001`，并非正式产品发行。本文只是快照和阅读索引，不替代 Git、测试或真实设备证据；后续更新本页时用最新确认事实替换状态表，历史只追加到工作日志。
+
+## 1. 产品是什么、做到什么才算完成
+
+天枢是一个个人 AI 指挥台：Mac 上选择真实项目与模型并工作，手机查看同一权威会话，在外出不同网络时继续、明确审批；支持合法的多模型/账号及可验证用量、任务编排、工具连接、可维护的公开产品。**第零要求好看**：设计向 Orca/Gravitas 的清晰和灵活体验学习，以中文友好、原生快捷键、稳定布局为准。无证据不显示虚假额度，不把测试或演练伪装成真实 AI。所有权以主机为准，客户端不直接执行。
+
+目标不是更多功能名或一次点击演练，是完整真实闭环。先破当前业务阻塞，再逐个扩展，按 [14 项产品验收](docs/PRODUCT-ACCEPTANCE.md) 判定发布资格。产品说明、用户最初需求和历史阶段见 [PRODUCT](docs/PRODUCT.md)、[ROADMAP](docs/ROADMAP.md)。
+
+## 2. 五分钟接手
+
+1. 在正确仓库根目录检查 `git status --short`、`git log -5 --oneline`。如有其他 Agent 未提交文件，先确认责任边界，不清理/覆盖/重置。
+2. 阅读本页、[AGENTS](AGENTS.md)、[工作手册](docs/WORKING-MANUAL.md)、[验收矩阵](docs/PRODUCT-ACCEPTANCE.md)；需要做架构才读 [ARCHITECTURE](docs/ARCHITECTURE.md)、[PROTOCOL](docs/PROTOCOL.md)、[ADR](docs/adr/)；涉及界面必读 [DESIGN](DESIGN.md)。
+3. [CURRENT](CURRENT.md) 与 [最新工作日志](docs/work-log/2026-12-30.md) 不是计划表，是追加的证据、失败与变更。**本页的快照若与新提交/实测冲突，以更具体的新证据为准，先矫正本页。**
+4. 依 [TEST-PLAN](docs/TEST-PLAN.md) 和具体模块说明，运行针对改动的合成或临时真实环境验证；没有当期许可，不启动真实模型、账户、外部服务或现有主机。
+5. 汇报事实/未知/下一步、改动范围及回归结果；经验证的源码及交接文档可按所有者此前授权推送已确认的 Axis origin/main；不扩大为 tag、安装包、部署、收费或其他仓库授权。
+
+## 3. 代码地图
+
+| 位置 | 责任 |
+|---|---|
+| `apps/axis_client/lib/` | Flutter/Dart 桌面和移动工作台，布局、会话、审批、历史、可信 API 与恢复。 |
+| `apps/axis_client/macos/Runner/`、`ios/Runner/` | 平台窗口、键盘、权限/流水线/设备桥；签名、外部副作用要单独验收。 |
+| `services/host/server.mjs`、`store.mjs`、`workbench.mjs` | Node 本机回环 API、权威 SQLite 日志与会话/权限。默认演练效果是无害 marker，不是真实引擎。 |
+| `services/host/lifecycle.mjs`、`host-manager.mjs` | 私有运行目录、真实身份、锁、备份及主机生命周期。 |
+| `services/host/native/` | 独立安全QA、钥匙串/模型/凭据原生候选源；源码存在不等于实际启用。 |
+| `services/host/remote_*` | 手机配对、V1/V2身份、远程通信及权限边界。 |
+| `tests/`、`apps/axis_client/test/`、`scripts/` | 真实临时 HTTP/SQLite、原生隔离、合成组件、构建与验证。 |
+| `docs/`、`docs/work-log/`、`docs/adr/` | 手册、可追溯证据、决策/失败、发行门与指南。 |
+
+## 4. 当前事实，不是完成百分比
+
+| 板块 | 已证实 | 仍需完成 |
+|---|---|---|
+| Mac/iPhone V1 | 真实实体手机原有授权恢复、完整型号、同 LAN 双向演练、拒绝0/批准1、重连同 actor 历史。 | 真实同会话模型结果、持续体验、撤销及24小时以上续期；保留已有设备，不能按同名合并。 |
+| 桌面 UI | 三轮色阶、弹性两/三栏与安全会话 Markdown；首次空栏按需收起，不覆盖保存偏好。全量 Flutter 321/321；Mac 新 UI 包 staging 真实验签，未安装；用户重新打开原版本。 | Shift+回车与额度栏进行中（未提交，不能宣布已安装）；合并验收后等用户退出，备份再换客户端；主机更新另行计划。 |
+| 本地引擎 | 真实独立 Qwen 0.5B 两次生成；第二次 10 tokens、EOG、UTF8 有效、包含42、五项探测零额外流量。严格仅42仍失败。 | 真实 Axis 同一权威 journal 内的授权→生成→持久化→手机恢复；不要降低答案标准，不自动重试或发布未经验证正文。 |
+| 原生模型监督 | 独立回执/启动票据，与真实临时 managed host HTTP gate 接线（默认 off）；Mac 固定 launcher standalone SDK/合成验证通过，未注册实际目标。 | 可信独立 native verifier、实际 Runner channel 和明确用户操作、真实隔离部署与端到端；生产运行库无启用/迁移。 |
+| 模型账号/额度 | 本机目录真实读取4列出/3候选，UI源码真实状态栏；DeepSeek 官方余额契约、多账户注册、native 私有 vault/安全输入均隔离测试通过。 | 真实签名group、可信IPC、真实账户登录与合法只读余额接口、其他provider；不得读取已登录 CLI 密钥，未确认余额和 token 用量必须未知。 |
+| 项目目录/导出 | 项目 metadata 独立验证；真实独立原生 PowerBox 目录合成保存成功。 | 生产导出 gate 默认 off，实际项目目录权限/ACL/引擎 cwd/文件授权仍未接。 |
+| 长期身份/WAN | V2独立协议、Keychain/SDK与隔离回归；异网出站 relay 隔离验证。 | 正式 V2 持久身份/安全迁移，真实异网蜂窝、可信部署与运维；LAN 不是异网验收。 |
+| 多 Agent、CLI/MCP、发行 | 产品验收与安全合约/准备。 | 真实模型/工具任务编排、可交付平台、签名公证、发行与许可证协议。 |
+
+## 5. 当前并行工作与下一个真实关卡
+
+- **主机/本地引擎**：优先做可信、默认关闭的 Dart + native 受限启动通道；真实主机授权必须与原演练审批隔离。连接已验的真实临时 managed host/HMAC 到明确 native 选择，再以独立测试 journal 接可靠真实结果。依据 [监督](services/host/NATIVE_MODEL_SUPERVISOR.md)、[原生启动](services/host/NATIVE_MODEL_MAC_LAUNCHER.md)、[回执](services/host/NATIVE_INFERENCE_RECEIPT_FIXTURE.md)、[实际轻量测试](services/host/native/LOCAL_MODEL_QA.md)。
+- **账号与用量**：先合法单个 provider（DeepSeek）原生安全输入、单独真实授权、余额来源/币种/时效；后续按 provider 官方能力扩展。依据 [模型账户和用量](docs/MODEL-ACCOUNTS-USAGE.md)、[账户台账](docs/PROVIDER-ACCOUNT-REGISTRY-CONTRACT.md)、[私有凭据](docs/DEEPSEEK-NATIVE-CREDENTIAL-CONTRACT.md)、[安全输入](docs/DEEPSEEK-SECURE-ENTRY-CONTRACT.md)。当前不允许任何实际账户读取。
+- **UI/UX**：专职持续迭代。用户要求 Shift+Return 发送，同时保留 Cmd+Return 和普通 Return 换行、IME 安全；Gravitas 本地发布文档未确认其真实绑定；按用户习惯实现。Orca 风格底栏区别本机目录、正式运行、金额、时间窗口、未知、失效；当前会话实际路由独立于查看额度，不能自动切换。
+- **发布合规与协议（待办）**： [RELEASE-COMPLIANCE-TODO](docs/RELEASE-COMPLIANCE-TODO.md)，根 LICENSE 由所有者决定，第三方来源/模型/素材/依赖/SBOM、服务商条款、用户与隐私协议和发行签名逐一核查。
+- 实际用户当前仅需在合适时统一退出/更新候选和后续真实验收；不反复发扫码/本地模型实验。新的真实模型、账户、Keychain/签名组、WAN/迁移/发布仍分别需要清楚 scope 与当期明确许可。
+
+## 6. 可复查验证
+
+本轮前后证据分别写在 work-log：截止 23b1684 Node 全量 309 PASS、3 已明示 SKIP；截止 0ea05a1 Flutter 全量 321 PASS，analyze clean，后续独立 native launcher 15/15 与 secure entry/vault 8 组通过（不是后一版全量合并验收）。健康状态和构建都不是实机发行通过。
+
+- 完整可复现套件：`./scripts/verify.sh`（测试用私有临时目录与回环，现时系统版本/缓存须确认）。
+- Node 单测：`node --test tests/*.test.mjs`。
+- Flutter：在 `apps/axis_client` 下 `flutter --no-version-check analyze --no-pub` 与 `flutter --no-version-check test --no-pub`。Mac Debug build 见 README；生成包必须 staging 重封、验签再替换现有安装，绝不强行结束用户进程。
+- 各独立脚本/natives 的实际命令及限制见相应模块文档。原生格式化测试固定本机 libllama 1.0.0，是显式 opt-in 验证，不是每台机器的依赖。
+- 私人 runtime、token/密钥、用户文件、模型权重、构建包，不读不打印不提交；真实备份/迁移/停止/发布按最小权限与显式 scope 处理。
+- 旧物理手机/host连接不要为了每次改代码重复配对或清历史。空构建、模拟器、真实硬件、生产安装、正式发行分别标清。
+- 已获准的研发执行路径是 Dot 自身及原生子 Agent；不要启动用户的 Work/Codex 或其他外部模型/付费工具，不臆测历史额度。
+
+## 7. 交接收口约定
+
+每次有意义提交都更新本页的精简快照（涉及状态或下一步发生变化时）、CURRENT 尾部和当日 work-log，验收变化则更新 PRODUCT-ACCEPTANCE；设计/接口变更分别更新 DESIGN/PROTOCOL，有取舍追加 ADR。正文不复制完整测试输出：写命令、通过数、失败、限制、复现与具体路径。不要将仍在其他 Agent 工作区的文件写成已合并成果。项目接手无需访问聊天上下文。 

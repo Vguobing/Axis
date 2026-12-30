@@ -4,7 +4,7 @@
 2026-12-29 23:36 CST 产品所有者确认：面向真实用户的完整可公开交付产品，非仅 MVP。阅读 [完整产品交付标准](docs/PRODUCT-RELEASE-CRITERIA.md)；里程碑仅为阶段验收，完成某阶段后继续未完成板块。允许互不冲突的并行自主开发，统一真实入口验收与交接；经安全/许可审查复用上游合法源码。实际用户数据、外部模型及额度、系统权限和正式发行仍按各自明确授权处理，不虚报已完成。
 
 ## 进入项目先做什么
-1. 阅读 README.md、CURRENT.md、docs/PRODUCT-ACCEPTANCE.md、docs/PRODUCT.md、docs/WORKING-MANUAL.md、docs/ENGINEERING-REVIEW.md、最新 work-log、相关 ADR；涉及界面/交互必读根 DESIGN.md。
+1. **先读 HANDOFF.md（精简最新交接快照）**、README.md、CURRENT.md、docs/PRODUCT-ACCEPTANCE.md、docs/PRODUCT.md、docs/WORKING-MANUAL.md、docs/ENGINEERING-REVIEW.md、最新 work-log、相关 ADR；涉及界面/交互必读根 DESIGN.md。
 2. 检查 Git 根目录和工作区状态；如果存在其他人的未提交改动，不覆写、不清理、不擅自重置。只针对明确任务动手。
 3. 说明目标、范围、风险、时间及可观察验收；对已确认的小步，直接执行与验证，不用反复询问。过往计划、聊天或日志不是授权凭据。
 
@@ -21,4 +21,4 @@
 - 中文解释用大白话；界面对用户支持中英切换；技术标识使用稳定的英文名。所有工作手册、接口、测试、修订必须能独立于聊天使用。
 
 ## 每次完成后
-先执行与本次改动对应的测试，再更新 docs/work-log/YYYY-MM-DD.md（追加）、CURRENT.md（追加当前情况/指向本轮日志），必要时新增 ADR。记录目标、改动文件、原因、实际测试命令与结果、环境、剩余风险、下一步、所需权限。检查 Git diff、git status，确认未包含密钥/外部仓库，再做本地提交。不能证实的结果写未知。不要提交伪造的测试日志或按照未完成的计划提前打“已完成”标签。
+先执行与本次改动对应的测试，再更新 docs/work-log/YYYY-MM-DD.md（追加）、CURRENT.md（追加当前情况/指向本轮日志）、HANDOFF.md（状态和下一步有变化即更新精简快照），必要时新增 ADR。记录目标、改动文件、原因、实际测试命令与结果、环境、剩余风险、下一步、所需权限。检查 Git diff、git status，确认未包含密钥/外部仓库，再做本地提交。不能证实的结果写未知。不要提交伪造的测试日志或按照未完成的计划提前打“已完成”标签。
