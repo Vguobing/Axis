@@ -8,7 +8,9 @@ import Security
 import FlutterMacOS
 #endif
 
+enum AxisNativeQAProfileMode:String {case launch,availabilityOnly="availability-only"}
 struct AxisNativeQAChannelConfig {
+    let mode:AxisNativeQAProfileMode
     let manifest: AxisNativeQAManifest
     let scope: AxisNativeQAScope
     let port: Int
@@ -18,6 +20,7 @@ struct AxisNativeQAChannelConfig {
         guard bundle.bundleIdentifier=="com.axis.local.nativeModelQAClient",
               let gate=bundle.object(forInfoDictionaryKey:"AxisNativeModelQATestEnabled") as? NSNumber,
               CFGetTypeID(gate)==CFBooleanGetTypeID(),gate.boolValue,
+              let modeValue=bundle.object(forInfoDictionaryKey:"AxisNativeModelQATestMode") as? String,let mode=AxisNativeQAProfileMode(rawValue:modeValue),
               let raw=bundle.object(forInfoDictionaryKey:"AxisNativeModelQATestManifest") as? [String:Any],
               Set(raw.keys)==Set(["root","bundleId","manifestDigest","files"]),
               let root=raw["root"] as? String,let bundleId=raw["bundleId"] as? String,
@@ -35,8 +38,14 @@ struct AxisNativeQAChannelConfig {
               SecCodeCopySigningInformation(code,SecCSFlags(rawValue:kSecCSSigningInformation),&info)==errSecSuccess,
               let signing=info as? [String:Any],signing[kSecCodeInfoIdentifier as String] as? String==bundle.bundleIdentifier
         else{return nil}
-        return Self(manifest:manifest,scope:scope,port:portNumber.intValue)
+        return Self(mode:mode,manifest:manifest,scope:scope,port:portNumber.intValue)
     }
+    var publicAvailabilityProfile:[String:Any]?{
+        guard mode == .availabilityOnly else{return nil}
+        var values:[String:Any]=scope.strings;values["modelBytes"]=491400064
+        return ["state":"profile","scope":values,"port":port]
+    }
+    func permits(_ method:String)->Bool{mode == .launch || method != "launch"}
 }
 
 // Native-owned, testable ephemeral selection/proof lease. It cannot read
@@ -139,14 +148,21 @@ final class AxisNativeModelQAChannel {
     private func handle(_ call: FlutterMethodCall,_ result:@escaping FlutterResult){
         if call.method=="cancel"{ guard call.arguments==nil else{result(["state":"invalid"]);return}
             invalidate();result(["state":"cancelled"]);return }
-        guard ["authorizeFixture","availability","launch"].contains(call.method) else{result(FlutterMethodNotImplemented);return}
+        guard ["profile","authorizeFixture","availability","launch"].contains(call.method) else{result(FlutterMethodNotImplemented);return}
         // Standard signed bundle ID and ordinary Info.plist never pass.
         // No actual token, remembered bookmark, manifest or host contact
         // is touched in the ordinary product.
         guard let config=AxisNativeQAChannelConfig.load(bundle:.main),
-              AxisNativeQAFixtureSelection.signedFixtureScope(bundle:.main) != nil,
+              AxisNativeQAFixtureSelection.signedDescriptor(bundle:.main) != nil,
               let window=window,window.isVisible,NSApp.isActive
         else{result(["state":"unavailable"]);return}
+        if call.method=="profile"{
+            guard call.arguments==nil,let profile=config.publicAvailabilityProfile else{result(["state":"unavailable"]);return}
+            result(profile);return
+        }
+        // Availability-only signed profile has no native launcher authority,
+        // even if the renderer supplies a valid or forged ticket.
+        guard config.permits(call.method) else{result(["state":"unavailable"]);return}
         guard !active,let args=call.arguments as? [String:Any] else{result(["state":"invalid"]);return}
         let isLaunch=call.method=="launch",isAuthorize=call.method=="authorizeFixture"
         let keys:Set<String>=isLaunch ? ["scope","port","ticket"]:["scope","port"]
@@ -170,7 +186,7 @@ final class AxisNativeModelQAChannel {
             guard let self=self,self.generation==epoch,self.active else{return};self.invalidate()
         }
         if isAuthorize{
-            guard (try? config.manifest.verify()) != nil else{finish("unavailable");return}
+            guard config.mode == .availabilityOnly || (try? config.manifest.verify()) != nil else{finish("unavailable");return}
             guard let lease=authorization.beginSelection() else{finish("unavailable");return}
             // This is the only path that opens a native selection dialog.
             // Exact signed fixture config + explicit native file choice.
@@ -193,7 +209,7 @@ final class AxisNativeModelQAChannel {
         let phase:AxisNativeQAProofPhase=isLaunch ? .launch:.availability
         authorization.verify(scope:scope,port:config.port,phase:phase){[weak self] ok in
             guard let self=self,current() else{return}
-            guard ok,(try? config.manifest.verify()) != nil else{self.authorization.invalidate();finish("unavailable");return}
+            guard ok,config.mode == .availabilityOnly || (try? config.manifest.verify()) != nil else{self.authorization.invalidate();finish("unavailable");return}
             if !isLaunch{finish("available");return}
             guard let ticket=args["ticket"] as? [String:Any],
                   AxisNativeModelQALauncher.preflight(raw:ticket,manifest:config.manifest,expected:scope,now:Int64(Date().timeIntervalSince1970*1000))

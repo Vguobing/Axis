@@ -51,19 +51,20 @@ private func vNonce()throws->String {
 // temporary directory is eligible. Dedicated sandbox may deny that path;
 // stop rather than use another path/bookmark/permission. Never accept
 // a production runtime, renderer-supplied root or an arbitrary token file.
+enum AxisNativeQAFixtureRootPolicy {case nativeTemp,signedAvailabilityOnlyPrivateTmp}
 struct AxisNativeQAFixtureCredentialScope {
     let root:String
     let scope:AxisNativeQAScope
     let port:Int
     private let rootIdentity:String
     var expectedFile:URL {URL(fileURLWithPath:root+"/admin-token")}
-    init(root:String,scope:AxisNativeQAScope,port:Int)throws{
+    init(root:String,scope:AxisNativeQAScope,port:Int,policy:AxisNativeQAFixtureRootPolicy = .nativeTemp)throws{
         let leaf=URL(fileURLWithPath:root).lastPathComponent,prefix="axis-native-qa-http-fixture-"
         let suffix=String(leaf.dropFirst(prefix.count))
         guard leaf.hasPrefix(prefix),suffix.utf8.count==6,
               suffix.utf8.allSatisfy({(48...57).contains($0)||(65...90).contains($0)||(97...122).contains($0)}),
               vCanonical(root)==root,
-              vCanonical(FileManager.default.temporaryDirectory.path)==vCanonical(URL(fileURLWithPath:root).deletingLastPathComponent().path),
+              (policy == .signedAvailabilityOnlyPrivateTmp ? root.hasPrefix("/private/tmp/axis-native-qa-http-fixture-")&&URL(fileURLWithPath:root).deletingLastPathComponent().path=="/private/tmp" : vCanonical(FileManager.default.temporaryDirectory.path)==vCanonical(URL(fileURLWithPath:root).deletingLastPathComponent().path)),
               (1024...65535).contains(port)
         else{throw NativeQAProofError.unavailable}
         let s=try vStat(root)
@@ -108,26 +109,55 @@ struct AxisNativeQAFixtureCredentialScope {
 // or remembered credential. Source is deliberately not wired into product.
 @MainActor
 enum AxisNativeQAFixtureSelection {
-    static func signedFixtureScope(bundle:Bundle)->AxisNativeQAFixtureCredentialScope?{
+    struct Descriptor:Equatable {
+        let root:String
+        let scope:AxisNativeQAScope
+        let port:Int
+        let policy:AxisNativeQAFixtureRootPolicy
+        var expectedFile:URL{URL(fileURLWithPath:root+"/admin-token")}
+    }
+    static func signedDescriptor(bundle:Bundle)->Descriptor?{
         guard let c=AxisNativeQAChannelConfig.load(bundle:bundle),
               let root=bundle.object(forInfoDictionaryKey:"AxisNativeModelQATestRuntimeRoot") as? String
         else{return nil}
-        return try? AxisNativeQAFixtureCredentialScope(root:root,scope:c.scope,port:c.port)
+        if c.mode == .availabilityOnly{
+            // Only lexical signed path validation before PowerBox; sandbox
+            // may not grant parent metadata until exact read-only selection.
+            let actualPrefix="/private/tmp/axis-native-qa-http-fixture-"
+            let suffix=String(root.dropFirst(actualPrefix.count))
+            guard root.hasPrefix(actualPrefix),suffix.utf8.count==6,
+                  suffix.utf8.allSatisfy({(48...57).contains($0)||(65...90).contains($0)||(97...122).contains($0)})
+            else{return nil}
+            return Descriptor(root:root,scope:c.scope,port:c.port,policy:.signedAvailabilityOnlyPrivateTmp)
+        }
+        // Existing launch profile retains its stricter native temp path
+        // validation. No availability-only exception can authorize launch.
+        guard (try? AxisNativeQAFixtureCredentialScope(root:root,scope:c.scope,port:c.port)) != nil else{return nil}
+        return Descriptor(root:root,scope:c.scope,port:c.port,policy:.nativeTemp)
+    }
+    static func signedFixtureScope(bundle:Bundle)->AxisNativeQAFixtureCredentialScope?{
+        guard let d=signedDescriptor(bundle:bundle) else{return nil}
+        return try? AxisNativeQAFixtureCredentialScope(root:d.root,scope:d.scope,port:d.port,policy:d.policy)
     }
     static func selectExplicitly(bundle:Bundle,window:NSWindow,isCurrent:@escaping()->Bool,completion:@escaping(AxisNativeQAFixtureVerifier?)->Void){
-        guard isCurrent(),let c=signedFixtureScope(bundle:bundle),NSApp.isActive,window.isVisible else{completion(nil);return}
+        guard isCurrent(),let d=signedDescriptor(bundle:bundle),NSApp.isActive,window.isVisible else{completion(nil);return}
         let panel=NSOpenPanel();panel.canChooseDirectories=false;panel.canChooseFiles=true
         panel.allowsMultipleSelection=false;panel.resolvesAliases=false;panel.showsHiddenFiles=true
-        panel.directoryURL=c.expectedFile.deletingLastPathComponent()
+        panel.directoryURL=d.expectedFile.deletingLastPathComponent()
         panel.message="仅选择这次独立测试主机的 admin-token。只读、不保存，不接受正式主机令牌。"
         panel.prompt="仅本次授权"
         panel.beginSheetModal(for:window){response in
             guard response == .OK,isCurrent(),NSApp.isActive,window.isVisible,let url=panel.url,
-                  let fresh=signedFixtureScope(bundle:bundle),fresh.root==c.root,fresh.scope==c.scope,fresh.port==c.port
+                  let fresh=signedDescriptor(bundle:bundle),fresh==d,
+                  url.isFileURL,url.path==d.expectedFile.path
             else{completion(nil);return}
-            let accessed=url.startAccessingSecurityScopedResource();defer{if accessed{url.stopAccessingSecurityScopedResource()}}
-            let verifier=try? AxisNativeQAFixtureVerifier(selected:url,credentialScope:c)
-            guard isCurrent() else{verifier?.invalidate();completion(nil);return}
+            // Hold ONLY the read-only security scope of the exact selected
+            // file for the bounded native lease; no bookmark or path fallback.
+            guard url.startAccessingSecurityScopedResource() else{completion(nil);return}
+            guard isCurrent(),let c=try? AxisNativeQAFixtureCredentialScope(root:d.root,scope:d.scope,port:d.port,policy:d.policy),
+                  let verifier=try? AxisNativeQAFixtureVerifier(selected:url,credentialScope:c,releaseSelectedScope:{url.stopAccessingSecurityScopedResource()})
+            else{url.stopAccessingSecurityScopedResource();completion(nil);return}
+            guard isCurrent() else{verifier.invalidate();completion(nil);return}
             completion(verifier)
         }
     }
@@ -363,18 +393,21 @@ private func vStatus(_ body:Data,scope:AxisNativeQAScope,port:Int,phase:AxisNati
 final class AxisNativeQAFixtureVerifier {
     private let fixture:AxisNativeQAFixtureCredentialScope
     private var key:Data?
+    private var releaseSelectedScope:(()->Void)?
     private let lock=NSLock()
     private var generation=0,busy=false
     private let timeout:TimeInterval
     #if AXIS_NATIVE_QA_CHANNEL_TEST
     private(set) var lastTestStage="not_started"
     #endif
-    init(selected:URL,credentialScope:AxisNativeQAFixtureCredentialScope,timeout:TimeInterval=3)throws{
+    init(selected:URL,credentialScope:AxisNativeQAFixtureCredentialScope,timeout:TimeInterval=3,releaseSelectedScope:(()->Void)?=nil)throws{
         guard timeout>=0.1,timeout<=3 else{throw NativeQAProofError.unavailable}
         self.fixture=credentialScope;self.timeout=timeout
         self.key=try credentialScope.readSelectedFixtureToken(selected)
+        self.releaseSelectedScope=releaseSelectedScope
     }
-    func invalidate(){lock.lock();generation+=1;key=nil;lock.unlock()}
+    func invalidate(){lock.lock();generation+=1;key=nil;let release=releaseSelectedScope;releaseSelectedScope=nil;lock.unlock();release?()}
+    deinit{releaseSelectedScope?()}
     // Trusted native caller only. Fresh proof runs off the UI thread;
     // invalidation before callback suppresses a formerly valid result.
     func verifyAsync(scope:AxisNativeQAScope,port:Int,phase:AxisNativeQAProofPhase,completion:@escaping(Bool)->Void){

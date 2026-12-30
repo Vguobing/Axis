@@ -7,9 +7,9 @@ import {spawnSync} from 'node:child_process';
 import {NATIVE_QA_LEAVES} from '../services/host/native_model_launch_manifest.mjs';
 const sha=x=>createHash('sha256').update(x).digest('hex');
 export function command(exe,args){const r=spawnSync(exe,args,{stdio:'pipe',timeout:10000});assert.equal(r.status,0,'build-only signed synthetic fixture failed');}
-export function signedFixture(t){
+export function signedFixture(t,{onRoot=()=>{}}={}){
   const root=mkdtempSync('/private/tmp/axis-local-model-qa.'),app=join(root,'AxisLocalModelQA.app');
-  chmodSync(root,0o700);t.after(()=>rmSync(root,{recursive:true,force:true}));
+  chmodSync(root,0o700);onRoot(root);t.after(()=>rmSync(root,{recursive:true,force:true}));
   for(const leaf of NATIVE_QA_LEAVES){mkdirSync(join(app,leaf,'..'),{recursive:true});}
   const c=join(root,'synthetic.c'),exe=join(app,'Contents/MacOS/AxisLocalModelQA'),lib=join(root,'dummy.dylib');
   writeFileSync(c,'int main(void){return 0;}\n');

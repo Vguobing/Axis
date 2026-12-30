@@ -17,7 +17,8 @@ import Foundation
             print("PASS (native synthetic fixture proof mode token-rejected; NO MODEL/APP)")
             return
         }
-        let v:AxisNativeQAFixtureVerifier;do{v=try AxisNativeQAFixtureVerifier(selected:c.expectedFile,credentialScope:c,timeout:mode=="timeout" ? 0.2 : 3)}catch{fatalError("synthetic token rejected")}
+        var released=0
+        let v:AxisNativeQAFixtureVerifier;do{v=try AxisNativeQAFixtureVerifier(selected:c.expectedFile,credentialScope:c,timeout:mode=="timeout" ? 0.2 : 3,releaseSelectedScope:{released+=1})}catch{fatalError("synthetic token rejected")}
         var wrong=scope.strings.reduce(into:[String:Any]()){$0[$1.key]=$1.value};wrong["modelBytes"]=491400064
         wrong["sessionId"]="ffffffff-ffff-4fff-8fff-ffffffffffff"
         let wrongScope=try AxisNativeQAScope(wrong)
@@ -39,7 +40,7 @@ import Foundation
         }else{
             precondition(!v.verify(scope:scope,port:port,phase:.availability))
         }
-        v.invalidate();precondition(!v.verify(scope:scope,port:port,phase:.availability))
+        v.invalidate();v.invalidate();precondition(released==1 && !v.verify(scope:scope,port:port,phase:.availability))
         print("PASS (native synthetic fixture proof mode \(mode); NO MODEL/APP)")
     }
 }

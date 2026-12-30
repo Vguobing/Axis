@@ -8,7 +8,7 @@ import Darwin
     @MainActor static func main() throws {
         precondition(AxisNativeQAChannelConfig.load(bundle:.main)==nil)
         let argv=CommandLine.arguments
-        precondition(argv.count==6)
+        precondition(argv.count==7)
         let root=argv[1],socket=argv[2]
         let config=try JSONSerialization.jsonObject(with:Data(contentsOf:URL(fileURLWithPath:root+"/test-manifest.json"))) as! [String:Any]
         let manifest=try AxisNativeQAManifest(root:root,bundleID:config["bundleId"] as! String,digest:config["manifestDigest"] as! String,files:config["files"] as! [String:String])
@@ -26,12 +26,25 @@ import Darwin
         let dedicated=Bundle(url:URL(fileURLWithPath:argv[3]))!
         let ordinary=Bundle(url:URL(fileURLWithPath:argv[4]))!
         let wrongRoot=Bundle(url:URL(fileURLWithPath:argv[5]))!
+        let availability=Bundle(url:URL(fileURLWithPath:argv[6]))!
         precondition(AxisNativeQAChannelConfig.load(bundle:dedicated)?.scope==expected)
         precondition(AxisNativeQAFixtureSelection.signedFixtureScope(bundle:dedicated)?.scope==expected)
         precondition(AxisNativeQAChannelConfig.load(bundle:ordinary)==nil)
         precondition(AxisNativeQAFixtureSelection.signedFixtureScope(bundle:ordinary)==nil)
         precondition(AxisNativeQAChannelConfig.load(bundle:wrongRoot)?.scope==expected)
         precondition(AxisNativeQAFixtureSelection.signedFixtureScope(bundle:wrongRoot)==nil)
+        let availabilityConfig=AxisNativeQAChannelConfig.load(bundle:availability)!
+        precondition(availabilityConfig.mode == .availabilityOnly && !availabilityConfig.permits("launch"))
+        precondition(availabilityConfig.publicAvailabilityProfile?.keys.count==3)
+        precondition(AxisNativeQAChannelConfig.load(bundle:dedicated)?.publicAvailabilityProfile==nil)
+        precondition(AxisNativeQAFixtureSelection.signedDescriptor(bundle:availability)?.scope==expected)
+        precondition(AxisNativeQAFixtureSelection.signedFixtureScope(bundle:availability)?.scope==expected)
+        // Availability-only descriptor can be read without parent metadata;
+        // actual post-selection physical validation remains fail-closed.
+        let availabilityDescriptor=AxisNativeQAFixtureSelection.signedDescriptor(bundle:availability)!
+        try FileManager.default.removeItem(atPath:availabilityDescriptor.root)
+        precondition(AxisNativeQAFixtureSelection.signedDescriptor(bundle:availability)==availabilityDescriptor)
+        precondition(AxisNativeQAFixtureSelection.signedFixtureScope(bundle:availability)==nil)
         let dedicatedPlist=URL(fileURLWithPath:argv[3]+"/Contents/Info.plist")
         let originalProfile=try Data(contentsOf:dedicatedPlist)
         var modifiedProfile=originalProfile;modifiedProfile.append(10)

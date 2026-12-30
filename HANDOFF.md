@@ -1,6 +1,6 @@
 # 天枢 Axis · 接手入口（持续更新）
 
-**最后独立验收快照：2026-12-30 17:34 CST。** 当前分支 main；已验证源码基线包含本次UI提交（用 `git log -1` 确认实际版本）。公开开发预览标签为 `v0.0.0001`，并非正式产品发行。本文只是快照和阅读索引，不替代 Git、测试或真实设备证据；后续更新本页时用最新确认事实替换状态表，历史只追加到工作日志。
+**最后独立验收快照：2026-12-30 17:35 CST。** 当前分支 main；已验证源码基线包含本次UI提交（用 `git log -1` 确认实际版本）。公开开发预览标签为 `v0.0.0001`，并非正式产品发行。本文只是快照和阅读索引，不替代 Git、测试或真实设备证据；后续更新本页时用最新确认事实替换状态表，历史只追加到工作日志。
 
 ## 1. 产品是什么、做到什么才算完成
 
@@ -36,7 +36,7 @@
 | Mac/iPhone V1 | 真实实体手机原有授权恢复、完整型号、同 LAN 双向演练、拒绝0/批准1、重连同 actor 历史。 | 真实同会话模型结果、持续体验、撤销及24小时以上续期；保留已有设备，不能按同名合并。 |
 | 桌面 UI | 三轮色阶、弹性两/三栏与安全会话 Markdown；首次空栏按需收起，不覆盖保存偏好。最新固定07bf90a全量 Flutter 362/362、Node323/3SKIP、28原生；实际Mac Debug构建成功，17:34在无Axis/AxisHosthelper进程时备份、strict/deep验签并安装07bf90a，稳定路径实际进程运行、host-manager核实ready。 | Shift+回车与用量栏157相关测试及完整综合构建已过，实际Mac物理键盘/输入法和用户视觉验收仍待证；已安装本轮候选。Orca式设置统一通用/布局/快捷键/连接与设备/帮助，Cmd+Option+1/2/3、单次scope复验及普通界面去重复演示措辞，专员187广回归+专项11、根52项相关通过，截图复核；能力真实、历史不篡改。已实际安装；个人界面与物理快捷键/设备实机复验仍待证。 |
 | 本地引擎 | 真实独立 Qwen 0.5B 两次生成；第二次 10 tokens、EOG、UTF8 有效、包含42、五项探测零额外流量。严格仅42仍失败。 | 真实 Axis 同一权威 journal 内的授权→生成→持久化→手机恢复；不要降低答案标准，不自动重试或发布未经验证正文。 |
-| 原生模型监督 | 独立回执/启动票据，与真实临时 managed host HTTP gate 接线（默认 off）；Mac固定launcher与默认关闭channel已编入实际Runner目标，Dart/临时HTTP验证、综合候选成功；普通产品默认关闭；独立签名fixture原生HMAC/verifier、专用显式凭据选择、phase lease与channel已接目标, 根native5/Dart7合成回归过。 | 专用夹具实际可复现打包/手动OS Picker与独立端到端；生产运行库无启用/迁移。 |
+| 原生模型监督 | 独立回执/启动票据，与真实临时 managed host HTTP gate 接线（默认 off）；Mac固定launcher与默认关闭channel已编入实际Runner目标，Dart/临时HTTP验证、综合候选成功；普通产品默认关闭；独立签名fixture原生HMAC/verifier、专用显式凭据选择、phase lease与channel已接目标, 根native5/Dart7合成回归过。 | 独立只读profile和固定提交离线staging源码已通过7+3相关测试；完整Release stager、手动OS Picker与独立端到端尚未执行；生产运行库无启用/迁移。 |
 | 模型账号/额度 | 本机目录真实读取4列出/3候选，UI状态栏已随17:34新客户端安装，实际主机capability已确认，真实GUI刷新需用户体验复验；DeepSeek 官方余额契约、多账户注册、native 私有 vault/安全输入及实际临时managed HTTP默认关闭控制均独立通过（账号线96相关）；独立Dart fixture客户端同TCP身份验真、严格typed intent与金额/未知锁，根6/6与analyze clean；实际专用签名IPC已通过临时HTTP→原生协调器/内存假vault→registry，签名artifact、匿名pipe、一次性scope及未知burn，根1/1独立通过；独立v2 durable claim/burn、原子回执、只读跨重启恢复根20项过（不迁移v1）；typed用量栏生产仅已验证本机目录，外部状态合成fixture明确标记。 | 正式双向Team ID/指定签名/audit token身份验证、私有签名group、持久账户变更恢复的临时HTTP/Dart接线、真实账户登录与合法只读余额接口（临时HTTP夹具并非正式服务）、其他provider；不得读取已登录 CLI 密钥，未确认余额和 token 用量必须未知。 |
 | 项目目录/导出 | 项目 metadata 独立验证；真实独立原生 PowerBox 目录合成保存成功。 | 生产导出 gate 默认 off，实际项目目录权限/ACL/引擎 cwd/文件授权仍未接。 |
 | 长期身份/WAN | V2独立协议、Keychain/SDK与隔离回归；异网出站 relay 隔离验证。 | 正式 V2 持久身份/安全迁移，真实异网蜂窝、可信部署与运维；LAN 不是异网验收。 |
