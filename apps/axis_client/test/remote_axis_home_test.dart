@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:axis_client/remote_axis_home.dart';
+import 'package:axis_client/workbench.dart';
 import 'package:axis_client/axis_theme.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -65,10 +66,14 @@ final class _Credentials implements RemoteCredentialsStore {
 
 final class _Outbox implements RemoteOutboxStore {
   final entries = <RemoteOutboxEntry>[];
-  bool failRemove = false;
-  int puts = 0;
+  bool failRemove = false, failList = false;
+  int puts = 0, lists = 0;
+  Completer<void>? listGate;
   @override
   Future<List<RemoteOutboxEntry>> list(RemoteOutboxScope scope) async {
+    lists++;
+    await listGate?.future;
+    if (failList) throw const RemoteOutboxException('outbox_storage');
     if (entries.any((e) => e.scope != scope)) {
       throw const RemoteOutboxException('outbox_conflict');
     }
@@ -127,6 +132,7 @@ final class _Fixture {
   }
 
   int sequence = 1;
+  String selection = 'session-one';
   final action = <String, dynamic>{
     ...f.decisionReceipt(),
     'status': 'pending',
@@ -185,14 +191,25 @@ final class _Fixture {
               'messageCount': messages.length,
               'pendingCount': action['status'] == 'pending' ? 1 : 0,
             },
+            if (selection != 'session-one')
+              {
+                'id': selection,
+                'projectId': 'project-one',
+                'title': '其他会话',
+                'updatedAt': f.clock,
+                'messageCount': 0,
+                'pendingCount': 0,
+              },
           ],
-          'selectedSessionId': 'session-one',
-          'messages': List.of(
-            messages.length > 100
-                ? messages.sublist(messages.length - 100)
-                : messages,
-          ),
-          'actions': [Map.of(action)],
+          'selectedSessionId': selection,
+          'messages': selection != 'session-one'
+              ? []
+              : List.of(
+                  messages.length > 100
+                      ? messages.sublist(messages.length - 100)
+                      : messages,
+                ),
+          'actions': selection == 'session-one' ? [Map.of(action)] : [],
         };
         return f.jsonReply(200, state);
       }
@@ -244,7 +261,11 @@ final class _Fixture {
     };
   }
 
-  Future<void> pump(WidgetTester tester, {bool visual = false}) async {
+  Future<void> pump(
+    WidgetTester tester, {
+    bool visual = false,
+    Duration pollInterval = Duration.zero,
+  }) async {
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
@@ -279,7 +300,7 @@ final class _Fixture {
       theme: theme,
       home: RemoteAxisHome(
         english: false,
-        pollInterval: Duration.zero,
+        pollInterval: pollInterval,
         now: () => f.clock,
         credentialStore: credentials,
         outboxStore: outbox,
@@ -479,6 +500,319 @@ void main() {
       expect(fixture.outbox.entries, isEmpty);
       expect(find.text('已拒绝'), findsOneWidget);
       expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'idle polling never inserts busy or fake read-only UI; snapshot and outbox publish together',
+    (tester) async {
+      final fixture = _Fixture();
+      await fixture.pump(tester, pollInterval: const Duration(seconds: 3));
+      await fixture.pair(tester);
+      final composer = find.byKey(const ValueKey('composer'));
+      final send = find.byKey(const ValueKey('send'));
+      final workbench = find.byType(AxisWorkbench);
+      await tester.enterText(composer, '原有草稿');
+      await tester.pumpAndSettle();
+      final before = tester.getRect(composer),
+          beforeSend = tester.getRect(send);
+      final lists = fixture.outbox.lists;
+      final priorSeq = tester.widget<AxisWorkbench>(workbench).sequence;
+      fixture.identityGate = Completer<RemoteWireResponse>();
+      fixture.outbox.listGate = Completer<void>();
+      fixture.sequence++;
+      await tester.pump(const Duration(seconds: 3));
+      expect(fixture.wire.calls.last.path, f.identityPath);
+      void stable() {
+        final w = tester.widget<AxisWorkbench>(workbench);
+        expect(w.busy, isFalse);
+        expect(w.fresh, isTrue);
+        expect(w.mutationsAllowed, isTrue);
+        expect(find.byType(LinearProgressIndicator), findsNothing);
+        expect(find.text('恢复记录未核实，暂时只读'), findsNothing);
+        expect(tester.getRect(composer), before);
+        expect(tester.getRect(send), beforeSend);
+        expect(tester.widget<FilledButton>(send).onPressed, isNotNull);
+        expect(tester.widget<TextField>(composer).controller!.text, '原有草稿');
+      }
+
+      stable();
+      expect(tester.widget<AxisWorkbench>(workbench).sequence, priorSeq);
+      fixture.identityGate!.complete(f.jsonReply(200, f.identity()));
+      fixture.identityGate = null;
+      await tester.pump();
+      expect(fixture.outbox.lists, lists + 1);
+      stable();
+      expect(tester.widget<AxisWorkbench>(workbench).sequence, priorSeq);
+      fixture.outbox.listGate!.complete();
+      fixture.outbox.listGate = null;
+      await tester.pumpAndSettle();
+      stable();
+      expect(
+        tester.widget<AxisWorkbench>(workbench).sequence,
+        fixture.sequence,
+      );
+      expect(fixture.sent, isEmpty);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'explicit send during read poll waits then submits one original',
+    (tester) async {
+      final fixture = _Fixture();
+      await fixture.pump(tester, pollInterval: const Duration(seconds: 3));
+      await fixture.pair(tester);
+      final send = find.byKey(const ValueKey('send'));
+      await tester.enterText(find.byKey(const ValueKey('composer')), '等待后发送');
+      await tester.pumpAndSettle();
+      fixture.identityGate = Completer<RemoteWireResponse>();
+      await tester.pump(const Duration(seconds: 3));
+      expect(tester.widget<FilledButton>(send).onPressed, isNotNull);
+      await tester.tap(send);
+      await tester.pump();
+      expect(fixture.sent, isEmpty);
+      expect(fixture.outbox.puts, 0);
+      final identity = fixture.identityGate!;
+      fixture.identityGate = null;
+      identity.complete(f.jsonReply(200, f.identity()));
+      await tester.pumpAndSettle();
+      expect(fixture.sent.single['body'], '等待后发送');
+      expect(fixture.outbox.entries, isEmpty);
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pumpAndSettle();
+      expect(fixture.sent, hasLength(1));
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'foreground receipt survives idle poll; actual recovery clears stale warning',
+    (tester) async {
+      final fixture = _Fixture();
+      await fixture.pump(tester, pollInterval: const Duration(seconds: 3));
+      await fixture.pair(tester, remember: true);
+      final workbench = find.byType(AxisWorkbench);
+      expect(tester.widget<AxisWorkbench>(workbench).notice, contains('授权已保存'));
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pumpAndSettle();
+      expect(tester.widget<AxisWorkbench>(workbench).notice, contains('授权已保存'));
+      fixture.outbox.failList = true;
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<AxisWorkbench>(workbench).notice,
+        contains('恢复记录未核实'),
+      );
+      fixture.outbox.failList = false;
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pumpAndSettle();
+      expect(tester.widget<AxisWorkbench>(workbench).notice, isEmpty);
+      expect(tester.widget<AxisWorkbench>(workbench).mutationsAllowed, isTrue);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'inactive while queued for read cancels before dispatch and retains draft without uncertainty',
+    (tester) async {
+      final fixture = _Fixture();
+      await fixture.pump(tester, pollInterval: const Duration(seconds: 3));
+      await fixture.pair(tester);
+      final composer = find.byKey(const ValueKey('composer'));
+      final send = find.byKey(const ValueKey('send'));
+      await tester.enterText(composer, '未提交草稿');
+      await tester.pumpAndSettle();
+      fixture.identityGate = Completer<RemoteWireResponse>();
+      await tester.pump(const Duration(seconds: 3));
+      await tester.tap(send);
+      await tester.pump();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pump();
+      // Even an inactive/resumed transition before the poll completes must
+      // not dispatch a previously queued mutation automatically on resume.
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      fixture.identityGate!.complete(f.jsonReply(200, f.identity()));
+      fixture.identityGate = null;
+      await tester.pumpAndSettle();
+      expect(fixture.sent, isEmpty);
+      expect(fixture.outbox.puts, 0);
+      expect(tester.widget<TextField>(composer).controller!.text, '未提交草稿');
+      expect(find.textContaining('上次请求结果未知'), findsNothing);
+      expect(tester.widget<FilledButton>(send).onPressed, isNotNull);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'queued send cannot dispatch when poll outbox verification fails',
+    (tester) async {
+      final fixture = _Fixture();
+      await fixture.pump(tester, pollInterval: const Duration(seconds: 3));
+      await fixture.pair(tester);
+      final send = find.byKey(const ValueKey('send'));
+      final composer = find.byKey(const ValueKey('composer'));
+      await tester.enterText(composer, '必须保留草稿');
+      await tester.pumpAndSettle();
+      fixture.outbox.listGate = Completer<void>();
+      await tester.pump(const Duration(seconds: 3));
+      expect(tester.widget<FilledButton>(send).onPressed, isNotNull);
+      await tester.tap(send);
+      await tester.pump();
+      expect(fixture.outbox.puts, 0);
+      fixture.outbox.failList = true;
+      fixture.outbox.listGate!.complete();
+      fixture.outbox.listGate = null;
+      await tester.pumpAndSettle();
+      expect(fixture.sent, isEmpty);
+      expect(fixture.outbox.puts, 0);
+      expect(find.text('恢复记录未核实，暂时只读'), findsOneWidget);
+      expect(tester.widget<FilledButton>(send).onPressed, isNull);
+      expect(tester.widget<TextField>(composer).controller!.text, '必须保留草稿');
+      fixture.outbox.failList = false;
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pumpAndSettle();
+      expect(find.text('恢复记录未核实，暂时只读'), findsNothing);
+      expect(tester.widget<FilledButton>(send).onPressed, isNotNull);
+      expect(fixture.sent, isEmpty);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'queued send after changed selection does not dispatch another session',
+    (tester) async {
+      final fixture = _Fixture();
+      await fixture.pump(tester, pollInterval: const Duration(seconds: 3));
+      await fixture.pair(tester);
+      await tester.enterText(find.byKey(const ValueKey('composer')), '旧会话草稿');
+      await tester.pumpAndSettle();
+      fixture.identityGate = Completer<RemoteWireResponse>();
+      await tester.pump(const Duration(seconds: 3));
+      await tester.tap(find.byKey(const ValueKey('send')));
+      await tester.pump();
+      fixture.selection = 'session-two';
+      fixture.sequence++;
+      fixture.identityGate!.complete(f.jsonReply(200, f.identity()));
+      fixture.identityGate = null;
+      await tester.pumpAndSettle();
+      expect(fixture.sent, isEmpty);
+      expect(fixture.outbox.puts, 0);
+      expect(
+        tester
+            .widget<AxisWorkbench>(find.byType(AxisWorkbench))
+            .data['selectedSessionId'],
+        'session-two',
+      );
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'confirmed decision waiting on poll is rejected if action changed',
+    (tester) async {
+      final fixture = _Fixture();
+      await fixture.pump(tester, pollInterval: const Duration(seconds: 3));
+      await fixture.pair(tester);
+      await tester.tap(find.text('审批'));
+      await tester.pumpAndSettle();
+      fixture.identityGate = Completer<RemoteWireResponse>();
+      await tester.pump(const Duration(seconds: 3));
+      await tester.tap(find.widgetWithText(OutlinedButton, '拒绝'));
+      await tester.pumpAndSettle();
+      expect(find.text('确认拒绝'), findsOneWidget);
+      await tester.tap(find.widgetWithText(FilledButton, '确认'));
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(fixture.decisions, isEmpty);
+      fixture.action['revision'] = (fixture.action['revision'] as int) + 1;
+      fixture.sequence++;
+      fixture.identityGate!.complete(f.jsonReply(200, f.identity()));
+      fixture.identityGate = null;
+      await tester.pumpAndSettle();
+      expect(fixture.decisions, isEmpty);
+      expect(fixture.outbox.puts, 0);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'failed poll verification closes session before queued send can dispatch',
+    (tester) async {
+      final fixture = _Fixture();
+      await fixture.pump(tester, pollInterval: const Duration(seconds: 3));
+      await fixture.pair(tester);
+      await tester.enterText(find.byKey(const ValueKey('composer')), '必须核实后发送');
+      await tester.pumpAndSettle();
+      fixture.identityGate = Completer<RemoteWireResponse>();
+      await tester.pump(const Duration(seconds: 3));
+      await tester.tap(find.byKey(const ValueKey('send')));
+      await tester.pump();
+      fixture.identityGate!.completeError(
+        const RemoteTransportException('identity_denied'),
+      );
+      fixture.identityGate = null;
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('composer')), findsNothing);
+      expect(fixture.sent, isEmpty);
+      expect(fixture.outbox.puts, 0);
+      expect(fixture.wire.closes, hasLength(1));
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'regressing sequence in poll is not published or used by queued send',
+    (tester) async {
+      final fixture = _Fixture()..sequence = 2;
+      await fixture.pump(tester, pollInterval: const Duration(seconds: 3));
+      await fixture.pair(tester);
+      final workbench = find.byType(AxisWorkbench);
+      await tester.enterText(find.byKey(const ValueKey('composer')), '禁止使用旧序列');
+      await tester.pumpAndSettle();
+      fixture.identityGate = Completer<RemoteWireResponse>();
+      await tester.pump(const Duration(seconds: 3));
+      await tester.tap(find.byKey(const ValueKey('send')));
+      await tester.pump();
+      fixture.sequence = 1;
+      fixture.identityGate!.complete(f.jsonReply(200, f.identity()));
+      fixture.identityGate = null;
+      await tester.pumpAndSettle();
+      final view = tester.widget<AxisWorkbench>(workbench);
+      expect(view.sequence, 2);
+      expect(view.fresh, isFalse);
+      expect(view.mutationsAllowed, isFalse);
+      expect(fixture.sent, isEmpty);
+      expect(fixture.outbox.puts, 0);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'queued send and poll are cancelled by background; late response never replays',
+    (tester) async {
+      final fixture = _Fixture();
+      await fixture.pump(tester, pollInterval: const Duration(seconds: 3));
+      await fixture.pair(tester);
+      await tester.enterText(find.byKey(const ValueKey('composer')), '不能延迟发送');
+      await tester.pumpAndSettle();
+      fixture.identityGate = Completer<RemoteWireResponse>();
+      await tester.pump(const Duration(seconds: 3));
+      await tester.tap(find.byKey(const ValueKey('send')));
+      await tester.pump();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      await tester.pump();
+      fixture.identityGate!.complete(f.jsonReply(200, f.identity()));
+      fixture.identityGate = null;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('composer')), findsNothing);
+      expect(fixture.sent, isEmpty);
+      expect(fixture.outbox.puts, 0);
+      expect(fixture.wire.closes, hasLength(1));
+      await tester.pumpWidget(const SizedBox());
     },
   );
 

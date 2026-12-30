@@ -87,6 +87,10 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
   // Explicit disconnect, lock, or app departure clears it.
   RemoteCredentialRecord? _temporary;
   Timer? _timer;
+  // Routine polling is a read flight, not a user-visible busy transition.
+  // Explicit operations reserve the foreground slot, then await this flight
+  // and revalidate their own intent against the newly accepted state.
+  Future<void>? _pollFlight;
   Json? _snapshot;
   List<RemoteOutboxEntry> _pending = const [];
   final _notRecorded = <String>{};
@@ -98,17 +102,23 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
   final _uncertainMessageKeys = <String>{};
   bool _modal = false;
   BuildContext? _modalContext;
-  int _epoch = 0, _workbenchGeneration = 0;
+  int _epoch = 0, _workbenchGeneration = 0, _foregroundGeneration = 0;
   String _notice = '';
   bool _informational = false;
   String tr(String zh, String en) => widget.english ? en : zh;
   int _clock() => widget.now?.call() ?? DateTime.now().millisecondsSinceEpoch;
   bool get _busy => _inFlight || _closing || _scanning || !_foreground;
   bool get _connected => _snapshot != null && _session?.isClosed == false;
-  bool get _canWrite =>
-      !_busy && _connected && _fresh && _storageReady && _pending.isEmpty;
-  bool get _canRecover =>
-      !_busy && _connected && _fresh && _storageReady && _pending.isNotEmpty;
+  bool get _writeReady =>
+      _foreground && _connected && _fresh && _storageReady && _pending.isEmpty;
+  bool get _recoverReady =>
+      _foreground &&
+      _connected &&
+      _fresh &&
+      _storageReady &&
+      _pending.isNotEmpty;
+  bool get _canWrite => !_busy && _writeReady;
+  bool get _canRecover => !_busy && _recoverReady;
   String? get _selected =>
       _snapshot?['workbench']['selectedSessionId'] as String?;
 
@@ -117,9 +127,7 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     if (widget.pollInterval > Duration.zero) {
-      _timer = Timer.periodic(widget.pollInterval, (_) {
-        if (mounted && !_busy && !_modal && _connected) unawaited(_refresh());
-      });
+      _timer = Timer.periodic(widget.pollInterval, (_) => _startPoll());
     }
   }
 
@@ -130,6 +138,7 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
       setState(() => _foreground = true);
       return; // no automatic connection or credential load
     }
+    _foregroundGeneration++;
     setState(() => _foreground = false);
     // Inactive includes iOS local-network permission alerts. Suspend new
     // requests/polling but do not invalidate an in-flight explicit pair.
@@ -179,14 +188,48 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
     });
   }
 
+  void _startPoll() {
+    if (!mounted || _busy || _modal || !_connected || _pollFlight != null) {
+      return;
+    }
+    final epoch = _epoch;
+    final flight = _pollState(epoch);
+    _pollFlight = flight;
+    unawaited(
+      flight.whenComplete(() {
+        if (identical(_pollFlight, flight)) _pollFlight = null;
+      }),
+    );
+  }
+
+  Future<void> _pollState(int epoch) async {
+    try {
+      await _sync(epoch, passive: true);
+    } catch (_) {
+      if (_current(epoch)) await _failed(epoch);
+    }
+  }
+
   Future<T?> _serial<T>(
     Future<T> Function(int) operation, {
     bool historyRead = false,
   }) async {
     if (_busy || !mounted) return null;
-    final epoch = _epoch;
+    final epoch = _epoch,
+        poll = _pollFlight,
+        foregroundGeneration = _foregroundGeneration;
     setState(() => _inFlight = true);
     try {
+      if (poll != null) {
+        await poll;
+        // Reserve before waiting so no later timer/operation overtakes the
+        // user. An app departure or superseded connection cancels this intent.
+        if (!_current(epoch) ||
+            !_foreground ||
+            foregroundGeneration != _foregroundGeneration) {
+          return null;
+        }
+      }
       return await operation(epoch);
     } catch (error) {
       if (historyRead && error is AxisApiError) {
@@ -727,8 +770,9 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
   Future<void> _acceptState(
     int epoch,
     RemoteSession session,
-    RemoteResponse reply,
-  ) async {
+    RemoteResponse reply, {
+    bool passive = false,
+  }) async {
     if (!_current(epoch, session)) return;
     if (!session.isActorVerified) {
       throw const RemoteTransportException('actor_denied');
@@ -742,43 +786,62 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
       await session.discoverHistory();
       if (!_current(epoch, session)) return;
     }
+    // Publish snapshot and recovery readiness atomically. The previous
+    // verified view remains unchanged while the read-only check is pending;
+    // all explicit operations wait for this flight before revalidation.
+    List<RemoteOutboxEntry>? pending;
+    try {
+      pending = await _durable!.pending();
+    } catch (_) {
+      // A real verification failure remains a truthful read-only state.
+    }
+    if (!_current(epoch, session)) return;
+    // Don't remove meaningful foreground receipts/error notices on every
+    // silent, successful poll. Clear them on an explicit refresh, a new
+    // selection/recovery state, or recovery from a real readiness failure.
+    final preserveNotice =
+        passive &&
+        _fresh &&
+        _storageReady &&
+        pending != null &&
+        _selected == snapshot['workbench']['selectedSessionId'] &&
+        pending.length == _pending.length &&
+        _pending.every(pending.contains);
     setState(() {
       _snapshot = snapshot;
       _fresh = true;
-      _storageReady = false;
-      _notice = '';
-      _informational = true;
-    });
-    try {
-      final pending = await _durable!.pending();
-      if (!_current(epoch, session)) return;
-      setState(() {
+      _storageReady = pending != null;
+      if (pending != null) {
         _pending = pending;
-        _storageReady = true;
         _notRecorded.retainAll(pending.map((e) => e.requestId));
-      });
-    } catch (_) {
-      if (_current(epoch, session)) {
-        setState(() {
-          _storageReady = false;
-          _notRecorded.clear();
-          _informational = false;
-          _notice = tr(
-            '恢复记录未核实，暂时只读。请刷新，不会覆盖已有记录。',
-            'Recovery records unverified; read-only. Refresh; existing records are retained.',
-          );
-        });
+        if (!preserveNotice) {
+          _notice = '';
+          _informational = true;
+        }
+      } else {
+        _notRecorded.clear();
+        _informational = false;
+        _notice = tr(
+          '恢复记录未核实，暂时只读。请刷新，不会覆盖已有记录。',
+          'Recovery records unverified; read-only. Refresh; existing records are retained.',
+        );
       }
-    }
+    });
   }
 
-  Future<void> _sync(int epoch, {String? selection}) async {
+  Future<void> _sync(
+    int epoch, {
+    String? selection,
+    bool passive = false,
+  }) async {
     final session = _session;
     if (session == null || session.isClosed) {
       throw const RemoteTransportException('closed');
     }
     final reply = await session.state(sessionId: selection ?? _selected);
-    if (_current(epoch, session)) await _acceptState(epoch, session, reply);
+    if (_current(epoch, session)) {
+      await _acceptState(epoch, session, reply, passive: passive);
+    }
   }
 
   Future<void> _refresh({String? selection}) async {
@@ -867,7 +930,20 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
         _uncertainMessageKeys.contains(key)) {
       return const MutationOutcome.unknown();
     }
+    final session = _session!, actor = _session!.actorId, intentEpoch = _epoch;
+    var entered = false;
     final result = await _serial<MutationOutcome<bool>>((epoch) async {
+      entered = true;
+      if (epoch != intentEpoch ||
+          !_current(epoch, session) ||
+          session.actorId != actor ||
+          !_writeReady ||
+          target != _selected ||
+          _uncertainMessageKeys.contains(key)) {
+        // Nothing was submitted. Leave the original draft in the workbench,
+        // and do not turn a preflight denial into an unknown.
+        return const MutationOutcome.rejected();
+      }
       try {
         final outcome = await _durable!.sendMessage(
           target: target,
@@ -916,7 +992,12 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
             : const MutationOutcome.unknown();
       }
     });
-    return result ?? const MutationOutcome.unknown();
+    // Cancellation while merely waiting on a poll never entered the
+    // submission path. Preserve the unsent draft without inventing ambiguity.
+    return result ??
+        (entered
+            ? const MutationOutcome.unknown()
+            : const MutationOutcome.rejected());
   }
 
   bool _validAction(Json a) {
@@ -936,6 +1017,8 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
   Future<void> _decide(Json a, String choice) async {
     if (!_canWrite || !_validAction(a)) return;
     final epoch = _epoch,
+        session = _session!,
+        actor = _session!.actorId,
         target = a['id'] as String,
         rev = a['revision'] as int,
         digest = a['digest'] as String;
@@ -947,17 +1030,35 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
       tr('确认', 'Confirm'),
     );
     if (!confirm || !_current(epoch) || !_canWrite) return;
-    final current = (_snapshot!['workbench']['actions'] as List)
-        .cast<Json>()
-        .where((a) => a['id'] == target);
-    if (current.length != 1 ||
-        !_validAction(current.single) ||
-        current.single['revision'] != rev ||
-        current.single['digest'] != digest) {
+    bool intentMatches() {
+      if (!_current(epoch, session) ||
+          session.actorId != actor ||
+          !_writeReady) {
+        return false;
+      }
+      final current = (_snapshot!['workbench']['actions'] as List)
+          .cast<Json>()
+          .where((a) => a['id'] == target);
+      return current.length == 1 &&
+          _validAction(current.single) &&
+          current.single['revision'] == rev &&
+          current.single['digest'] == digest;
+    }
+
+    if (!intentMatches()) {
       _say(tr('审批已变化，请重新查看。', 'Approval changed. Review again.'));
       return;
     }
     await _serial<void>((epoch) async {
+      // An intervening background read may have invalidated the confirmed
+      // action or recovery readiness. Never dispatch its stale binding, and
+      // retain a real connection/outbox error instead of overwriting it.
+      if (!intentMatches()) {
+        if (_current(epoch, session) && _writeReady) {
+          _say(tr('审批已变化，请重新查看。', 'Approval changed. Review again.'));
+        }
+        return;
+      }
       try {
         final outcome = await _durable!.decide(
           target: target,
@@ -1000,7 +1101,20 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
     String? text,
   }) async {
     if (!_canRecover || !_pending.contains(entry)) return;
+    final session = _session!, intentEpoch = _epoch;
     await _serial<void>((epoch) async {
+      if (epoch != intentEpoch ||
+          !_current(epoch, session) ||
+          session.actorId != entry.scope.actorId ||
+          session.scope != entry.scope.scope ||
+          !_recoverReady ||
+          !_pending.contains(entry) ||
+          (retry &&
+              (!_notRecorded.contains(entry.requestId) ||
+                  (entry.kind == RemoteOutboxKind.decision &&
+                      _retryAction(entry) == null)))) {
+        return;
+      }
       final outcome = retry
           ? await _durable!.retryOriginal(
               entry,
