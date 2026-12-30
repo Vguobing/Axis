@@ -27,3 +27,8 @@
 ## 11:20 隔离协议证明（不接产品）
 新文件 services/host/remote_device_identity_contract.mjs、tests/remote_device_identity_contract.test.mjs 使用内存 SQLite 和真实标准 P-256 签名验证（raw IEEE-P1363 64 bytes），7/7 独立复跑通过。当前证明以随机短时一次性邀请作为签名 challenge；精确签名 transcript 使用 domain、mode/target、endpoint、TLS pin、runtime/journal、邀请哈希/过期、公钥和展示名换行分隔 UTF-8、无末尾换行。证明同 key generic duplicate 拒绝、相同展示名不同 key 仍分别登记、显式 rotate 同 actor 旧 bearer 失效且回执保留、同 journal 换 endpoint/pin 需要重新确认证明、撤销 tombstone、v1 指定有效 bearer+key+管理员 bind、过期及回拨失败关闭。区分 immutable device.createdAt 与 credentialIssuedAt，后者和 expiresAt 是新一轮24小时授权，绝不能继续用 v1 授权记录的创建时刻规则。
 未做生产持久数据库 migration、实际 iPhone 安装私钥/签名、公开 challenge 路径/限流/admin 证明接入、丢失私钥的新 actor 原子替换、多进程并发、真实钥匙串复启、实际旧设备清理或旧 outbox 迁移。先独立交付可验证的协议证明，再按照威胁模型和 native/host 精确兼容测试整合。
+
+### 11:25 持久 registry 边界验证
+
+新增 `services/host/remote_device_identity_registry.mjs` + 两个独立测试/worker 文件，沿用真实 AxisStore 已有设备、metadata scope 和工作台回执结构。先由可信调用者确认一致私有备份再添加收敛的身份表/持久 schema marker；打开已迁移库校验表/marker与行，缺失/损坏失败关闭，不静默重建 tombstone。独立两个 SQLite 连接并发同 key 登记只一条 actor；竞争同 generation 的 rotate 仅一条成功；旧 bearer、旧 scope 拒绝，原 actor 回执可通过新 bearer查证，触发器故障回滚不留幽灵记录、不消耗旧 bearer。遗留同名绑定必须指定有效旧 bearer + 管理授权 + key proof。根复跑3套共24/24（新增8持久、7前述合成、9既有隔离 bridge）通过。
+未接真实 host route、锁/备份调用/生产迁移、native 私钥和证明。明确旧 v1 路由仍可创建独立 actor，说明**还没有实际消除重复配对**；未来需明确协议广告/拒降级兼容策略、已绑定原 actor 的凭据轮换与存储、故障边缘及实际实机验收，不能靠隐藏旧记录声称完成。
