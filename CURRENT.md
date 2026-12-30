@@ -166,3 +166,7 @@
 - 三路原生子 Agent 完成实际远端 Store Bridge history-v1、Apple native/Dart wire精确只读 route、RemoteSession + RemoteAxisHome 受信能力发现和滚动锚历史 UI。另一原生独立审查无明确 P0/P1；旧 host/identity/state 兼容，真实 demo同journal已有权限、真实项目ACL与真实引擎尚未实现。附实际 Apple TLS 到临时同 SQLite113条全历史的无mutation验证、14类拒绝及1..50 cursor上限。
 - 实际完整123普通 Node/真实Dart/Swift +188 Flutter=311普通 PASS，旧Dart2 SKIP，analyze0、12独立Swift脚本 PASS；Mac/iOS模拟器编译 PASS（Mac 生成候选外层 ad hoc重新封签，原 entitlement字节一致 strict PASS）。390×844合成手机图目视，150/200且原消息101锚保持；绝不称实际手机可用。本晚未安装/启App、手机、实际相机/网络/数据或模型。产品仍朝完整公开版推进。
 - 白天集中处理：更新实际 Mac/iPhone（本人方便时确认设备信任/扫码相机/本地网络及临时私网安全），真实手机同会话双向 A0/B1、旧记录、重连/撤销，结束关监听；明确选定实际只读引擎/作用域/是否耗额度，随后才接实事。仍待完整检索/归档/实际项目授权、真实执行、多引擎编排/额度、正式发行及跨平台实机等。见 [最新日志](docs/work-log/2026-12-30.md)。
+
+## 2026-12-30 09:15 CST · 最新 M3h 实机版已更新
+- 用户确认已接线；最新 iPhone Release 使用已授权同一开发团队/有效设备描述文件建成、验签、保持原 entitlement、双语相机用途资源核验；实际安装并按 bundle ID 验证。Mac 旧 GUI 正常退出、本机主机身份验证后安全停止，原 Dock 路径安装最新候选并保留备份，strict签名/实际 helper历史源码一致；真实打开连接并已同步。
+- 实际设备、扫码入口源代码已到实体设备；真实私网仍未开启/待用户明确确认，扫码配对、A0/B1、真实双向聊天/历史/重连均尚未验证。避免手机镜像；次步本人在可信私网确认开启，再扫码。无真实AI/费用或正式发行。
