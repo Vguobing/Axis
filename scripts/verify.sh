@@ -28,6 +28,8 @@ if [[ "$(uname -s)" == Darwin ]]; then
   bash scripts/native-conversation-export-channel-test.sh
   bash scripts/native-no-network-proxy-env-test.sh
   bash scripts/native-local-model-policy-test.sh
+  bash scripts/native-local-model-qa-channel-test.sh
+  bash scripts/native-offline-container-receipt-test.sh
   bash scripts/native-deepseek-private-balance-test.sh
   bash scripts/native-enrollment-transport-test.sh
   bash scripts/ios-remote-outbox-test.sh

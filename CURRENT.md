@@ -270,3 +270,6 @@
 
 - 15:53 首个外部账号 DeepSeek 仅正式接口候选：独立 Node balance contract + Swift 私有原生代理已实现，负责人独立重跑6项和原生3组全部PASS，macOS SDK实际编译；确切 opaque native credentialRef/当前 account/runtime/epoch、一次性明确许可、固定官方 GET /user/balance、限时/16KiB严格响应、CNY/USD精确十进制、未知/失效/0各自区分、拒绝旧回包/重放/超时/重定向/error body。余额不等同token配额，官方API key未证实可限制为余额-only；Axis固定操作路径，不声称官方key权限或费用保证。真实 native credential resolver/IPC/授权UI与官方网络/TLS运行态均未验证，正式功能不启用。无账户访问、密钥读取、实际API调用/付费。新增脚本入verify。
 - 15:52 本机用户关闭闲置程序后内存约4.56GiB达标；已签名轻量候选人工截图流程两次没能验收（第一次超时；第二次选择已取消，未运行模型，负责人停止receiver）。改为独立候选自动生成本机固定合成QA证据，保持明确文件选择和运行同意，未验收时不解锁下一步；不借此访问用户界面或数据。
+
+- 16:04 真正独立无模型 App Sandbox 容器回执 smoke 通过：用户手动一次点击，真实接收器正向基线各1、五项系统拒绝与零新增回环流量，nonce绑定grant及ACK，`RECEIVER_CONTAINER_SMOKE_PASS` / NO MODEL / exit0。此前人工回执和继承FD线路实际失败，保留失败而未放宽门限。
+- 16:12 首次真实 Qwen 0.5B 推理已实际发生：新严格签名的 light候选自身独立五项隔离、零额外流量GRANT；用户明确选择权重，同FD精确SHA256/491400064bytes与资源预检（6177832960可用/4249496448最低）通过，receiver READY；用户明确点击运行一次，receiver RUN_GRANT，随后真实生成分支返回 `output_not_exact`，receiver exit1。确知实际模型生成，但42/EOG/精确完整答案未达验收反向证明，不接受为成功会话，不传任意生成内容；未观察到额外测试流量、不代表全部OS IPC/网络已数学证明。无云API、用户项目数据、现有主机日志或生产路由。未重试；下一步审查输入模板/真实模型质量，固定无害诊断，不降低答案标准。根独立Node6及native C容器/FIFO/两档policy回归PASS、签名/可执行摘要复核。

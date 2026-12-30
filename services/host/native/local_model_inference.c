@@ -67,18 +67,18 @@ static bool memory_safe_during_run(void){
     if(task_info(mach_task_self(),TASK_VM_INFO,(task_info_t)&vm,&count)!=KERN_SUCCESS)return false;
     return vm.phys_footprint<=AXIS_MODEL_BYTES+AXIS_MODEL_WORKSPACE;
 }
-static bool progress(float p,void *ctx){(void)p;(void)ctx;return memory_safe_during_run();}
-static bool abort_decode(void *ctx){(void)ctx;return !memory_safe_during_run();}
+static bool progress(float p,void *ctx){(void)p;bool (*guard)(void)=ctx;return guard&&guard()&&memory_safe_during_run();}
+static bool abort_decode(void *ctx){bool (*guard)(void)=ctx;return !guard||!guard()||!memory_safe_during_run();}
 // Do not output libllama logs, model metadata, paths, or tensor values.
 static void silent(enum ggml_log_level level,const char *text,void *ctx){(void)level;(void)text;(void)ctx;}
 
-bool axis_run_local_model_fd(int fd,const struct stat *expected,const char *cpu_backend,struct axis_model_result *r){
+bool axis_run_local_model_fd(int fd,const struct stat *expected,const char *cpu_backend,bool (*guard)(void),struct axis_model_result *r){
     memset(r,0,sizeof(*r));r->reason="resource_preflight";
     uint64_t ram=0,available=0;
-    if(!axis_available_memory(&ram,&available)||!axis_memory_gate(ram,available))return false;
+    if(!guard||!guard()||!axis_available_memory(&ram,&available)||!axis_memory_gate(ram,available))return false;
     if(!current_fd(fd,expected)||!axis_hash_model_fd(fd,expected)){r->reason="artifact_changed";return false;}
     // Recheck immediately before any backend init/model allocation.
-    if(!axis_available_memory(&ram,&available)||!axis_memory_gate(ram,available))return false;
+    if(!guard||!guard()||!axis_available_memory(&ram,&available)||!axis_memory_gate(ram,available))return false;
     llama_log_set(silent,NULL);ggml_log_set(silent,NULL);
     // Only the exact packaged CPU plugin, never ggml_backend_load_all or
     // remote/server backends. No tool calls or network-capable CLI.
@@ -95,7 +95,7 @@ bool axis_run_local_model_fd(int fd,const struct stat *expected,const char *cpu_
     struct llama_model_params mp=llama_model_default_params();
     mp.devices=devices;mp.n_gpu_layers=0;mp.load_mode=LLAMA_LOAD_MODE_NONE;
     mp.lazy_mode=LLAMA_LAZY_MODE_OFF;mp.use_extra_bufts=false;
-    mp.progress_callback=progress;mp.progress_callback_user_data=NULL;
+    mp.progress_callback=progress;mp.progress_callback_user_data=(void *)guard;
     const int duplicate=dup(fd);
     if(duplicate<0){r->reason="artifact_descriptor";goto cleanup;}
     file=fdopen(duplicate,"rb");
@@ -112,7 +112,7 @@ bool axis_run_local_model_fd(int fd,const struct stat *expected,const char *cpu_
     struct llama_context_params cp=llama_context_default_params();
     cp.n_ctx=AXIS_CONTEXT_TOKENS;cp.n_batch=128;cp.n_ubatch=128;cp.n_seq_max=1;
     cp.n_threads=AXIS_THREADS;cp.n_threads_batch=AXIS_THREADS;
-    cp.offload_kqv=false;cp.op_offload=false;cp.abort_callback=abort_decode;cp.abort_callback_data=NULL;
+    cp.offload_kqv=false;cp.op_offload=false;cp.abort_callback=abort_decode;cp.abort_callback_data=(void *)guard;
     ctx=llama_init_from_model(model,cp);
     if(!ctx||llama_n_ctx(ctx)!=AXIS_CONTEXT_TOKENS||!memory_safe_during_run()){r->reason="context_refused";goto cleanup;}
     const struct llama_vocab *vocab=llama_model_get_vocab(model);
@@ -129,7 +129,7 @@ bool axis_run_local_model_fd(int fd,const struct stat *expected,const char *cpu_
     if(llama_decode(ctx,llama_batch_get_one(tokens,nt))!=0){r->reason="decode_refused";goto cleanup;}
     size_t used=0;
     for(int i=0;i<AXIS_GENERATION_TOKENS;i++){
-      if(!memory_safe_during_run()||!current_fd(fd,expected)){r->reason="runtime_guard";goto cleanup;}
+      if(!guard()||!memory_safe_during_run()||!current_fd(fd,expected)){r->reason="runtime_guard";goto cleanup;}
       llama_token token=llama_sampler_sample(sampler,ctx,-1);
       if(llama_vocab_is_eog(vocab,token)){r->reached_eog=true;break;}
       char piece[512];int bytes=llama_token_to_piece(vocab,token,piece,sizeof(piece),0,false);
@@ -138,7 +138,7 @@ bool axis_run_local_model_fd(int fd,const struct stat *expected,const char *cpu_
       r->generated++;
       if(llama_decode(ctx,llama_batch_get_one(&token,1))!=0){r->reason="decode_refused";goto cleanup;}
     }
-    if(r->generated<=0||used==0||!current_fd(fd,expected)){r->reason="no_valid_output";goto cleanup;}
+    if(r->generated<=0||used==0||!guard()||!current_fd(fd,expected)){r->reason="no_valid_output";goto cleanup;}
     r->output[used]=0;r->output_bytes=used;r->reason=r->reached_eog?"generated_eog":"token_limit";ok=true;
 cleanup:
     if(sampler)llama_sampler_free(sampler);

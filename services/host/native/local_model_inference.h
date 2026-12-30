@@ -15,5 +15,5 @@ struct axis_model_result {
 };
 bool axis_available_memory(uint64_t *total,uint64_t *available);
 bool axis_hash_model_fd(int fd,const struct stat *expected);
-bool axis_run_local_model_fd(int fd,const struct stat *expected,const char *cpu_backend,struct axis_model_result *result);
+bool axis_run_local_model_fd(int fd,const struct stat *expected,const char *cpu_backend,bool (*guard)(void),struct axis_model_result *result);
 #endif
