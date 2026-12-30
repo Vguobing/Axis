@@ -74,3 +74,60 @@ export function createProviderAccountAdminGate({clock=Date.now}={}){
     return p;
   }});
 }
+
+// Separate fixture-v2 proof lane; ordinary/v1 gates do not accept these
+// actions/proofs. Lookup authenticates the original public binding only.
+const recoveryFields=Object.freeze({
+  add_begin:['provider','intentId'],
+  binding_complete:['accountRef','expectedEpoch','attemptId','authorizationExpiresAt','intentId'],
+  attempt_cancel:['accountRef','expectedEpoch','attemptId','intentId'],
+  reauthorize_begin:['accountRef','expectedEpoch','intentId'],
+  disable:['accountRef','expectedEpoch','intentId'],
+  revoke:['accountRef','expectedEpoch','intentId'],
+});
+const recoveryActions=Object.freeze({begin:'add_begin',add:'binding_complete',cancel:'attempt_cancel',
+  reauthorize:'reauthorize_begin',disable:'disable',revoke:'revoke'});
+function recoveryParams(action,p){
+  if(action==='lookup'){
+    if(!exact(p,['actorId','operation','binding'])||p.actorId!=='host-admin'||!Object.hasOwn(recoveryFields,p.operation)||
+       !exact(p.binding,recoveryFields[p.operation]))denied();
+    const b=p.binding;
+    if(!match(b.intentId,uuid)||(p.operation==='add_begin'?b.provider!=='deepseek':!match(b.accountRef,account)||!epoch(b.expectedEpoch))||
+       (['binding_complete','attempt_cancel'].includes(p.operation)&&!match(b.attemptId,uuid))||
+       (p.operation==='binding_complete'&&!safeTime(b.authorizationExpiresAt)))denied();
+    return Object.freeze({actorId:p.actorId,operation:p.operation,binding:Object.freeze(Object.fromEntries(recoveryFields[p.operation].map(k=>[k,b[k]])))});
+  }
+  if(action!=='status'&&!Object.hasOwn(recoveryActions,action))denied();
+  return paramsFor(action,p);
+}
+function recoveryMac(token,e,p){
+  const body=e.action==='lookup'?[p.actorId,p.operation,recoveryFields[p.operation].map(k=>p.binding[k])]:fields[e.action].map(k=>p[k]);
+  return createHmac('sha256',token).update(JSON.stringify(['axis/provider-account-recovery-control/v2',e.runtimeId,e.instanceId,e.port,e.journalId,e.nonce,e.issuedAt,e.action,body]),'utf8').digest('hex');
+}
+export function providerRecoveryBinding(action,p){
+  if(!Object.hasOwn(recoveryActions,action))denied();
+  const v=recoveryParams(action,p),operation=recoveryActions[action];
+  return Object.freeze({operation,binding:Object.freeze(Object.fromEntries(recoveryFields[operation].map(k=>[k,k==='expectedEpoch'?v.credentialEpoch:v[k]])))});
+}
+export function makeProviderRecoveryProof(token,identity,action,params,{nonce=randomBytes(32).toString('hex'),now=Date.now()}={}){
+  const p=recoveryParams(action,params);
+  if(!tokenOK(token)||!identityOK(identity)||runtimeIdentity(token)!==identity.runtimeId||!match(nonce,hex)||!safeTime(now))denied();
+  const e={runtimeId:identity.runtimeId,instanceId:identity.instanceId,port:identity.port,journalId:identity.journalId,nonce,issuedAt:now,action,params:p};
+  return {...e,proof:recoveryMac(token,e,p)};
+}
+export function createProviderRecoveryAdminGate({clock=Date.now}={}){
+  if(typeof clock!=='function')denied();
+  let last=0,faulted=false,instance=null;const seen=new Map();
+  return Object.freeze({authorize({token,identity,store,action,data}){
+    if(faulted||!identityOK(identity)||!exact(data,envelope)||data.runtimeId!==identity.runtimeId||data.instanceId!==identity.instanceId||
+       data.port!==identity.port||data.journalId!==identity.journalId||data.action!==action||!match(data.nonce,hex)||!match(data.proof,hex)||!safeTime(data.issuedAt))denied();
+    const p=recoveryParams(action,data.params);
+    if(!providerAccountContextCurrent(token,identity,store)||!timingSafeEqual(Buffer.from(data.proof,'hex'),Buffer.from(recoveryMac(token,data,p),'hex')))denied();
+    let now;try{now=clock();}catch{faulted=true;denied();}
+    if(!safeTime(now)||now<last){faulted=true;denied();}last=now;
+    if(data.issuedAt>now+5000||data.issuedAt+30000<=now||instance!==null&&instance!==identity.instanceId)denied();
+    instance=identity.instanceId;
+    for(const [nonce,end] of seen)if(end<=now)seen.delete(nonce);
+    if(seen.has(data.nonce)||seen.size>=1024)denied();seen.set(data.nonce,data.issuedAt+30000);return p;
+  }});
+}

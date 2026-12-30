@@ -9,7 +9,7 @@ import { privateDirectory,privateFile,assertRuntimeFiles,acquireRuntimeLock,make
 import { createDirectoryProjectAdminGate } from './directory_project_admin.mjs';
 import { createLocalModelInventoryAdmin } from './local_model_inventory_admin.mjs';
 import { createNativeModelQAAdminGate } from './native_model_qa_admin.mjs';
-import { createProviderAccountAdminGate } from './provider_account_admin.mjs';
+import { createProviderAccountAdminGate,createProviderRecoveryAdminGate } from './provider_account_admin.mjs';
 import { createRemoteControlGate,executeRemoteControl } from './remote_control.mjs';
 import { readRemoteDeviceAuthorizationsV2 } from './remote_device_list_v2.mjs';
 import { createRemoteListenerManager } from './remote_listener.mjs';
@@ -18,6 +18,7 @@ import { loadOrCreateRemoteCertificate } from './remote_certificate.mjs';
 // disposable fixture path/identity before opening a host DB, then privately
 // associates that exact controller with the store and identity it created.
 const providerFixtureStarts=new WeakMap();
+const providerRecoveryFixtureStarts=new WeakMap();
 function providerFixtureRoot(candidate){
   try{
     const root=fs.realpathSync.native(candidate),stat=fs.lstatSync(root);
@@ -40,7 +41,7 @@ function reply(res,status,obj){
   res.writeHead(status,{'content-type':'application/json; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff'});
   res.end(JSON.stringify(obj));
 }
-export function createServer(storeOrProvider,{identity:identityProvider=()=>null,onStopBegin=()=>{},onStop=()=>{},remoteManager:remoteManagerProvider=null,remoteClock=Date.now,enableEnrollmentV2=false,directoryProjectAdmin=null,directoryClock=Date.now,localModelInventoryAdmin=null,nativeModelController=null,nativeModelClock=Date.now,providerAccountController=null,providerAccountClock=Date.now}={}){
+export function createServer(storeOrProvider,{identity:identityProvider=()=>null,onStopBegin=()=>{},onStop=()=>{},remoteManager:remoteManagerProvider=null,remoteClock=Date.now,enableEnrollmentV2=false,directoryProjectAdmin=null,directoryClock=Date.now,localModelInventoryAdmin=null,nativeModelController=null,nativeModelClock=Date.now,providerAccountController=null,providerAccountClock=Date.now,providerRecoveryController=null,providerRecoveryClock=Date.now}={}){
   if(typeof enableEnrollmentV2!=='boolean'||(enableEnrollmentV2&&typeof remoteManagerProvider!=='function'))throw TypeError('Invalid enrollment control configuration');
   if(directoryProjectAdmin!==null&&(typeof directoryProjectAdmin.dispatch!=='function'||typeof directoryProjectAdmin.close!=='function'))
     throw TypeError('Invalid directory project admin configuration');
@@ -91,6 +92,27 @@ export function createServer(storeOrProvider,{identity:identityProvider=()=>null
     try{return !!bound&&bound.server===server&&bound.store===store&&bound.identity===identityProvider()&&
       providerAccountController.supportsStatus===true&&providerAccountController.supportsHost(store)===true;}catch{return false;}
   };
+  // This separate lane can only be attached by the explicit recovery fixture
+  // startup below. Ordinary start/CLI never inject it or load its controller.
+  if(providerRecoveryController!==null&&['dispatch','close','interrupt','supportsHost'].some(k=>typeof providerRecoveryController[k]!=='function'))
+    throw TypeError('Invalid provider recovery controller');
+  const recoveryGate=providerRecoveryController?createProviderRecoveryAdminGate({clock:providerRecoveryClock}):null;
+  let recoveryClosed=false,recoveryClose=null;
+  const closeRecovery=()=>{
+    if(recoveryClosed||!providerRecoveryController)return recoveryClose;
+    recoveryClosed=true;
+    const bound=providerRecoveryFixtureStarts.get(providerRecoveryController);
+    if(bound&&bound.server!==server)return recoveryClose;
+    providerRecoveryFixtureStarts.delete(providerRecoveryController);
+    try{recoveryClose=Promise.resolve(providerRecoveryController.close());}catch(error){recoveryClose=Promise.reject(error);}
+    recoveryClose=recoveryClose.catch(()=>console.error('Axis recovery fixture shutdown could not be confirmed'));return recoveryClose;
+  };
+  const recoverySupports=store=>{
+    if(recoveryClosed||!providerRecoveryController)return false;
+    const bound=providerRecoveryFixtureStarts.get(providerRecoveryController);
+    try{return !!bound&&bound.server===server&&bound.store===store&&bound.identity===identityProvider()&&
+      providerRecoveryController.supportsStatus===true&&providerRecoveryController.supportsHost(store)===true;}catch{return false;}
+  };
   const remoteGate=createRemoteControlGate({clock:remoteClock,enableEnrollmentV2});
   const server=http.createServer({requestTimeout:10000,headersTimeout:5000,maxHeaderSize:8192}, async(req,res)=>{
     try{
@@ -104,6 +126,35 @@ export function createServer(storeOrProvider,{identity:identityProvider=()=>null
       // Never sign an identity for a journal other than the actual open store.
       if(identity?.journalId!=null&&identity.journalId!==store.journalId)
         throw new Fault(503,'journal_identity_mismatch','Host journal identity could not be confirmed');
+      // Separate canonical recovery fixture lane. Raw namespace aliases never
+      // fall through to ordinary host routes. Lookup is authenticated but
+      // does not create any mutation claim or native/provider activity.
+      let rawRecoveryNamespace=false;
+      try{rawRecoveryNamespace=decodeURIComponent(req.url.split('?')[0]).startsWith('/api/host/provider-account-recovery-v2');}catch{}
+      if(p.startsWith('/api/host/provider-account-recovery-v2')||req.url.startsWith('/api/host/provider-account-recovery-v2')||rawRecoveryNamespace){
+        const match=/^\/api\/host\/provider-account-recovery-v2\/(status|begin|add|cancel|reauthorize|disable|revoke|lookup)$/.exec(req.url);
+        const countHeader=name=>req.rawHeaders.filter((_,i)=>i%2===0&&req.rawHeaders[i].toLowerCase()===name).length;
+        const denied=()=>{throw new Fault(403,'provider_recovery_denied','Verified local recovery fixture authorization required');};
+        if(!recoverySupports(store))throw new Fault(404,'not_found','Provider recovery fixture unavailable');
+        if(m!=='POST'||!match||match[0]!==req.url||!identity?.journalId||
+           req.socket.localAddress!=='127.0.0.1'||req.socket.remoteAddress!=='127.0.0.1'||req.socket.localPort!==identity.port||
+           req.headers.host!==`127.0.0.1:${identity.port}`||req.headers['x-axis-journal-id']!==store.journalId||
+           ['host','authorization','x-axis-journal-id','content-type','content-length'].some(k=>countHeader(k)!==1)||
+           ['origin','sec-fetch-site','proxy-authorization','expect','transfer-encoding'].some(k=>countHeader(k)!==0)||
+           req.headers['content-type']!=='application/json'||!/^([1-9][0-9]{0,3})$/.test(req.headers['content-length']??'')||
+           Number(req.headers['content-length'])>4096)denied();
+        const header=req.headers.authorization;if(typeof header!=='string'||header.length!==50||!header.startsWith('Bearer '))denied();
+        const data=await body(req,{canonical:true}),token=header.slice(7),action=match[1];
+        const isHostCurrent=()=>!recoveryClosed&&identityProvider()===identity&&(typeof storeOrProvider==='function'?storeOrProvider():storeOrProvider)===store;
+        const isRequestCurrent=()=>isHostCurrent()&&!req.aborted&&!res.destroyed;
+        if(!isRequestCurrent())denied();
+        const params=recoveryGate.authorize({token,identity,store,action,data});
+        const context={token,identity,store,action,params,isHostCurrent,isRequestCurrent};
+        res.once('close',()=>{if(!res.writableFinished)try{providerRecoveryController.interrupt(context);}catch{}});
+        const result=await providerRecoveryController.dispatch(context);
+        if(!isRequestCurrent())denied();
+        return reply(res,200,result);
+      }
       // Classify raw account namespace before normalized generic routes.
       // No traversal/query alias may reach health, host stop or another path.
       let rawAccountNamespace=false;
@@ -132,7 +183,7 @@ export function createServer(storeOrProvider,{identity:identityProvider=()=>null
         if(!isRequestCurrent())denied();
         return reply(res,200,result);
       }
-      if(m==='GET'&&p==='/api/health')return reply(res,200,{ok:true,protocol:1,mode:'local-demo-marker',host:'127.0.0.1',capabilities:['workbench-v1','request-recovery-v1','history-v1',...(identity?['host-proof-v1']:[]),...(identity?.journalId?['journal-proof-v1']:[]),...(identity?.journalId&&remoteManagerProvider?['remote-control-v1',...(enableEnrollmentV2?['remote-control-v2','remote-device-list-v2']:[])]:[]),...(identity?.journalId&&!directoryClosed&&directoryProjectAdmin?.supportsStatus?['directory-project-status-v1',...(directoryProjectAdmin.supportsRegister?['directory-project-register-v1']:[])]:[]),...(identity?.journalId&&!inventoryClosed&&localModelInventoryAdmin?.supportsStatus?['local-model-inventory-v1']:[]),...(identity?.journalId&&nativeSupports(store)?['native-model-qa-v1']:[]),...(identity?.journalId&&providerSupports(store)?['provider-account-fixture-v1']:[])]});
+      if(m==='GET'&&p==='/api/health')return reply(res,200,{ok:true,protocol:1,mode:'local-demo-marker',host:'127.0.0.1',capabilities:['workbench-v1','request-recovery-v1','history-v1',...(identity?['host-proof-v1']:[]),...(identity?.journalId?['journal-proof-v1']:[]),...(identity?.journalId&&remoteManagerProvider?['remote-control-v1',...(enableEnrollmentV2?['remote-control-v2','remote-device-list-v2']:[])]:[]),...(identity?.journalId&&!directoryClosed&&directoryProjectAdmin?.supportsStatus?['directory-project-status-v1',...(directoryProjectAdmin.supportsRegister?['directory-project-register-v1']:[])]:[]),...(identity?.journalId&&!inventoryClosed&&localModelInventoryAdmin?.supportsStatus?['local-model-inventory-v1']:[]),...(identity?.journalId&&nativeSupports(store)?['native-model-qa-v1']:[]),...(identity?.journalId&&providerSupports(store)?['provider-account-fixture-v1']:[]),...(identity?.journalId&&recoverySupports(store)?['provider-account-recovery-fixture-v2']:[])]});
       if(m==='GET'&&p==='/api/host/identity'){
         if(!identity)throw new Fault(404,'not_found','Managed host identity unavailable');
         const nonce=url.searchParams.get('challenge');
@@ -151,6 +202,7 @@ export function createServer(storeOrProvider,{identity:identityProvider=()=>null
         closeInventory();
         closeNative();
         closeProvider();
+        closeRecovery();
         onStopBegin();
         let shutdownRequested=false;
         const shutdown=()=>{if(!shutdownRequested){shutdownRequested=true;onStop();}};
@@ -304,8 +356,8 @@ export function createServer(storeOrProvider,{identity:identityProvider=()=>null
   // Optional local controls release before server drain and remain unavailable
   // to in-flight requests. Directory registration is opt-in; managed model
   // inventory is inert until a separately authenticated explicit refresh.
-  if(directoryProjectAdmin||localModelInventoryAdmin||nativeModelController||providerAccountController){
-    const closeControls=()=>{closeDirectory();closeInventory();closeNative();closeProvider();};
+  if(directoryProjectAdmin||localModelInventoryAdmin||nativeModelController||providerAccountController||providerRecoveryController){
+    const closeControls=()=>{closeDirectory();closeInventory();closeNative();closeProvider();closeRecovery();};
     const closeLocal=server.close.bind(server);
     server.close=(...args)=>{closeControls();return closeLocal(...args);};
     server.once('error',closeControls);
@@ -313,6 +365,7 @@ export function createServer(storeOrProvider,{identity:identityProvider=()=>null
   }
   Object.defineProperty(server,'nativeModelClose',{value:()=>nativeClose});
   Object.defineProperty(server,'providerAccountClose',{value:()=>providerClose});
+  Object.defineProperty(server,'providerRecoveryClose',{value:()=>recoveryClose});
   return server;
 }
 export function start({runtimeDir,port=8788,instanceId,enableEnrollmentV2=false,localModelInventoryAdmin=undefined,nativeModelController=null,nativeModelClock=Date.now,providerAccountController=null,providerAccountClock=Date.now}){
@@ -407,6 +460,52 @@ export function start({runtimeDir,port=8788,instanceId,enableEnrollmentV2=false,
     }catch(err){server.close();server.emit('error',err);}
   });
   return {server,get store(){return store;}};
+}
+// Separate, deliberately test-only managed loopback host. Not reachable via
+// normal start()/CLI, no v1 provider/runtime reopen exception. Explicit trusted
+// test parent provides witness via private inherited channel on reopen.
+export async function startProviderAccountRecoveryFixture({fixtureOnly,root,mode,witness,port=0,controllerFactory}){
+  if(fixtureOnly!==true||typeof controllerFactory!=='function'||!['create','open'].includes(mode)||
+     !Number.isSafeInteger(port)||port<0||port>65535)throw providerRuntimeDenied();
+  const {prepareProviderRecoveryFixture}=await import('./provider_recovery_runtime_fixture.mjs');
+  const {DatabaseSync}=await import('node:sqlite');
+  let store=null,identity=null,fixture=null,db=null,controller=null,closing=false,readyWitness=null;
+  const proxy=Object.freeze({
+    get supportsStatus(){return !!controller&&!closing&&controller.supportsStatus===true;},
+    supportsHost:s=>controller?.supportsHost(s)===true,
+    dispatch:c=>controller.dispatch(c),interrupt:c=>controller?.interrupt(c),
+    close:()=>controller?.close()
+  });
+  const server=createServer(()=>store,{identity:()=>identity,providerRecoveryController:proxy,
+    onStopBegin:()=>{closing=true;},onStop:()=>server.close()});
+  const closeLocal=server.close.bind(server);
+  server.close=(...args)=>{closing=true;return closeLocal(...args);};
+  server.on('close',()=>{
+    Promise.resolve(server.providerRecoveryClose()).finally(()=>{
+      try{db?.close();}finally{try{store?.close();}finally{fixture?.release();server.emit('axis-closed');}}
+    });
+  });
+  server.listen(port,'127.0.0.1',()=>{
+    if(closing)return;
+    try{
+      // Bind before touching temp files. The independent witness helper
+      // requires exact fixed root/files and pre-open read-only verification.
+      fixture=prepareProviderRecoveryFixture(root,mode,witness);
+      store=new AxisStore(fixture.hostDB,fixture.token);
+      identity=makeHostIdentity(fixture.token,server.address().port,undefined,store.journalId);
+      if(mode==='open'&&(identity.runtimeId!==witness.runtimeId||identity.journalId!==witness.journalId))throw providerRuntimeDenied();
+      db=new DatabaseSync(fixture.providerDB);
+      db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;');
+      controller=controllerFactory({db,store,identity,mode});
+      if(!controller||controller.supportsStatus!==true||controller.supportsHost(store)!==true||
+         ['dispatch','close','interrupt'].some(k=>typeof controller[k]!=='function'))throw providerRuntimeDenied();
+      readyWitness=fixture.witness();
+      if(readyWitness.runtimeId!==identity.runtimeId||readyWitness.journalId!==identity.journalId)throw providerRuntimeDenied();
+      providerRecoveryFixtureStarts.set(proxy,{server,store,identity});
+      server.emit('axis-ready');
+    }catch(err){server.close();server.emit('error',err);}
+  });
+  return Object.freeze({server,get store(){return store;},get witness(){return readyWitness;}});
 }
 if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url)){
   const args=process.argv.slice(2);
