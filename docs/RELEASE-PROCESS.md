@@ -28,3 +28,10 @@
 更新清单候选补充：签名字段包含 `minOS`、`notesZh`、`notesEn`，每语言 4000 UTF-8 字节 / 1500 Unicode 标量以内的纯文本，拒控制字符和隐形方向控制。同一序号必须对应同一构建号 `0.0.N+N`，N≤999999999；`current` 仅当签名清单与实际安装包封装的源码修订也完全相同时成立，否则 `unknown`。不满足最低系统版本时 `unsupported`；已验证较新版本仅显示 `newer` 与说明，不提供自动下载安装。实际生产仍无可信发布者配置，默认为 `unconfigured`。`python3 scripts/verify-version-consistency.py` 仅检查源码版本一致性；可选 `--bundle-plist` 检查明确选择的生成包；`--release` 还核对公开标签对应源码修订和封装渠道，但不代表签名、发布或安装许可。测试 `node --test tests/version-consistency.test.mjs`。
 
 Mac 生成包的嵌入式 AxisHost helper 不再使用独立硬编码版本。包装前读取明确 staged parent Info.plist（包括 XML/binary）、校验 0.0.N / N 与 host package.json；不一致立即拒绝，未创建 helper。可选 source/channel 仅从原有严格校验成功的封包读取，绝不从当前 Git HEAD 猜测。参见 scripts/host-helper-version.py；这仍不是正式开发者签名或安装许可。
+
+## 正式更新安装路线（未部署，待发行门）
+
+- macOS 独立分发选择成熟更新器 Sparkle 2，而非自行编写覆盖安装器。参考 [官方文档](https://sparkle-project.org/documentation/)、[发布](https://sparkle-project.org/documentation/publishing/)、[配置](https://sparkle-project.org/documentation/customization/) 与 [沙盒](https://sparkle-project.org/documentation/sandboxing/)。已核查 [Sparkle 2.11.0 正式版本](https://github.com/sparkle-project/Sparkle/releases/tag/2.11.0)，将它或经复核更新的稳定修补版列为候选，集成前复查安全公告、签名、许可证、依赖版本和平台兼容。当前未安装依赖。
+- 产品展示用已验签版本清单，真正安装用签名 appcast/归档与 Apple 签名、公证；单一固定发行记录绑定版本/构建/源码/渠道/bundle ID/平台/架构/minOS/实际 SHA256 和长度，任一不一致停止。采用支持 signed-feed、bundle ID 授权、解包前验签的版本，禁自动下载安装、外部脚本/HTML、pkg 安装及签名失败过期降级。无可信渠道不联网，不从 public main 或源码 tag 自动升级。
+- Mac 沙盒保留，使用 Sparkle Installer Launcher XPC，现已有 network.client 不增无谓 downloader XPC；正式签名单独签嵌套 app/helper/XPC，再验证公证及装订。参照 [Apple macOS notarization](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution)。当前 helper 仍含开发机的 Node/runtime 绝对路径；可移植 Node、私有 Application Support、安装前核对经认证的后台进程/待确认操作、有一致 SQLite 备份、迁移/恢复/凭据状态与实际独立升级测试均属正式发行硬门。不得自动反迁移。
+- iPhone 用 [Apple TestFlight](https://developer.apple.com/testflight/) 测试后走 [App Store Connect](https://developer.apple.com/help/app-store-connect/get-started/app-store-connect-workflow/)；不自签替换 IPA。发布主体、Apple 已有团队/签名角色、正式 bundle identity/平台最低版本、可信更新域/费用/隐私、密钥管理分别由所有者在实际发行前集中确认；不要求分享账号密码、验证码或签名私钥。发布、部署、付费与真实密钥操作保持独立授权。
