@@ -21,3 +21,5 @@
 ## 后续记录
 
 - v0.0.0128：已预留源码候选，非实际已发行。后续真实交付记录实际 commit、Mac/iOS构建、签名/验证状态、日期及更新说明。
+
+- v0.0.0128：61fd75d 源码候选版号，根复验版本/host preflight 5/5；Mac Debug、iOS Simulator Debug候选实包及内嵌Mac helper均实际0.0.128/128，strict/deep临时签名过。未启动、安装、发行。
