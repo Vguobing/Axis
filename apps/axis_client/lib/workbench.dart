@@ -3320,22 +3320,14 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
               if (showSettings) ...[
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 6),
-                  child: Tooltip(
-                    message: tr('设置 (⌘,)', 'Settings (⌘,)'),
-                    child: TextButton.icon(
-                      key: const ValueKey('axis-workspace-bottom-settings'),
-                      style: compactTextStyle(desktop: true).merge(
-                        TextButton.styleFrom(
-                          foregroundColor: colors.onSurfaceVariant,
-                        ),
-                      ),
-                      onPressed: widget.onPreferences,
-                      icon: const Icon(Icons.settings_outlined, size: 16),
-                      label: Text(
-                        tr('设置', 'Settings'),
-                        style: type.labelMedium,
-                      ),
-                    ),
+                  child: compactIcon(
+                    key: const ValueKey('axis-workspace-bottom-settings'),
+                    tooltip: tr('设置 (⌘,)', 'Settings (⌘,)'),
+                    action: widget.onPreferences,
+                    icon: Icons.settings_outlined,
+                    desktop: true,
+                    color: colors.onSurfaceVariant,
+                    iconSize: 16,
                   ),
                 ),
                 if (showModel)

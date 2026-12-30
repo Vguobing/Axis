@@ -1,3 +1,5 @@
+import 'dart:ui' show PointerDeviceKind, SemanticsAction;
+
 import 'package:axis_client/workbench.dart';
 import 'package:axis_client/preferences.dart';
 import 'package:axis_client/workspace_settings.dart';
@@ -272,6 +274,75 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+  for (final english in [false, true]) {
+    testWidgets(
+      'desktop settings is one named icon with hover and keyboard access $english',
+      (tester) async {
+        final semantics = tester.ensureSemantics();
+        var opens = 0;
+        await fixture(
+          tester,
+          const Size(1250, 800),
+          integratedMacChrome: true,
+          english: english,
+          preferences: () => opens++,
+        );
+        const key = ValueKey('axis-workspace-bottom-settings');
+        final gear = find.byKey(key);
+        final label = english ? 'Settings (⌘,)' : '设置 (⌘,)';
+        final button = tester.widget<IconButton>(gear);
+        expect(button.tooltip, label);
+        expect(button.onPressed, isNotNull);
+        expect(tester.getSize(gear), const Size.square(32));
+        expect(
+          find.descendant(of: gear, matching: find.byType(Text)),
+          findsNothing,
+        );
+        final data = tester.getSemantics(gear).getSemanticsData();
+        expect([data.label, data.tooltip], contains(label));
+        expect(data.hasAction(SemanticsAction.tap), isTrue);
+        expect(opens, 0);
+
+        final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+        await mouse.addPointer(location: const Offset(2, 2));
+        await mouse.moveTo(tester.getCenter(gear));
+        await tester.pump(const Duration(seconds: 2));
+        await tester.pumpAndSettle();
+        expect(find.text(label), findsOneWidget);
+        expect(opens, 0);
+        await mouse.moveTo(const Offset(2, 2));
+        await tester.pumpAndSettle();
+
+        bool gearOwnsFocus() {
+          final context = FocusManager.instance.primaryFocus?.context;
+          if (context == null) return false;
+          if (context.widget.key == key) return true;
+          var found = false;
+          context.visitAncestorElements((element) {
+            if (element.widget.key == key) {
+              found = true;
+              return false;
+            }
+            return true;
+          });
+          return found;
+        }
+
+        for (var i = 0; i < 45 && !gearOwnsFocus(); i++) {
+          await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+          await tester.pump();
+        }
+        expect(gearOwnsFocus(), isTrue);
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pumpAndSettle();
+        expect(opens, 1);
+        expect(tester.takeException(), isNull);
+        await mouse.removePointer();
+        semantics.dispose();
+      },
+    );
+  }
+
   testWidgets(
     'ordinary phone has no native chrome inset or desktop layout menu',
     (tester) async {

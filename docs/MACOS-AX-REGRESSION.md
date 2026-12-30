@@ -121,3 +121,11 @@ Flutter 3.50.1 本机 engine 原始源码显示：
 每轮 native enabled / observer / platform true，root=false；非前台独立壳未证明真实屏幕阅读器 root。新版每轮点击/检查中+7、结果+2、返回+5、关闭+2；真控件和中英版本文字、按钮在检查中禁用、五种**模拟已验签结果**及中英说明都验证。两进程无崩溃。没复现真实用户 startEditing，不能据此宣称整个桌面或 Flutter 上游 bug 已修复。实际所装 07bf90a 未覆盖。
 
 复现：用前述独立归档及 Flutter create 步骤分别创建 baseline/candidate（project-name axis_version_baseline_qa / axis_version_candidate_qa，不同 QA bundle，不使用正式 Runner）。复制各固定 Git archive 的 lib/assets/pubspec；将 test_support/native_qa/ax_version_probe.dart.txt、MainFlutterWindow.version.swift.txt 分别复制到临时 probe/lib/ax_version_probe.dart 和 probe/macos/Runner/MainFlutterWindow.swift。临时 Info.plist 加 LSUIElement=true，Release entitlement 只允许 sandbox；构建前固定各 blob，使用 flutter build macos --release --no-pub --target lib/ax_version_probe.dart。核验实际签名和实际 entitlement（若生成包注入 debug entitlement，只对自建候选重新 ad-hoc 签并复核）。**仅专门获批后**才可复制 run_version_qa.py.txt 到该私有根目录的 run-version-qa.py，并分别以该根及 baseline/candidate 参数运行；仅启动准确临时 executable、95s上限、停止自己的PID。不把模板接进生产构建，不再运行旧崩溃路径。
+
+## 23:27 底部设置齿轮最小切片
+
+基于固定6eb0f51，仅 _bottomUtilities 从有常驻文字的 TextButton.icon 改已有 compactIcon，保持 key/action/实际 Cmd+,、中英 tooltip 和桌面32px；普通手机布局不变，不动编辑、动态TextField、焦点或跨pane reparent。workbench SHA256 80678e84615cef4d3da886cfd3b10f98fa19bbd3c97106a8dde11da0b7d9cbdd。51/51关联组件、8/8合成视觉；根完整固定源码+设置测试修复398/398。
+
+独立QA Release真实strict/deep签名、actual entitlement仅sandbox、LSUIElement=true、不同bundle org.axis.synthetictest.axisBottomGearQa、无真实主机和网络。12轮连续72.188秒，进程exit0总74.83秒、opens=closes=12，每轮实际 IconButton onPressed/真实设置→快捷键→常规→完成 原native成功返回+2/+1/+1/+3，累计84，所有flags=true；root=false，不声称真实VoiceOver或旧事故恢复，未进行物理鼠标/键盘或生产窗口截图；组件另证悬停/Tab/Enter，widget默认图标字体无实际glyph证据。实际安装未修改。
+
+复现使用同前文独立临时Flutter壳，固定6eb0f51并叠加实际workbench blob；将 ax_gear_probe.dart.txt 和 MainFlutterWindow.gear.swift.txt 复制至独立probe入口及Runner，使用LSUIElement和仅app-sandbox，Release后核对实际签名/entitlement。仅单独获批后复制 run_gear_qa.py.txt 并启动自己的QA子进程。禁止自动在生产Runner或现有用户客户端复现。

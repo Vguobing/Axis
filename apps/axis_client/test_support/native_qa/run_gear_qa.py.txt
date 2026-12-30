@@ -1,0 +1,25 @@
+import os, pathlib, plistlib, subprocess, sys, time
+root=pathlib.Path(sys.argv[1]).resolve()
+assert root.name.startswith('axis-bottom-gear-native.') and root.parent==pathlib.Path('/private/tmp')
+app=root/'probe/build/macos/Build/Products/Release/axis_bottom_gear_qa.app'
+exe=app/'Contents/MacOS/axis_bottom_gear_qa'
+info=plistlib.load((app/'Contents/Info.plist').open('rb'))
+assert info['CFBundleIdentifier']=='org.axis.synthetictest.axisBottomGearQa' and info['LSUIElement'] is True
+subprocess.run(['/usr/bin/codesign','--verify','--deep','--strict',str(app)],check=True)
+actual=subprocess.run(['/usr/bin/codesign','-d','--entitlements',':-',str(app)],check=True,capture_output=True).stdout
+assert plistlib.loads(actual)=={'com.apple.security.app-sandbox':True},actual
+assert exe.is_file() and not exe.is_symlink()
+print('QA_ONLY verified strict/deep, unique LSUIElement app, exact app-sandbox=true',flush=True)
+start=time.monotonic()
+with (root/'run.raw.log').open('xb') as out:
+    child=subprocess.Popen([str(exe)],cwd=root,env={'PATH':'/usr/bin:/bin','TMPDIR':str(root),'LANG':'en_US.UTF-8'},stdin=subprocess.DEVNULL,stdout=out,stderr=subprocess.STDOUT,start_new_session=True)
+    print('own_pid',child.pid,flush=True)
+    try: child.wait(timeout=95)
+    except subprocess.TimeoutExpired:
+        child.terminate()
+        try: child.wait(timeout=3)
+        except subprocess.TimeoutExpired: child.kill();child.wait()
+print('exit',child.returncode,'elapsed',round(time.monotonic()-start,2),flush=True)
+for x in (root/'run.raw.log').read_text(errors='replace').splitlines():
+    if 'SYNTHETIC_AX ' in x: print(x[x.index('SYNTHETIC_AX '):])
+sys.exit(0 if child.returncode==0 else 1)

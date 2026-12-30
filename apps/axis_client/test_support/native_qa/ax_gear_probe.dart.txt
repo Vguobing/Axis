@@ -1,0 +1,118 @@
+import 'dart:io';
+import 'package:flutter/semantics.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart' hide Text;
+import 'package:material_ui/material_ui.dart';
+import 'axis_theme.dart';
+import 'mutation_recovery.dart';
+import 'preferences.dart';
+import 'workbench.dart';
+import 'workspace_layout.dart';
+
+const _channel = MethodChannel('axis/qa-ax');
+final _navigator = GlobalKey<NavigatorState>();
+final _workspace = GlobalKey<_WorkspaceState>();
+void phase(String value) => stdout.writeln('SYNTHETIC_AX $value');
+Future<void> wait(int ms) => Future<void>.delayed(Duration(milliseconds: ms));
+Never fail(String code) { phase('FAIL $code'); exit(6); }
+Iterable<Widget> widgets() sync* {
+  final items = <Widget>[];
+  void visit(Element element) {
+    items.add(element.widget);
+    element.visitChildren(visit);
+  }
+  WidgetsBinding.instance.rootElement!.visitChildren(visit);
+  yield* items;
+}
+IconButton gear() => widgets().whereType<IconButton>().where((w) => w.key == const ValueKey('axis-workspace-bottom-settings')).single;
+bool shown() => widgets().any((w) => w.key == const ValueKey('axis-preferences'));
+void nav(String name) {
+  final button = widgets().whereType<TextButton>().where((w) => w.key == ValueKey('axis-settings-section-$name')).single;
+  if (button.onPressed == null) fail('disabled-nav-$name');
+  button.onPressed!();
+}
+void done() {
+  final button = widgets().whereType<FilledButton>().where((w) => w.child is Text && ((w.child as Text).data == '完成' || (w.child as Text).data == 'Done')).single;
+  if (button.onPressed == null) fail('disabled-close');
+  button.onPressed!();
+}
+Future<int> check(String name) async {
+  await _channel.invokeMapMethod<String,dynamic>('ensure');
+  await wait(180);
+  final value = await _channel.invokeMapMethod<String,dynamic>('check');
+  final enabled = value?['enabled'] == true;
+  final observer = value?['observer'] == true;
+  final platform = WidgetsBinding.instance.platformDispatcher.semanticsEnabled;
+  final count = value?['updates'] as int? ?? 0;
+  phase('$name native-enabled=$enabled observer=$observer platform=$platform root=${value?['root']==true} updates=$count');
+  if (!enabled || !observer || !platform) fail('flags-unproven-$name');
+  return count;
+}
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  final handle = SemanticsBinding.instance.ensureSemantics();
+  runApp(MaterialApp(navigatorKey: _navigator, theme: AxisTheme.create(Brightness.dark), home: _Workspace(key:_workspace)));
+  await wait(1200);
+  var previous = await check('start');
+  final elapsed = Stopwatch()..start();
+  for (var i=0; i<12; i++) {
+    final owner = _workspace.currentState!;
+    if (shown() || owner.opens != i || owner.closes != i) fail('unexpected-route-start-$i');
+    final button = gear();
+    if (button.tooltip != '设置 (⌘,)' || (button.icon as Icon).icon != Icons.settings_outlined || button.onPressed == null) fail('actual-gear-missing');
+    button.onPressed!();
+    await wait(700);
+    if (!shown() || owner.opens != i+1) fail('gear-did-not-open-$i');
+    final opened = await check('round-$i-open');
+    if (opened <= previous) fail('open-native-no-increment-$i');
+    nav('keyboard');
+    await wait(650);
+    if (!widgets().any((w)=>w.key == const ValueKey('axis-settings-page-keyboard'))) fail('keyboard-route-missing-$i');
+    final moved = await check('round-$i-keyboard');
+    if (moved <= opened) fail('keyboard-native-no-increment-$i');
+    nav('appearance');
+    await wait(650);
+    if (!widgets().any((w)=>w.key == const ValueKey('axis-settings-page-appearance'))) fail('appearance-route-missing-$i');
+    final returned = await check('round-$i-appearance');
+    if (returned <= moved) fail('appearance-native-no-increment-$i');
+    done();
+    await wait(700);
+    if (shown() || owner.closes != i+1 || gear().onPressed == null) fail('route-did-not-close-$i');
+    final closed = await check('round-$i-close');
+    if (closed <= returned) fail('close-native-no-increment-$i');
+    phase('ROUND $i increment=${closed-previous}'); previous=closed;
+    final target=(i+1)*6000;
+    if(elapsed.elapsedMilliseconds<target) await wait(target-elapsed.elapsedMilliseconds);
+  }
+  final end = await check('end');
+  phase('COMPLETE elapsed_ms=${elapsed.elapsedMilliseconds} final_updates=$end opens=${_workspace.currentState?.opens} closes=${_workspace.currentState?.closes}');
+  if (elapsed.elapsedMilliseconds < 60000 || end <= 0 || _workspace.currentState?.opens != 12 || _workspace.currentState?.closes != 12) fail('insufficient-evidence');
+  if (!SemanticsBinding.instance.semanticsEnabled) fail('framework-disabled');
+  handle.dispose();
+  await stdout.flush();
+  exit(0);
+}
+
+class _Layout implements WorkspaceLayoutStore {
+  @override Future<WorkspaceLayout?> load() async => WorkspaceLayout.defaults;
+  @override Future<void> save(WorkspaceLayout layout) async {}
+}
+class _Workspace extends StatefulWidget {
+  const _Workspace({super.key});
+  @override State<_Workspace> createState() => _WorkspaceState();
+}
+class _WorkspaceState extends State<_Workspace> {
+  final layout = _Layout();
+  int opens=0,closes=0;
+  Future<void> preferences() async {
+    opens++;
+    await showDialog<void>(context: context,builder: (_) => AxisPreferences(english:false,mode:ThemeMode.dark,isMac:true,onLanguage:(_){},onTheme:(_){}));
+    closes++;
+  }
+  @override Widget build(BuildContext context) => Scaffold(body: AxisWorkbench(
+    integratedMacChrome:true, layoutStore:layout,
+    data: {'projects':[{'id':'p1','name':'Synthetic project'}], 'sessions':[{'id':'s1','projectId':'p1','title':'Synthetic session','messageCount':1,'pendingCount':0}], 'selectedSessionId':'s1', 'messages':[{'id':'m1','body':'Synthetic local text','role':'assistant'}], 'actions':[]},
+    english:false, fresh:true,busy:false,admin:true,deviceName:'QA',host:'Synthetic only',sequence:1,notice:'',onSelect:(_){},
+    onCreateProject:(_,_) async=>const MutationOutcome.unknown(),onCreateSession:(_,_,_) async=>const MutationOutcome.unknown(),onSend:(_,_,_) async=>const MutationOutcome.unknown(),onRequestApproval:(_,_) async=>const MutationOutcome.unknown(),onRefresh:(){},onDeveloper:(){},onPreferences:preferences,approvalTile:(_)=>const Text('Synthetic approval record'),
+  ));
+}
