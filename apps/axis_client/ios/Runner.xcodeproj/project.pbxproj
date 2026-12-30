@@ -22,6 +22,13 @@
 		A71000000000000000000008 /* AxisRemoteOutbox.swift in Sources */ = {isa = PBXBuildFile; fileRef = A71000000000000000000007 /* AxisRemoteOutbox.swift */; };
         A72000000000000000000002 /* AxisRemoteQRScan.swift in Sources */ = {isa = PBXBuildFile; fileRef = A72000000000000000000001 /* AxisRemoteQRScan.swift */; };
         A72000000000000000000006 /* InfoPlist.strings in Resources */ = {isa = PBXBuildFile; fileRef = A72000000000000000000003 /* InfoPlist.strings */; };
+        A73000000000000000000002 /* AxisRemoteInstallationProof.swift in Sources */ = {isa = PBXBuildFile; fileRef = A73000000000000000000001 /* AxisRemoteInstallationProof.swift */; };
+        A73000000000000000000004 /* AxisNativeEnrollmentTransport.swift in Sources */ = {isa = PBXBuildFile; fileRef = A73000000000000000000003 /* AxisNativeEnrollmentTransport.swift */; };
+        A73000000000000000000006 /* AxisSecureInstallationKeyStorage.swift in Sources */ = {isa = PBXBuildFile; fileRef = A73000000000000000000005 /* AxisSecureInstallationKeyStorage.swift */; };
+        A73000000000000000000008 /* AxisRemoteCredentialsV2.swift in Sources */ = {isa = PBXBuildFile; fileRef = A73000000000000000000007 /* AxisRemoteCredentialsV2.swift */; };
+        A7300000000000000000000A /* AxisNativeVerifiedActorState.swift in Sources */ = {isa = PBXBuildFile; fileRef = A73000000000000000000009 /* AxisNativeVerifiedActorState.swift */; };
+        A7300000000000000000000C /* AxisV2EnrollmentCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7300000000000000000000B /* AxisV2EnrollmentCoordinator.swift */; };
+        A7300000000000000000000E /* AxisRemoteEnrollmentV2Channel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7300000000000000000000D /* AxisRemoteEnrollmentV2Channel.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -72,6 +79,13 @@
         A72000000000000000000001 /* AxisRemoteQRScan.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AxisRemoteQRScan.swift; sourceTree = "<group>"; };
         A72000000000000000000004 /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = en.lproj/InfoPlist.strings; sourceTree = "<group>"; };
         A72000000000000000000005 /* zh-Hans */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hans"; path = "zh-Hans.lproj/InfoPlist.strings"; sourceTree = "<group>"; };
+        A73000000000000000000001 /* AxisRemoteInstallationProof.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AxisRemoteInstallationProof.swift; sourceTree = "<group>"; };
+        A73000000000000000000003 /* AxisNativeEnrollmentTransport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AxisNativeEnrollmentTransport.swift; sourceTree = "<group>"; };
+        A73000000000000000000005 /* AxisSecureInstallationKeyStorage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AxisSecureInstallationKeyStorage.swift; sourceTree = "<group>"; };
+        A73000000000000000000007 /* AxisRemoteCredentialsV2.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AxisRemoteCredentialsV2.swift; sourceTree = "<group>"; };
+        A73000000000000000000009 /* AxisNativeVerifiedActorState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AxisNativeVerifiedActorState.swift; sourceTree = "<group>"; };
+        A7300000000000000000000B /* AxisV2EnrollmentCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AxisV2EnrollmentCoordinator.swift; sourceTree = "<group>"; };
+        A7300000000000000000000D /* AxisRemoteEnrollmentV2Channel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AxisRemoteEnrollmentV2Channel.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -140,6 +154,13 @@
 				A71000000000000000000007 /* AxisRemoteOutbox.swift */,
 				A71000000000000000000005 /* AxisRemoteCredentials.swift */,
 				A72000000000000000000001 /* AxisRemoteQRScan.swift */,
+				A7300000000000000000000D /* AxisRemoteEnrollmentV2Channel.swift */,
+				A7300000000000000000000B /* AxisV2EnrollmentCoordinator.swift */,
+				A73000000000000000000009 /* AxisNativeVerifiedActorState.swift */,
+				A73000000000000000000007 /* AxisRemoteCredentialsV2.swift */,
+				A73000000000000000000005 /* AxisSecureInstallationKeyStorage.swift */,
+				A73000000000000000000003 /* AxisNativeEnrollmentTransport.swift */,
+				A73000000000000000000001 /* AxisRemoteInstallationProof.swift */,
 				A72000000000000000000003 /* InfoPlist.strings */,
 				7884E8672EC3CC0400C636F2 /* SceneDelegate.swift */,
 				74858FAD1ED2DC5600515810 /* Runner-Bridging-Header.h */,
@@ -308,6 +329,13 @@
 				A71000000000000000000008 /* AxisRemoteOutbox.swift in Sources */,
 				A71000000000000000000006 /* AxisRemoteCredentials.swift in Sources */,
 				A72000000000000000000002 /* AxisRemoteQRScan.swift in Sources */,
+				A7300000000000000000000E /* AxisRemoteEnrollmentV2Channel.swift in Sources */,
+				A7300000000000000000000C /* AxisV2EnrollmentCoordinator.swift in Sources */,
+				A7300000000000000000000A /* AxisNativeVerifiedActorState.swift in Sources */,
+				A73000000000000000000008 /* AxisRemoteCredentialsV2.swift in Sources */,
+				A73000000000000000000006 /* AxisSecureInstallationKeyStorage.swift in Sources */,
+				A73000000000000000000004 /* AxisNativeEnrollmentTransport.swift in Sources */,
+				A73000000000000000000002 /* AxisRemoteInstallationProof.swift in Sources */,
 				1498D2341E8E89220040F4C2 /* GeneratedPluginRegistrant.m in Sources */,
 				7884E8682EC3CC0700C636F2 /* SceneDelegate.swift in Sources */,
 			);

@@ -173,5 +173,162 @@ private func consent(_ i:AxisEnrollmentV2Invitation,_ scope:AxisPinnedRemoteScop
         try await reject(.outcomeUnknown){_ = try await task.value}
         try check(cv.calls.isEmpty && cancel.items.adds==0)
         print("PASS: close during dispatch conservatively retains unknown outcome")
+
+        // Registered typed channel session runs the real coordinator with
+        // fake I/O, no V1 fallback, exact opaque handle and separate save.
+        let channelScenario=Scenario(),(channelCoordinator,channelEnroll,channelVerify)=try channelScenario.make(i)
+        var made=0
+        let channel=AxisV2EnrollmentChannelSession(factory:{invite,label in
+            try check(invite==i && label==name);made+=1;return channelCoordinator
+        },canStart:{true})
+        try check(made==0 && channelScenario.keys.reads==0 && channelEnroll.calls.isEmpty)
+        let requestJSON=String(data:try JSONSerialization.data(withJSONObject:i.map),encoding:.utf8)!
+        let raw:[String:Any]=["invitationJson":requestJSON,"name":name,"timeoutMs":7000]
+        let valid=try AxisV2EnrollmentChannelSchema.prepare(raw)
+        func rejects(_ code:AxisV2ChannelFailure,_ body:()throws->Void)throws {
+            do{try body()}catch let e as AxisV2ChannelFailure{try check(e==code);return}
+            throw Failure.invalid
+        }
+        try rejects(.invalidInput){_ = try AxisV2EnrollmentChannelSchema.prepare(raw.merging(["bearer":token(9)]){$1})}
+        try rejects(.invalidInput){_ = try AxisV2EnrollmentChannelSchema.prepare(raw.merging(["timeoutMs":true]){$1})}
+        let duplicate=requestJSON.replacingOccurrences(of:"{",with:"{\"v\":1,",range:requestJSON.startIndex..<requestJSON.index(after:requestJSON.startIndex))
+        try rejects(.invalidInput){_ = try AxisV2EnrollmentChannelSchema.prepare(raw.merging(["invitationJson":duplicate]){$1})}
+        let rotatedJSON=String(data:try JSONSerialization.data(withJSONObject:rotation.map),encoding:.utf8)!
+        try rejects(.unsupportedMode){_ = try AxisV2EnrollmentChannelSchema.prepare(raw.merging(["invitationJson":rotatedJSON]){$1})}
+        let legacyJSON=String(data:try JSONSerialization.data(withJSONObject:li.map),encoding:.utf8)!
+        try rejects(.unsupportedMode){_ = try AxisV2EnrollmentChannelSchema.prepare(raw.merging(["invitationJson":legacyJSON]){$1})}
+        try rejects(.storageProfileUnavailable){_ = try AxisV2EnrollmentBuildConfiguration.privateGroup(nil,bundleID:"org.axis.fixture")}
+        try rejects(.storageProfileUnavailable){_ = try AxisV2EnrollmentBuildConfiguration.privateGroup("FAKETEAM01.org.other",bundleID:"org.axis.fixture")}
+        try check(try AxisV2EnrollmentBuildConfiguration.privateGroup("FAKETEAM01.org.axis.fixture",bundleID:"org.axis.fixture")=="FAKETEAM01.org.axis.fixture")
+        let blocked=AxisV2EnrollmentChannelSession(factory:{_,_ in throw AxisV2ChannelFailure.storageProfileUnavailable},canStart:{true})
+        let noProfile=await withCheckedContinuation{(continuation:CheckedContinuation<Result<[String:Any]?,AxisV2ChannelFailure>,Never>) in blocked.prepare(valid){continuation.resume(returning:$0)}}
+        if case .failure(.storageProfileUnavailable)=noProfile{}else{throw Failure.invalid}
+        let prepared=try await withCheckedThrowingContinuation{(continuation:CheckedContinuation<[String:Any]?,Error>) in
+            channel.prepare(valid){continuation.resume(with:$0.mapError{$0 as Error})}
+        }
+        guard let prepared,let handle=prepared["handle"] as? String else{throw Failure.invalid}
+        try check(made==1 && channelEnroll.calls.count==2 && channelVerify.calls.isEmpty && channelScenario.items.adds==0)
+        try check(Set(prepared.keys)==["handle","scope","mode","name","expiresAt"])
+        try rejects(.invalidInput){_ = try AxisV2EnrollmentChannelSchema.confirm(["handle":handle,"confirmed":1,"permitNewKey":true,"timeoutMs":7000])}
+        let confirmation=try AxisV2EnrollmentChannelSchema.confirm(["handle":handle,"confirmed":true,"permitNewKey":true,"timeoutMs":7000])
+        let result=try await withCheckedThrowingContinuation{(continuation:CheckedContinuation<[String:Any]?,Error>) in
+            channel.confirm(confirmation){continuation.resume(with:$0.mapError{$0 as Error})}
+        }
+        guard let result else{throw Failure.invalid}
+        try check(result["actorId"] as? String==actorId && result["saved"] as? Bool==false && result["token"]==nil && result["bearer"]==nil)
+        try check(channelScenario.items.adds==0 && channelEnroll.calls.filter{$0.method=="POST"}.map(\.path)==["/api/remote/pair-v2"])
+        try rejects(.saveDenied){_ = try channel.save(AxisV2EnrollmentChannelSchema.save(["handle":handle,"confirmed":false]))}
+        let saved=try channel.save(AxisV2EnrollmentChannelSchema.save(["handle":handle,"confirmed":true]))
+        try check(saved["saved"] as? Bool==true && saved["bearer"]==nil && channelScenario.items.adds==1)
+        try rejects(.staleHandle){_ = try channel.save(AxisV2EnrollmentChannelSchema.save(["handle":handle,"confirmed":true]))}
+        print("PASS: channel inert registration, strict typed whitelist, absent profile, no fallback, independent remember")
+
+        let lifecycleScenario=Scenario(),(lifecycleCoordinator,lifecycleWire,lifecycleVerifier)=try lifecycleScenario.make(i)
+        let lifecycle=AxisV2EnrollmentChannelSession(factory:{_,_ in lifecycleCoordinator},canStart:{true})
+        let prepared2=try await withCheckedThrowingContinuation{(continuation:CheckedContinuation<[String:Any]?,Error>) in
+            lifecycle.prepare(valid){continuation.resume(with:$0.mapError{$0 as Error})}
+        }
+        guard let handle2=prepared2?["handle"] as? String else{throw Failure.invalid}
+        let entered2=AsyncStream<Void>.makeStream(),gate2=AsyncStream<Void>.makeStream()
+        lifecycleWire.pauseAt=5;lifecycleWire.entered=entered2.continuation;lifecycleWire.gate=gate2.stream
+        let confirm2=try AxisV2EnrollmentChannelSchema.confirm(["handle":handle2,"confirmed":true,"permitNewKey":true,"timeoutMs":7000])
+        let pending2=Task{@MainActor in await withCheckedContinuation{(continuation:CheckedContinuation<Result<[String:Any]?,AxisV2ChannelFailure>,Never>) in
+            lifecycle.confirm(confirm2){continuation.resume(returning:$0)}
+        }}
+        var iterator2=entered2.stream.makeAsyncIterator();_ = await iterator2.next()
+        lifecycle.cancelActive();gate2.continuation.yield(());gate2.continuation.finish()
+        let cancelled=await pending2.value
+        if case .failure(.outcomeUnknown)=cancelled{}else{throw Failure.invalid}
+        try check(lifecycleVerifier.calls.isEmpty && lifecycleScenario.items.adds==0)
+        try rejects(.staleHandle){try lifecycle.close(handle2)}
+        lifecycle.shutdown()
+        print("PASS: lifecycle cancel detaches active handle, late dispatch outcome stays unknown")
+
+        var activeApp=true,protectedData=true,queries=0,factoryCalls=0
+        let gateState=AxisV2EnrollmentLifecycleGate(active:{queries+=1;return activeApp},protectedData:{queries+=1;return protectedData})
+        let guarded=Scenario(),(g1,g1wire,_)=try guarded.make(i)
+        let guardedSession=AxisV2EnrollmentChannelSession(factory:{_,_ in factoryCalls+=1;return g1},canStart:{gateState.canStart()})
+        try check(queries==0 && factoryCalls==0)
+        // Background event arrives even before UIKit's property changes.
+        gateState.didEnterBackground()
+        let background=await withCheckedContinuation{(continuation:CheckedContinuation<Result<[String:Any]?,AxisV2ChannelFailure>,Never>) in
+            guardedSession.prepare(valid){continuation.resume(returning:$0)}
+        }
+        if case .failure(.foregroundRequired)=background{}else{throw Failure.invalid}
+        try check(factoryCalls==0 && g1wire.calls.isEmpty)
+        gateState.didBecomeActive();protectedData=false
+        let locked=await withCheckedContinuation{(continuation:CheckedContinuation<Result<[String:Any]?,AxisV2ChannelFailure>,Never>) in
+            guardedSession.prepare(valid){continuation.resume(returning:$0)}
+        }
+        if case .failure(.foregroundRequired)=locked{}else{throw Failure.invalid}
+        try check(factoryCalls==0 && g1wire.calls.isEmpty)
+        protectedData=true;gateState.willLock()
+        try check(!gateState.canStart());gateState.didUnlock()
+        // Foreground was true in the handler, but false before its Task ran.
+        let blockedExecution=await withCheckedContinuation{(continuation:CheckedContinuation<Result<[String:Any]?,AxisV2ChannelFailure>,Never>) in
+            guardedSession.prepare(valid){continuation.resume(returning:$0)}
+            activeApp=false
+        }
+        if case .failure(.foregroundRequired)=blockedExecution{}else{throw Failure.invalid}
+        try check(factoryCalls==1 && g1wire.calls.isEmpty && guarded.keys.reads==0 && guarded.items.adds==0)
+        activeApp=true;guardedSession.shutdown()
+        print("PASS: lazy lifecycle gate blocks background/locked handlers and late task execution without I/O")
+
+        let g2Scenario=Scenario(),(g2,g2wire,_)=try g2Scenario.make(i)
+        let g2Session=AxisV2EnrollmentChannelSession(factory:{_,_ in g2},canStart:{gateState.canStart()})
+        let prepG2=try await withCheckedThrowingContinuation{(continuation:CheckedContinuation<[String:Any]?,Error>) in
+            g2Session.prepare(valid){continuation.resume(with:$0.mapError{$0 as Error})}
+        }
+        guard let g2Handle=prepG2?["handle"] as? String else{throw Failure.invalid}
+        let g2Confirm=try AxisV2EnrollmentChannelSchema.confirm(["handle":g2Handle,"confirmed":true,"permitNewKey":true,"timeoutMs":7000])
+        let deniedConfirm=await withCheckedContinuation{(continuation:CheckedContinuation<Result<[String:Any]?,AxisV2ChannelFailure>,Never>) in
+            g2Session.confirm(g2Confirm){continuation.resume(returning:$0)}
+            protectedData=false
+        }
+        if case .failure(.foregroundRequired)=deniedConfirm{}else{throw Failure.invalid}
+        try check(g2wire.calls.count==2 && g2Scenario.keys.reads==0)
+        protectedData=true;g2Session.shutdown()
+
+        let g3Scenario=Scenario(),(g3,_,_)=try g3Scenario.make(i)
+        let g3Session=AxisV2EnrollmentChannelSession(factory:{_,_ in g3},canStart:{gateState.canStart()})
+        let prepG3=try await withCheckedThrowingContinuation{(continuation:CheckedContinuation<[String:Any]?,Error>) in
+            g3Session.prepare(valid){continuation.resume(with:$0.mapError{$0 as Error})}
+        }
+        guard let g3Handle=prepG3?["handle"] as? String else{throw Failure.invalid}
+        let g3Confirm=try AxisV2EnrollmentChannelSchema.confirm(["handle":g3Handle,"confirmed":true,"permitNewKey":true,"timeoutMs":7000])
+        _ = try await withCheckedThrowingContinuation{(continuation:CheckedContinuation<[String:Any]?,Error>) in
+            g3Session.confirm(g3Confirm){continuation.resume(with:$0.mapError{$0 as Error})}
+        }
+        gateState.willLock()
+        try rejects(.foregroundRequired){_ = try g3Session.save(AxisV2EnrollmentChannelSchema.save(["handle":g3Handle,"confirmed":true]))}
+        try check(g3Scenario.items.adds==0 && g3Scenario.items.queries==0)
+        gateState.didUnlock();g3Session.shutdown()
+
+        // The notification handler synchronously detaches the *current*
+        // handle. Its deferred coordinator cleanup cannot cancel a new one.
+        let oldScenario=Scenario(),(oldC,oldW,_)=try oldScenario.make(i)
+        let newScenario=Scenario(),(newC,newW,_)=try newScenario.make(i)
+        var factories=0
+        let transitions=AxisV2EnrollmentChannelSession(factory:{_,_ in factories+=1;return factories==1 ? oldC:newC},canStart:{gateState.canStart()})
+        let oldEntered=AsyncStream<Void>.makeStream(),oldWait=AsyncStream<Void>.makeStream()
+        oldW.pauseAt=1;oldW.entered=oldEntered.continuation;oldW.gate=oldWait.stream
+        let oldTask=Task{@MainActor in await withCheckedContinuation{(continuation:CheckedContinuation<Result<[String:Any]?,AxisV2ChannelFailure>,Never>) in
+            transitions.prepare(valid){continuation.resume(returning:$0)}
+        }}
+        var oldIterator=oldEntered.stream.makeAsyncIterator();_ = await oldIterator.next()
+        gateState.didEnterBackground();transitions.cancelActive()
+        gateState.didBecomeActive()
+        let newPrep=try await withCheckedThrowingContinuation{(continuation:CheckedContinuation<[String:Any]?,Error>) in
+            transitions.prepare(valid){continuation.resume(with:$0.mapError{$0 as Error})}
+        }
+        oldWait.continuation.yield(());oldWait.continuation.finish()
+        let oldResult=await oldTask.value
+        if case .failure(.cancelled)=oldResult{}else{throw Failure.invalid}
+        guard let newHandle=newPrep?["handle"] as? String else{throw Failure.invalid}
+        try check(factories==2 && newW.closed==0)
+        try transitions.close(newHandle)
+        print("PASS: foreground/lock rechecks before confirm/save; synchronous detach never closes new foreground handle")
+
+
     }
 }
