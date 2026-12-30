@@ -32,3 +32,7 @@
 
 新增 `services/host/remote_device_identity_registry.mjs` + 两个独立测试/worker 文件，沿用真实 AxisStore 已有设备、metadata scope 和工作台回执结构。先由可信调用者确认一致私有备份再添加收敛的身份表/持久 schema marker；打开已迁移库校验表/marker与行，缺失/损坏失败关闭，不静默重建 tombstone。独立两个 SQLite 连接并发同 key 登记只一条 actor；竞争同 generation 的 rotate 仅一条成功；旧 bearer、旧 scope 拒绝，原 actor 回执可通过新 bearer查证，触发器故障回滚不留幽灵记录、不消耗旧 bearer。遗留同名绑定必须指定有效旧 bearer + 管理授权 + key proof。根复跑3套共24/24（新增8持久、7前述合成、9既有隔离 bridge）通过。
 未接真实 host route、锁/备份调用/生产迁移、native 私钥和证明。明确旧 v1 路由仍可创建独立 actor，说明**还没有实际消除重复配对**；未来需明确协议广告/拒降级兼容策略、已绑定原 actor 的凭据轮换与存储、故障边缘及实际实机验收，不能靠隐藏旧记录声称完成。
+
+### 11:33 v2-only 真实回环 HTTPS 隔离桥接
+
+独立 opt-in `pairingVersion:2` lane，`POST /api/remote/pair-v2` 仅 enroll/rotate，无 Authorization；`POST /api/remote/bind-legacy-v2` 专门用于当前 v1 bearer 与管理员指定目标，在事务内再次核对；两者要求正确 X-Axis-Journal-Id/frozen scope。public health 标记 synthetic-remote-tls-v2、history-v1 + enrollment-v2；v2 拒绝旧 pair 路径、未绑定 v1 bearer 普通业务及未知版本，默认 v1 不接受 v2。所有新配对共享限流容量、不能用另一条路绕过；固定拒绝代码不泄露真实异常。现有 v1 默认未改变。根独立复跑54/54（7新增 v2 HTTPS、持久/合成身份和既有 v1/transport/limits/bridge/pairing）。真实 loopback TLS + 临时 SQLite 的原 actor/回执连续、错误身份/证书/模式/版本/过期/限流、数据库故障均验证。未在实际 listener/admin/helper/default runtime 接入，未给手机 v2 credential schema/握手、备份与实际授权确认，未修改现网三条 v1 授权。不宣称正式去重已修完。
