@@ -8,6 +8,8 @@ import 'package:material_ui/material_ui.dart';
 
 import 'axis_api.dart';
 import 'axis_theme.dart';
+import 'conversation_export.dart';
+import 'conversation_export_flow.dart';
 import 'mutation_recovery.dart';
 import 'outbox.dart';
 import 'outbox_session.dart';
@@ -33,6 +35,7 @@ class AxisApp extends StatefulWidget {
     this.credentialProvider,
     this.outboxStore,
     this.appearanceStore,
+    this.conversationSavePlatform,
     this.initialAddress = const String.fromEnvironment(
       'AXIS_LOCAL_ENDPOINT',
       defaultValue: 'http://127.0.0.1:8788',
@@ -48,6 +51,9 @@ class AxisApp extends StatefulWidget {
   final CredentialProvider? credentialProvider;
   final OutboxStore? outboxStore;
   final AppearanceStore? appearanceStore;
+  // Injected only for tested candidate UI; ordinary production startup does
+  // not advertise export before native sandboxed save-panel acceptance.
+  final ConversationSavePlatform? conversationSavePlatform;
   final ApiFactory apiFactory;
   @override
   State<AxisApp> createState() => _AxisAppState();
@@ -157,6 +163,7 @@ class _AxisAppState extends State<AxisApp> {
             useNativeCredential: widget.useNativeCredential ?? Platform.isMacOS,
             credentialProvider: widget.credentialProvider,
             outboxStore: widget.outboxStore,
+            conversationSavePlatform: widget.conversationSavePlatform,
             initialAddress: widget.initialAddress,
             requireManagedHostProof: widget.requireManagedHostProof,
             autoLaunchLocalHost: widget.autoLaunchLocalHost,
@@ -179,6 +186,7 @@ class AxisHome extends StatefulWidget {
     required this.useNativeCredential,
     this.credentialProvider,
     this.outboxStore,
+    this.conversationSavePlatform,
     required this.initialAddress,
     required this.requireManagedHostProof,
     required this.autoLaunchLocalHost,
@@ -189,6 +197,7 @@ class AxisHome extends StatefulWidget {
   final bool integratedMacChrome;
   final CredentialProvider? credentialProvider;
   final OutboxStore? outboxStore;
+  final ConversationSavePlatform? conversationSavePlatform;
   final bool english;
   final ValueChanged<bool> onLanguage;
   final ValueListenable<AxisAppearance>? appearanceListenable;
@@ -1466,6 +1475,174 @@ class _AxisHomeState extends State<AxisHome> {
     }
   }
 
+  bool get conversationExportAvailable =>
+      widget.conversationSavePlatform != null &&
+      widget.requireManagedHostProof &&
+      admin &&
+      fresh &&
+      historySupported &&
+      api?.verifiedRuntimeId != null &&
+      api?.verifiedJournalId != null;
+
+  String? exportProject(Json? work, String session) {
+    final rows = work?['sessions'];
+    if (rows is! List) return null;
+    final matches = rows
+        .where((row) => row is Json && row['id'] == session)
+        .toList();
+    if (matches.length != 1) return null;
+    final project = (matches.single as Json)['projectId'];
+    return project is String && AxisHistoryPage.validId(project)
+        ? project
+        : null;
+  }
+
+  Future<void> exportConversation() async {
+    final platform = widget.conversationSavePlatform;
+    final target = api;
+    final session = selectedSessionId;
+    final runtime = target?.verifiedRuntimeId;
+    final journal = target?.verifiedJournalId;
+    if (!conversationExportAvailable ||
+        busy ||
+        remoteDevicesOpen ||
+        platform == null ||
+        target == null ||
+        session == null ||
+        runtime == null ||
+        journal == null) {
+      return;
+    }
+    final project = exportProject(workbench, session);
+    if (project == null) return;
+    await guarded(() async {
+      final generation = syncGeneration;
+      bool current() =>
+          mounted &&
+          api == target &&
+          generation == syncGeneration &&
+          target.verifiedRuntimeId == runtime &&
+          target.verifiedJournalId == journal &&
+          admin &&
+          fresh &&
+          historySupported &&
+          selectedSessionId == session &&
+          exportProject(workbench, session) == project &&
+          identical(widget.conversationSavePlatform, platform);
+      bool exactSnapshot(Json value) =>
+          value['device']?['id'] == 'host-admin' &&
+          value['device']?['role'] == 'admin' &&
+          value['workbench'] is Json &&
+          value['workbench']['selectedSessionId'] == session &&
+          exportProject(value['workbench'] as Json, session) == project;
+      void notice(String zh, String en) {
+        if (mounted && api == target && generation == syncGeneration) {
+          setState(() => message = tr(zh, en));
+        }
+      }
+
+      try {
+        // Do not use a stale cached sidebar/session or a visible partial page.
+        final until = DateTime.now().add(const Duration(seconds: 8));
+        while (current() && backgroundSync && DateTime.now().isBefore(until)) {
+          await Future<void>.delayed(const Duration(milliseconds: 40));
+        }
+        if (!current() || backgroundSync) {
+          throw const ConversationExportException(
+            ConversationExportError.scopeChanged,
+          );
+        }
+        final next = await target.stateFor(session);
+        final sequence = next['sequence'];
+        if (!current() ||
+            !exactSnapshot(next) ||
+            sequence is! int ||
+            sequence < 0) {
+          throw const ConversationExportException(
+            ConversationExportError.scopeChanged,
+          );
+        }
+        final selected = ConversationExportSnapshot.capture(
+          scope: (
+            runtimeId: runtime,
+            journalId: journal,
+            actorId: 'host-admin',
+            projectId: project,
+            sessionId: session,
+          ),
+          workbench: next['workbench'] as Json,
+          capturedAt: DateTime.now(),
+        );
+        final document = await selected.prepare(
+          readHistory: loadOlderHistory,
+          isCurrent: (_) => current(),
+        );
+        final outcome = await saveConversationDocument(
+          document: document,
+          platform: platform,
+          english: widget.english,
+          isCurrent: current,
+          verifyCurrent: () async {
+            if (!current()) return false;
+            try {
+              // The user may have kept the save panel open for a while. Prove
+              // the local host/journal and selected session *again* before save.
+              final confirmed = await target.stateFor(session);
+              final latest = confirmed['sequence'];
+              return current() &&
+                  exactSnapshot(confirmed) &&
+                  latest is int &&
+                  latest >= sequence;
+            } catch (_) {
+              return false;
+            }
+          },
+        );
+        switch (outcome) {
+          case ConversationSaveOutcome.saved:
+            notice(
+              '已导出 ${document.messageCount} 条会话消息（JSON）。',
+              'Exported ${document.messageCount} conversation messages (JSON).',
+            );
+          case ConversationSaveOutcome.cancelled:
+            break;
+          case ConversationSaveOutcome.changed:
+            notice(
+              '会话或主机状态已变更，未保存。',
+              'Conversation or host changed. Nothing was saved.',
+            );
+          case ConversationSaveOutcome.failed:
+            notice(
+              '无法准备保存位置，请选择新文件名或重新导出。',
+              'Could not prepare the save destination. Try a new filename or start a new export.',
+            );
+          case ConversationSaveOutcome.unknown:
+            notice(
+              '无法确认文件保存结果。请先查看所选位置，不要重复保存。',
+              'Save result could not be confirmed. Check the chosen location before trying again.',
+            );
+        }
+      } on ConversationExportException catch (e) {
+        if (e.code == ConversationExportError.tooLarge) {
+          notice(
+            '会话超过当前完整导出上限，未生成不完整文件。',
+            'Conversation exceeds the current complete-export limit. No partial file was generated.',
+          );
+        } else {
+          notice(
+            '无法核实完整会话，未导出。请刷新后重新尝试。',
+            'Could not verify the complete conversation. Nothing exported; refresh before trying again.',
+          );
+        }
+      } catch (_) {
+        notice(
+          '无法准备完整会话导出，未保存。',
+          'Could not prepare a complete conversation export. Nothing was saved.',
+        );
+      }
+    });
+  }
+
   void selectSession(String id) {
     if (!fresh || busy || api == null) return;
     selectedSessionId = id;
@@ -2423,6 +2600,9 @@ class _AxisHomeState extends State<AxisHome> {
                                   fresh &&
                                   (api?.remoteAvailable ?? false)
                               ? () => unawaited(openRemoteDevices())
+                              : null,
+                          onExportConversation: conversationExportAvailable
+                              ? () => unawaited(exportConversation())
                               : null,
                           onPreferences: openPreferences,
                           approvalTile: actionTile,

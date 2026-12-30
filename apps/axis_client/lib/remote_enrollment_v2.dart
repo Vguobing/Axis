@@ -4,151 +4,11 @@
 // TLS or P-256 signatures themselves.
 import 'dart:convert';
 
-import 'package:crypto/crypto.dart';
-
 import 'remote_contract.dart';
 import 'remote_credentials.dart' show RemoteCredentialRecord;
+import 'remote_invitation_v2.dart';
 
-const _ttl = 86400000;
-const _maxTime = 9007199254740991 - _ttl;
-const _scopeKeys = {'endpoint', 'tlsFingerprint', 'runtimeId', 'journalId'};
-final _actor = RegExp(
-  r'remote-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}',
-);
-final _hex = RegExp(r'[0-9a-f]{64}');
-final _b64 = RegExp(r'[A-Za-z0-9_-]+');
-Never _invalid() => throw const FormatException('Invalid v2 enrollment');
-bool _matches(RegExp p, Object? s) =>
-    s is String && p.matchAsPrefix(s)?.end == s.length;
-bool _time(Object? s) => s is int && s >= 0 && s <= _maxTime;
-bool _keys(Object? s, Set<String> keys) =>
-    s is Map && s.length == keys.length && s.keys.every(keys.contains);
-List<int> _bytes(Object? s, int n) {
-  if (!_matches(_b64, s) || (s as String).length != (n * 8 + 5) ~/ 6) {
-    _invalid();
-  }
-  try {
-    final bytes = base64Url.decode(base64Url.normalize(s));
-    if (bytes.length == n && base64Url.encode(bytes).replaceAll('=', '') == s) {
-      return bytes;
-    }
-  } catch (_) {}
-  _invalid();
-}
-
-bool _wellFormed(String s) {
-  final units = s.codeUnits;
-  for (var i = 0; i < units.length; i++) {
-    if (units[i] >= 0xd800 && units[i] <= 0xdbff) {
-      if (++i >= units.length || units[i] < 0xdc00 || units[i] > 0xdfff) {
-        return false;
-      }
-    } else if (units[i] >= 0xdc00 && units[i] <= 0xdfff) {
-      return false;
-    }
-  }
-  return true;
-}
-
-bool _name(Object? s) =>
-    s is String &&
-    s.length <= 64 &&
-    s.trim().isNotEmpty &&
-    _wellFormed(s) &&
-    !RegExp(r'[\x00-\x1f\x7f]').hasMatch(s);
-Map<String, dynamic> _decode(String raw) {
-  // Server uses compact JSON.stringify. Roundtrip rejects duplicate decoded
-  // keys, ambiguous number/string representations and trailing whitespace.
-  if (raw.length > 16384 || !_wellFormed(raw)) _invalid();
-  try {
-    final data = jsonDecode(raw);
-    if (data is Map<String, dynamic> && jsonEncode(data) == raw) return data;
-  } catch (_) {}
-  _invalid();
-}
-
-RemoteScope _scope(Map<String, dynamic> data) =>
-    RemoteScope.fromJson({for (final k in _scopeKeys) k: data[k]});
-String _fingerprint(String publicKey) {
-  final bytes = _bytes(publicKey, 65);
-  if (bytes.first != 4) _invalid();
-  // Native proof adapter must validate the actual curve point.
-  return sha256.convert(bytes).toString();
-}
-
-final class RemoteInvitationV2 {
-  factory RemoteInvitationV2.parse(String raw) {
-    final data = _decode(raw);
-    if (!_keys(data, {
-          'v',
-          ..._scopeKeys,
-          'mode',
-          'target',
-          'code',
-          'expiresAt',
-        }) ||
-        data['v'] is! int ||
-        data['v'] != 2 ||
-        !_time(data['expiresAt'])) {
-      _invalid();
-    }
-    final mode = data['mode'], target = data['target'];
-    if (!(mode == 'enroll'
-        ? target == null
-        : (mode == 'rotate' || mode == 'bind-legacy') &&
-              _matches(_actor, target))) {
-      _invalid();
-    }
-    _bytes(data['code'], 32);
-    return RemoteInvitationV2._(
-      _scope(data),
-      mode as String,
-      target as String?,
-      data['code'] as String,
-      data['expiresAt'] as int,
-    );
-  }
-  const RemoteInvitationV2._(
-    this.scope,
-    this.mode,
-    this.target,
-    this.code,
-    this.expiresAt,
-  );
-  final RemoteScope scope;
-  final String mode, code;
-  final String? target;
-  final int expiresAt;
-  bool isLiveAt(int now) =>
-      _time(now) && expiresAt > now && expiresAt - now <= 300000;
-  Map<String, dynamic> toJson() => {
-    'v': 2,
-    ...scope.toJson(),
-    'mode': mode,
-    'target': target,
-    'code': code,
-    'expiresAt': expiresAt,
-  };
-  List<int> transcript(String publicKey, String name) {
-    _fingerprint(publicKey);
-    if (!_name(name)) _invalid();
-    return utf8.encode(
-      [
-        'axis/remote-enrollment-proof/v2',
-        mode,
-        target ?? '-',
-        scope.endpoint,
-        scope.tlsFingerprint,
-        scope.runtimeId,
-        scope.journalId,
-        sha256.convert(utf8.encode(code)).toString(),
-        expiresAt.toString(),
-        publicKey,
-        name,
-      ].join('\n'),
-    );
-  }
-}
+export 'remote_invitation_v2.dart' show RemoteInvitationV2;
 
 /// Trusted caller supplies the scope of the actual native pinned connection,
 /// not the unverified QR scope or a raw certificate-discovery response. Public
@@ -160,19 +20,24 @@ final class RemoteVerifiedV2 {
     required String health,
     required String identity,
   }) {
-    final h = _decode(health), i = _decode(identity);
-    if (!_keys(h, {'ok', 'transport', 'capabilities'}) ||
+    final h = RemoteV2WireValues.decode(health),
+        i = RemoteV2WireValues.decode(identity);
+    if (!RemoteV2WireValues.keys(h, {'ok', 'transport', 'capabilities'}) ||
         h['ok'] != true ||
         h['transport'] != 'synthetic-remote-tls-v2' ||
         h['capabilities'] is! List ||
         h['capabilities'].length != 2 ||
         h['capabilities'][0] != 'history-v1' ||
         h['capabilities'][1] != 'enrollment-v2' ||
-        !_keys(i, {'runtimeId', 'journalId', 'tlsFingerprint'}) ||
+        !RemoteV2WireValues.keys(i, {
+          'runtimeId',
+          'journalId',
+          'tlsFingerprint',
+        }) ||
         i['runtimeId'] != nativeVerifiedScope.runtimeId ||
         i['journalId'] != nativeVerifiedScope.journalId ||
         i['tlsFingerprint'] != nativeVerifiedScope.tlsFingerprint) {
-      _invalid();
+      RemoteV2WireValues.invalid();
     }
     return RemoteVerifiedV2._(nativeVerifiedScope);
   }
@@ -187,10 +52,10 @@ final class RemoteCredentialV2 {
     required String nativePublicKey,
     required int now,
   }) {
-    final d = _decode(raw);
-    if (!_keys(d, {
+    final d = RemoteV2WireValues.decode(raw);
+    if (!RemoteV2WireValues.keys(d, {
           'version',
-          ..._scopeKeys,
+          ...RemoteV2WireValues.scopeKeys,
           'actorId',
           'role',
           'deviceCreatedAt',
@@ -202,16 +67,20 @@ final class RemoteCredentialV2 {
         d['version'] is! int ||
         d['version'] != 2 ||
         d['role'] != 'approver' ||
-        !_matches(_actor, d['actorId']) ||
-        !_matches(_hex, d['installationFingerprint']) ||
-        d['installationFingerprint'] != _fingerprint(nativePublicKey) ||
-        _scope(d) != verified.scope ||
-        !_time(d['deviceCreatedAt']) ||
-        !_time(d['credentialIssuedAt']) ||
+        !RemoteV2WireValues.matches(RemoteV2WireValues.actor, d['actorId']) ||
+        !RemoteV2WireValues.matches(
+          RemoteV2WireValues.hex,
+          d['installationFingerprint'],
+        ) ||
+        d['installationFingerprint'] !=
+            RemoteV2WireValues.fingerprint(nativePublicKey) ||
+        RemoteV2WireValues.scope(d) != verified.scope ||
+        !RemoteV2WireValues.time(d['deviceCreatedAt']) ||
+        !RemoteV2WireValues.time(d['credentialIssuedAt']) ||
         d['expiresAt'] is! int) {
-      _invalid();
+      RemoteV2WireValues.invalid();
     }
-    _bytes(d['token'], 32);
+    RemoteV2WireValues.bytes(d['token'], 32);
     final r = RemoteCredentialV2._(
       verified.scope,
       d['actorId'] as String,
@@ -221,7 +90,7 @@ final class RemoteCredentialV2 {
       d['expiresAt'] as int,
       d['token'] as String,
     );
-    if (!r.isLiveAt(now)) _invalid();
+    if (!r.isLiveAt(now)) RemoteV2WireValues.invalid();
     return r;
   }
   const RemoteCredentialV2._(
@@ -237,13 +106,13 @@ final class RemoteCredentialV2 {
   final String actorId, installationFingerprint, token;
   final int deviceCreatedAt, credentialIssuedAt, expiresAt;
   bool isLiveAt(int now) =>
-      _time(now) &&
-      _time(deviceCreatedAt) &&
-      _time(credentialIssuedAt) &&
+      RemoteV2WireValues.time(now) &&
+      RemoteV2WireValues.time(deviceCreatedAt) &&
+      RemoteV2WireValues.time(credentialIssuedAt) &&
       deviceCreatedAt <= credentialIssuedAt &&
       credentialIssuedAt <= now &&
       expiresAt > now &&
-      expiresAt - credentialIssuedAt == _ttl;
+      expiresAt - credentialIssuedAt == RemoteV2WireValues.ttl;
   Map<String, dynamic> toJson() => {
     'version': 2,
     ...scope.toJson(),
@@ -283,28 +152,31 @@ final class RemoteV2EnrollmentAttempt {
     RemoteCredentialV2? prior,
   }) : _legacy = legacy,
        _prior = prior {
-    if (!confirmed || invitation.scope != verified.scope || !_name(name)) {
-      _invalid();
+    if (!confirmed ||
+        invitation.scope != verified.scope ||
+        !RemoteV2WireValues.name(name)) {
+      RemoteV2WireValues.invalid();
     }
-    _fingerprint(publicKey);
-    _bytes(signature, 64);
+    RemoteV2WireValues.fingerprint(publicKey);
+    RemoteV2WireValues.bytes(signature, 64);
     if (invitation.mode == 'bind-legacy') {
       if (legacy == null ||
           prior != null ||
           legacy.scope != verified.scope ||
           legacy.actorId != invitation.target) {
-        _invalid();
+        RemoteV2WireValues.invalid();
       }
     } else if (legacy != null ||
         (invitation.mode == 'enroll' && prior != null)) {
-      _invalid();
+      RemoteV2WireValues.invalid();
     }
     if (prior != null &&
         (prior.actorId != invitation.target ||
             prior.scope.runtimeId != verified.scope.runtimeId ||
             prior.scope.journalId != verified.scope.journalId ||
-            prior.installationFingerprint != _fingerprint(publicKey))) {
-      _invalid();
+            prior.installationFingerprint !=
+                RemoteV2WireValues.fingerprint(publicKey))) {
+      RemoteV2WireValues.invalid();
     }
   }
   final RemoteInvitationV2 invitation;
@@ -322,7 +194,7 @@ final class RemoteV2EnrollmentAttempt {
         !identical(current, verified) ||
         !invitation.isLiveAt(now) ||
         (_legacy != null && !_legacy.isLiveAt(now))) {
-      _invalid();
+      RemoteV2WireValues.invalid();
     }
     _sentAt = now;
     return RemoteV2EnrollmentRequest._(
@@ -346,21 +218,25 @@ final class RemoteV2EnrollmentAttempt {
     required String raw,
     required int now,
   }) {
-    if (_sentAt == null || _resolved) _invalid();
+    if (_sentAt == null || _resolved) RemoteV2WireValues.invalid();
     _resolved = true;
     if (!identical(current, verified) ||
         status != 201 ||
-        !_time(now) ||
+        !RemoteV2WireValues.time(now) ||
         now < _sentAt!) {
-      _invalid();
+      RemoteV2WireValues.invalid();
     }
-    final d = _decode(raw);
-    if (!_keys(d, {'device', 'token', 'credentialIssuedAt'}) ||
-        !_time(d['credentialIssuedAt'])) {
-      _invalid();
+    final d = RemoteV2WireValues.decode(raw);
+    if (!RemoteV2WireValues.keys(d, {
+          'device',
+          'token',
+          'credentialIssuedAt',
+        }) ||
+        !RemoteV2WireValues.time(d['credentialIssuedAt'])) {
+      RemoteV2WireValues.invalid();
     }
     final device = d['device'];
-    if (!_keys(device, {
+    if (!RemoteV2WireValues.keys(device, {
           'id',
           'name',
           'role',
@@ -368,15 +244,15 @@ final class RemoteV2EnrollmentAttempt {
           'expiresAt',
           'revokedAt',
         }) ||
-        !_matches(_actor, device['id']) ||
+        !RemoteV2WireValues.matches(RemoteV2WireValues.actor, device['id']) ||
         device['name'] != name ||
         device['role'] != 'approver' ||
         device['revokedAt'] != null ||
-        !_time(device['createdAt']) ||
+        !RemoteV2WireValues.time(device['createdAt']) ||
         device['expiresAt'] is! int) {
-      _invalid();
+      RemoteV2WireValues.invalid();
     }
-    _bytes(d['token'], 32);
+    RemoteV2WireValues.bytes(d['token'], 32);
     final issued = d['credentialIssuedAt'] as int,
         created = device['createdAt'] as int;
     if (issued >= invitation.expiresAt ||
@@ -390,18 +266,18 @@ final class RemoteV2EnrollmentAttempt {
             (created != _prior.deviceCreatedAt ||
                 issued < _prior.credentialIssuedAt ||
                 d['token'] == _prior.token))) {
-      _invalid();
+      RemoteV2WireValues.invalid();
     }
     final r = RemoteCredentialV2._(
       verified.scope,
       device['id'] as String,
-      _fingerprint(publicKey),
+      RemoteV2WireValues.fingerprint(publicKey),
       created,
       issued,
       device['expiresAt'] as int,
       d['token'] as String,
     );
-    if (!r.isLiveAt(now)) _invalid();
+    if (!r.isLiveAt(now)) RemoteV2WireValues.invalid();
     return r;
   }
 }

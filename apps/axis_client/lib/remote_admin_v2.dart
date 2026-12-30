@@ -8,7 +8,7 @@ import 'dart:math';
 import 'package:crypto/crypto.dart';
 
 import 'remote_contract.dart';
-import 'remote_enrollment_v2.dart';
+import 'remote_invitation_v2.dart';
 import 'remote_device_list_v2.dart';
 
 typedef RemoteAdminJson = Map<String, dynamic>;

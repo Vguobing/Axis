@@ -246,7 +246,7 @@ final class ConversationExportSnapshot {
           },
       ],
     });
-    if (utf8.encode(json).length > maxDocumentBytes) {
+    if (utf8.encode('$json\n').length > maxDocumentBytes) {
       _fail(ConversationExportError.tooLarge);
     }
     String two(int i) => i.toString().padLeft(2, '0');

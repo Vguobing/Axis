@@ -6,6 +6,8 @@ import 'dart:math';
 import 'package:crypto/crypto.dart';
 
 import 'remote_contract.dart';
+import 'remote_admin_v2.dart';
+import 'remote_device_list_v2.dart';
 
 typedef Json = Map<String, dynamic>;
 
@@ -693,6 +695,17 @@ class AxisApi {
     return List.unmodifiable(result);
   });
 
+  /// Explicit opt-in read model only. Never falls back to the V1 parser,
+  /// prepares a migration, starts a listener, or changes enrollment.
+  /// Requires actual V2 list capability and a fresh verified host identity
+  /// on every call, regardless of cached V1 capability.
+  Future<RemoteDeviceAuthorizationListV2> remoteDeviceAuthorizationsV2() =>
+      _remoteCall<RemoteDeviceAuthorizationListV2>(
+        'POST',
+        '/api/host/remote/devices-v2',
+        v2DeviceList: true,
+      );
+
   Future<T> _remoteAction<T>(
     String action,
     Json params,
@@ -718,7 +731,8 @@ class AxisApi {
     String? action,
     Json? params,
     List<Object>? binding,
-    required T Function(Json, _ManagedIdentity) parse,
+    T Function(Json, _ManagedIdentity)? parse,
+    bool v2DeviceList = false,
   }) async {
     if (!remoteAvailable) {
       throw const AxisApiError(
@@ -760,9 +774,48 @@ class AxisApi {
     bool dispatched = false;
     HttpClient? direct;
     try {
-      final fresh = await _verifyAdminHost(token, {
-        'capabilities': ['host-proof-v1', 'journal-proof-v1'],
-      });
+      // The V2 list deliberately takes the same exclusive busy/client
+      // slot as V1 admin actions. Fetch its actual capabilities and proof
+      // directly, anonymously and bounded; never accept cached/synthetic
+      // capability claims or re-use the V1 action grammar.
+      final _ManagedIdentity fresh;
+      RemoteAdminV2Request? v2Request;
+      if (v2DeviceList) {
+        direct = _newRemoteDirectClient();
+        _remoteControlClient = direct;
+        final attempt = RemoteAdminV2Attempt(
+          identity: RemoteAdminV2Identity(
+            runtimeId: initial.runtime,
+            instanceId: initial.instance,
+            journalId: initial.journal!,
+            port: initial.port,
+          ),
+          consent: RemoteAdminV2Consent.readDevices(),
+          confirmedAt: DateTime.now().millisecondsSinceEpoch,
+        );
+        final health = await _remoteV2PublicJson(direct, attempt.healthUri);
+        if (!_remoteStillCurrent(token, initial)) {
+          throw const AxisApiError(
+            409,
+            'remote_instance_changed',
+            'Local host identity changed; refresh before acting.',
+          );
+        }
+        final proof = await _remoteV2PublicJson(direct, attempt.proofUri);
+        v2Request = attempt.authorize(
+          credential: token,
+          healthSource: attempt.healthUri,
+          health: health,
+          proofSource: attempt.proofUri,
+          proof: proof,
+          now: DateTime.now().millisecondsSinceEpoch,
+        );
+        fresh = initial;
+      } else {
+        fresh = await _verifyAdminHost(token, {
+          'capabilities': ['host-proof-v1', 'journal-proof-v1'],
+        });
+      }
       if (!_sameIdentity(initial, fresh) ||
           !_remoteStillCurrent(token, fresh)) {
         throw const AxisApiError(
@@ -772,7 +825,15 @@ class AxisApi {
         );
       }
       final String? payload;
-      if (action != null) {
+      if (v2Request != null) {
+        if (v2Request.uri != base.resolve(path)) _remoteInvalidInput();
+        payload = jsonEncode(
+          v2Request.takeBody(
+            destination: base.resolve(path),
+            now: DateTime.now().millisecondsSinceEpoch,
+          ),
+        );
+      } else if (action != null) {
         final nonce = _remoteNonce(),
             now = DateTime.now().millisecondsSinceEpoch;
         final proof = _remoteSign(
@@ -806,9 +867,7 @@ class AxisApi {
       // Fresh client: no existing idle socket, no proxy, no redirects, no app
       // retry. The native HTTP loopback proof is not TLS; host validates the
       // signed current instance/journal/nonce again before any manager action.
-      direct = HttpClient();
-      direct.findProxy = (_) => 'DIRECT';
-      direct.connectionTimeout = const Duration(seconds: 5);
+      direct ??= _newRemoteDirectClient();
       _remoteControlClient = direct;
       final request = await direct
           .openUrl(method, base.resolve(path))
@@ -865,6 +924,17 @@ class AxisApi {
           // retain that rejection rather than downgrading a supported host.
           if (response.statusCode == 404 &&
               code == 'not_found' &&
+              v2DeviceList) {
+            // Missing V2 list does not discredit or disable existing V1
+            // capabilities. A later explicit list request must reprove.
+            throw const AxisApiError(
+              404,
+              'remote_unsupported',
+              'Verified V2 device list is unavailable.',
+            );
+          }
+          if (response.statusCode == 404 &&
+              code == 'not_found' &&
               action != null &&
               action != 'revoke') {
             _remoteCapabilityInstance = fresh.instance;
@@ -887,7 +957,14 @@ class AxisApi {
           'Remote action outcome is unknown; refresh status before acting.',
         );
       }
-      return parse(decoded, fresh);
+      if (v2Request != null) {
+        return v2Request.acceptReply(
+          source: base.resolve(path),
+          response: decoded,
+          now: DateTime.now().millisecondsSinceEpoch,
+        ) as T;
+      }
+      return parse!(decoded, fresh);
     } catch (error) {
       // No server/transport text leaks to callers. Once a signed mutation was
       // dispatched malformed/missing reply is unknown, never safe to repeat.
@@ -1027,6 +1104,7 @@ Never _remoteInvalidReply() => throw const AxisApiError(
 const _remoteControlErrors = {
   'remote_control_denied',
   'remote_listener_busy',
+  'remote_device_list_unavailable',
   'remote_listen_failed',
   'invalid_remote_binding',
   'invalid_remote_device',
@@ -1058,6 +1136,8 @@ String _remoteSafeMessage(String code) => switch (code) {
   'remote_unverified' ||
   'unverified_host' => 'Verify the local administrator connection first.',
   'remote_busy' => 'Another remote administration request is pending.',
+  'remote_device_list_unavailable' =>
+    'Verified V2 device list is unavailable; refresh and review.',
   'remote_invalid_input' =>
     'Select an exact private interface and confirm the action.',
   _ => 'Remote administration request was rejected.',
@@ -1141,10 +1221,35 @@ Json _remoteDevice(Object? raw, {required bool remoteOnly}) {
   return Json.unmodifiable(raw);
 }
 
-Future<List<int>> _remoteResponseBytes(HttpClientResponse response) async {
+HttpClient _newRemoteDirectClient() => HttpClient()
+  ..findProxy = ((_) => 'DIRECT')
+  ..connectionTimeout = const Duration(seconds: 5);
+
+// Public proof reads on the same managed direct client; no bearer, proxy,
+// redirect, unbounded reply, or generic API reproof/second flight.
+Future<Json> _remoteV2PublicJson(HttpClient direct, Uri uri) async {
+  final request = await direct
+      .openUrl('GET', uri)
+      .timeout(const Duration(seconds: 5));
+  request.followRedirects = false;
+  final response = await request.close().timeout(const Duration(seconds: 7));
+  if (response.statusCode != 200) _remoteInvalidReply();
+  final bytes = await _remoteResponseBytes(
+    response,
+    maxBytes: 16384,
+  ).timeout(const Duration(seconds: 7));
+  final text = utf8.decode(bytes), decoded = jsonDecode(text);
+  if (decoded is! Json || jsonEncode(decoded) != text) _remoteInvalidReply();
+  return decoded;
+}
+
+Future<List<int>> _remoteResponseBytes(
+  HttpClientResponse response, {
+  int maxBytes = 1024 * 1024,
+}) async {
   final bytes = <int>[];
   await for (final chunk in response) {
-    if (bytes.length + chunk.length > 1024 * 1024) _remoteInvalidReply();
+    if (bytes.length + chunk.length > maxBytes) _remoteInvalidReply();
     bytes.addAll(chunk);
   }
   return bytes;

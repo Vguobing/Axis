@@ -72,7 +72,7 @@ struct AxisNativeEnrollmentReceipt: Sendable {
 // JSONSerialization otherwise accepts duplicates). JSONSerialization validates
 // the whole grammar; this bounded scan decodes escaped keys and rejects repeated
 // keys and non-canonical/malformed UTF-8. All input is limited to 16 KiB.
-private enum AxisEnrollmentJSON {
+enum AxisEnrollmentJSON {
     private struct Scanner {
         let bytes: [UInt8]
         var p = 0
@@ -114,8 +114,8 @@ private enum AxisEnrollmentJSON {
             }
         }
     }
-    static func decode(_ bytes: Data) throws -> [String: Any] {
-        guard !bytes.isEmpty, bytes.count <= 16*1024, let utf8 = String(data: bytes, encoding: .utf8),
+    static func decode(_ bytes: Data, maxBytes: Int = 16*1024) throws -> [String: Any] {
+        guard (1...1024*1024).contains(maxBytes), !bytes.isEmpty, bytes.count <= maxBytes, let utf8 = String(data: bytes, encoding: .utf8),
               Data(utf8.utf8) == bytes, let map = try JSONSerialization.jsonObject(with: bytes) as? [String: Any]
         else { throw AxisNativeEnrollmentFailure.scopeDenied }
         var scanner = Scanner(bytes: Array(bytes)); try scanner.value(); scanner.skip()

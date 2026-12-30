@@ -70,6 +70,7 @@ class AxisWorkbench extends StatefulWidget {
     required this.onDeveloper,
     this.showDeveloperTools = true,
     this.onRemoteDevices,
+    this.onExportConversation,
     this.onPreferences,
     this.onRecoverHost,
     this.layoutStore,
@@ -95,7 +96,10 @@ class AxisWorkbench extends StatefulWidget {
   final DemoApproval onRequestApproval;
   final VoidCallback onRefresh, onDeveloper;
   final bool showDeveloperTools;
-  final VoidCallback? onPreferences, onRecoverHost, onRemoteDevices;
+  final VoidCallback? onPreferences,
+      onRecoverHost,
+      onRemoteDevices,
+      onExportConversation;
   final WorkspaceLayoutStore? layoutStore;
   final Widget Function(Json) approvalTile;
   @override
@@ -289,6 +293,7 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
   bool projectsExpanded = true;
   bool conversationsExpanded = true;
   bool pendingInspectorOnly = false;
+  ({String session, Object? scope})? _exportMenuBinding;
   ColorScheme get colors => Theme.of(context).colorScheme;
   TextTheme get type => Theme.of(context).textTheme;
   String get query => searchController.text.trim().toLowerCase();
@@ -320,6 +325,12 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
 
   bool matches(String value) =>
       query.isEmpty || value.toLowerCase().contains(query);
+
+  void clearSearch({bool keepFocus = false}) {
+    searchController.clear();
+    if (keepFocus) searchFocus.requestFocus();
+    setState(() {});
+  }
 
   void focusSearch() {
     _changeWorkspaceLayout(
@@ -386,6 +397,12 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
   String tr(String zh, String en) => widget.english ? en : zh;
   bool get can => widget.fresh && !widget.busy && !localBusy;
   bool get canMutate => can && widget.mutationsAllowed;
+  bool get canExportConversation =>
+      widget.onExportConversation != null &&
+      can &&
+      !locked &&
+      selected != null &&
+      showConversation;
   List<Json> get projects =>
       (widget.data['projects'] as List? ?? []).cast<Json>();
   List<Json> get sessions =>
@@ -670,7 +687,16 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
       projectId = id;
     });
     final matching = sessions.where((s) => s['projectId'] == id).toList();
-    if (matching.isNotEmpty) widget.onSelect(matching.first['id'] as String);
+    if (matching.isEmpty) return;
+    // Search can match a descendant instead of the project name. Never
+    // open a nonmatching first conversation in that case.
+    final projectMatches = projects.any(
+      (p) => p['id'] == id && matches(projectTitle(p)),
+    );
+    final target = query.isEmpty || projectMatches
+        ? matching.first
+        : matching.where((s) => matches(sessionTitle(s))).firstOrNull;
+    if (target != null) widget.onSelect(target['id'] as String);
   }
 
   void chooseSession(Json s) {
@@ -922,7 +948,7 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
   Widget sectionTitle(
     String label,
     bool expanded,
-    VoidCallback toggle, {
+    VoidCallback? toggle, {
     required bool desktop,
     Widget? action,
   }) => Row(
@@ -941,7 +967,9 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
                 Icon(
                   expanded ? Icons.expand_more : Icons.chevron_right,
                   size: 15,
-                  color: colors.onSurfaceVariant,
+                  color: toggle == null
+                      ? colors.onSurfaceVariant.withValues(alpha: 0.5)
+                      : colors.onSurfaceVariant,
                 ),
                 const SizedBox(width: 4),
                 Expanded(
@@ -970,12 +998,15 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
     required bool active,
     required VoidCallback? onTap,
     required bool desktop,
+    Key? rowKey,
     String? detail,
+    String? subtitle,
     int count = 0,
   }) => Semantics(
+    key: rowKey,
     selected: active,
     child: Tooltip(
-      message: detail == null ? title : '$title\n$detail',
+      message: [title, ?subtitle, ?detail].join('\n'),
       excludeFromSemantics: true,
       child: Padding(
         padding: const EdgeInsets.only(bottom: 2),
@@ -1009,15 +1040,30 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
                     ),
                     const SizedBox(width: 8),
                     Expanded(
-                      child: Text(
-                        title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: type.bodyMedium?.copyWith(
-                          fontWeight: active
-                              ? FontWeight.w600
-                              : FontWeight.w400,
-                        ),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: type.bodyMedium?.copyWith(
+                              fontWeight: active
+                                  ? FontWeight.w600
+                                  : FontWeight.w400,
+                            ),
+                          ),
+                          if (subtitle != null)
+                            Text(
+                              subtitle,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: type.labelSmall?.copyWith(
+                                color: colors.onSurfaceVariant,
+                              ),
+                            ),
+                        ],
                       ),
                     ),
                     if (count > 0) ...[
@@ -1090,18 +1136,29 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
   );
 
   Widget nav({required bool desktop}) {
-    final filteredProjects = projects
-        .where(
-          (p) =>
-              matches(projectTitle(p)) ||
-              sessions.any(
-                (s) => s['projectId'] == p['id'] && matches(sessionTitle(s)),
-              ),
-        )
-        .toList();
-    final filteredSessions = projectSessions
-        .where((s) => matches(selectedProjectTitle) || matches(sessionTitle(s)))
-        .toList();
+    final searching = query.isNotEmpty;
+    final byProjectId = {for (final p in projects) p['id']: p};
+    // Search only the already-authorized snapshot. Results are directly
+    // selectable across projects, with the owning project shown in each row.
+    final filteredSessions = searching
+        ? sessions.where((s) {
+            final p = byProjectId[s['projectId']];
+            return p != null &&
+                (matches(projectTitle(p)) || matches(sessionTitle(s)));
+          }).toList()
+        : projectSessions;
+    final matchingProjectIds = filteredSessions
+        .map((s) => s['projectId'])
+        .toSet();
+    final filteredProjects = searching
+        ? projects
+              .where(
+                (p) =>
+                    matches(projectTitle(p)) ||
+                    matchingProjectIds.contains(p['id']),
+              )
+              .toList()
+        : projects;
     return ColoredBox(
       color: colors.surfaceContainerLow,
       child: Column(
@@ -1135,20 +1192,35 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
                       minWidth: 30,
                       minHeight: 30,
                     ),
-                    suffixIcon: query.isEmpty
-                        ? null
-                        : compactIcon(
+                    suffixIcon: searchController.text.isNotEmpty
+                        ? compactIcon(
                             key: const ValueKey('clear-workspace-search'),
-                            tooltip: tr('清除搜索', 'Clear search'),
+                            tooltip: desktop
+                                ? tr('清除搜索（Esc）', 'Clear search (Esc)')
+                                : tr('清除搜索', 'Clear search'),
                             icon: Icons.close,
                             iconSize: 15,
                             desktop: desktop,
                             color: colors.onSurfaceVariant,
-                            action: () {
-                              searchController.clear();
-                              setState(() {});
-                            },
-                          ),
+                            action: () => clearSearch(keepFocus: desktop),
+                          )
+                        : desktop &&
+                              defaultTargetPlatform == TargetPlatform.macOS
+                        ? SizedBox(
+                            width: 32,
+                            child: Center(
+                              child: Text(
+                                '⌘F',
+                                key: const ValueKey(
+                                  'workspace-search-shortcut',
+                                ),
+                                style: type.labelSmall?.copyWith(
+                                  color: colors.onSurfaceVariant,
+                                ),
+                              ),
+                            ),
+                          )
+                        : null,
                     suffixIconConstraints: const BoxConstraints(minWidth: 30),
                     isDense: true,
                     contentPadding: EdgeInsets.symmetric(
@@ -1178,16 +1250,21 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
               children: [
                 sectionTitle(
                   tr('项目', 'Projects'),
-                  projectsExpanded || query.isNotEmpty,
-                  () => setState(() => projectsExpanded = !projectsExpanded),
+                  projectsExpanded || searching,
+                  searching
+                      ? null
+                      : () => setState(
+                          () => projectsExpanded = !projectsExpanded,
+                        ),
                   desktop: desktop,
                   action: createGroupAction('project', desktop: desktop),
                 ),
                 if (pendingCreate?.binding.kind == 'project')
                   retryCreateAction('project', desktop: desktop),
-                if (projectsExpanded || query.isNotEmpty)
+                if (projectsExpanded || searching)
                   for (final p in filteredProjects)
                     navRow(
+                      rowKey: ValueKey('workspace-project-${p['id']}'),
                       title: projectTitle(p),
                       icon: chosenProject == p['id']
                           ? Icons.folder_open
@@ -1222,18 +1299,26 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
                 const Divider(height: 1),
                 const SizedBox(height: 4),
                 sectionTitle(
-                  tr('会话', 'Conversations'),
-                  conversationsExpanded || query.isNotEmpty,
-                  () => setState(
-                    () => conversationsExpanded = !conversationsExpanded,
-                  ),
+                  searching
+                      ? tr('匹配会话', 'Matching chats')
+                      : tr('会话', 'Conversations'),
+                  conversationsExpanded || searching,
+                  searching
+                      ? null
+                      : () => setState(
+                          () => conversationsExpanded = !conversationsExpanded,
+                        ),
                   desktop: desktop,
-                  action: createGroupAction('session', desktop: desktop),
+                  // A global result list has no single creation parent. Keep
+                  // an already-bound retry visible, but create in normal nav.
+                  action: searching
+                      ? null
+                      : createGroupAction('session', desktop: desktop),
                 ),
                 if (pendingCreate?.binding.kind == 'session')
                   retryCreateAction('session', desktop: desktop),
-                if (conversationsExpanded || query.isNotEmpty) ...[
-                  if (projectSessions.isEmpty)
+                if (conversationsExpanded || searching) ...[
+                  if (!searching && projectSessions.isEmpty)
                     Padding(
                       padding: const EdgeInsets.all(9),
                       child: Text(
@@ -1243,13 +1328,13 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
                         ),
                       ),
                     ),
-                  if (query.isNotEmpty &&
-                      projectSessions.isNotEmpty &&
-                      filteredSessions.isEmpty)
+                  if (searching &&
+                      filteredSessions.isEmpty &&
+                      filteredProjects.isNotEmpty)
                     Padding(
                       padding: const EdgeInsets.all(9),
                       child: Text(
-                        tr('此项目无匹配会话', 'No matching chats here'),
+                        tr('没有匹配的会话', 'No matching conversations'),
                         style: type.bodySmall?.copyWith(
                           color: colors.onSurfaceVariant,
                         ),
@@ -1257,7 +1342,14 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
                     ),
                   for (final s in filteredSessions)
                     navRow(
+                      rowKey: ValueKey('workspace-session-${s['id']}'),
                       title: sessionTitle(s),
+                      subtitle: searching
+                          ? tr(
+                              '项目 · ${projectTitle(byProjectId[s['projectId']]!)}',
+                              'In ${projectTitle(byProjectId[s['projectId']]!)}',
+                            )
+                          : null,
                       icon: Icons.chat_bubble_outline,
                       active: selected == s['id'],
                       detail: '${s['messageCount']} ${tr('条消息', 'messages')}',
@@ -2239,14 +2331,36 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
               icon: Icons.refresh,
               desktop: compactChrome,
             ),
-            if (widget.showDeveloperTools || widget.onRemoteDevices != null)
+            if (widget.showDeveloperTools ||
+                widget.onRemoteDevices != null ||
+                widget.onExportConversation != null)
               PopupMenuButton<String>(
                 key: const ValueKey('axis-workspace-more-menu'),
                 tooltip: tr('更多操作', 'More actions'),
                 padding: integrated ? EdgeInsets.zero : const EdgeInsets.all(6),
                 style: menuIconStyle,
                 icon: const Icon(Icons.more_horiz, size: 20),
+                onOpened: () {
+                  // A menu may remain open while a newer snapshot arrives.
+                  // Export only the exact session/scope offered at opening.
+                  _exportMenuBinding = canExportConversation
+                      ? (session: selected!, scope: widget.historyScope)
+                      : null;
+                },
+                onCanceled: () => _exportMenuBinding = null,
                 onSelected: (value) {
+                  final exportBinding = _exportMenuBinding;
+                  _exportMenuBinding = null;
+                  if (value == 'export-conversation') {
+                    if (mounted &&
+                        canExportConversation &&
+                        exportBinding != null &&
+                        exportBinding.session == selected &&
+                        exportBinding.scope == widget.historyScope) {
+                      widget.onExportConversation?.call();
+                    }
+                    return;
+                  }
                   // Recheck the current lock: a request may have become
                   // uncertain while the overflow menu was open.
                   if (!localBusy && !locked) {
@@ -2259,6 +2373,27 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
                   }
                 },
                 itemBuilder: (_) => [
+                  if (widget.onExportConversation != null)
+                    PopupMenuItem<String>(
+                      key: const ValueKey('axis-workspace-export-item'),
+                      value: 'export-conversation',
+                      enabled: canExportConversation,
+                      child: Tooltip(
+                        message: tr('导出当前会话', 'Export current conversation'),
+                        excludeFromSemantics: true,
+                        child: Row(
+                          children: [
+                            const Icon(Icons.download_outlined, size: 17),
+                            const SizedBox(width: 10),
+                            Flexible(
+                              child: Text(
+                                tr('导出当前会话', 'Export current conversation'),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
                   if (widget.onRemoteDevices != null)
                     PopupMenuItem<String>(
                       key: const ValueKey('axis-workspace-remote-devices-item'),
@@ -2469,6 +2604,15 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
       return KeyEventResult.ignored;
     }
     if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    if (searchFocus.hasFocus &&
+        searchController.text.isNotEmpty &&
+        const SingleActivator(
+          LogicalKeyboardKey.escape,
+          includeRepeats: false,
+        ).accepts(event, keyboard)) {
+      clearSearch(keepFocus: true);
+      return KeyEventResult.handled;
+    }
     if (const SingleActivator(
       LogicalKeyboardKey.keyF,
       meta: true,

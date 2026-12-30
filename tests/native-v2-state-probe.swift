@@ -32,6 +32,22 @@ private func rejected(_ action: () async throws -> Void) async throws {
                   let actor = fixture["actorId"] as? String,
                   let mode = fixture["mode"] as? String else { throw Failure.invalid }
             let scope = try AxisPinnedRemoteScope(endpoint: endpoint, tlsFingerprint: pin, runtimeId: runtime, journalId: journal, allowTestLoopback: true)
+            if mode == "evidence" || mode == "evidence-revoked" {
+                stage = "actor evidence"
+                guard let name=fixture["name"] as? String,let created=fixture["createdAt"] as? Int64,
+                      let issued=fixture["credentialIssuedAt"] as? Int64,let expires=fixture["expiresAt"] as? Int64 else{throw Failure.invalid}
+                let receipt=AxisNativeEnrollmentReceipt(scope:scope,actorId:actor,name:name,bearer:token,createdAt:created,credentialIssuedAt:issued,expiresAt:expires)
+                let verifier=AxisNativeVerifiedActorState(receipt:receipt)
+                do{
+                    let evidence=try await verifier.verify(selectedSession:session)
+                    try require(mode=="evidence" && evidence.scope==scope && evidence.actorId==actor && evidence.name==name && evidence.serverTime>=issued)
+                }catch AxisVerifiedActorFailure.remoteDenied{
+                    try require(mode=="evidence-revoked")
+                }
+                do{_ = try await verifier.verify();throw Failure.invalid}
+                catch AxisVerifiedActorFailure.stateDenied{}
+                print("PASS v2 state fixture");return
+            }
             let transport = AxisPinnedRemoteTransport(scope: scope, lane: .authenticatedReadV2)
             defer { transport.close() }
             stage = "route grammar"

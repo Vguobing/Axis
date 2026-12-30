@@ -7,7 +7,7 @@ import 'package:material_ui/material_ui.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   testWidgets(
-    'production mobile entry is the disconnected remote workspace; no automatic native actions',
+    'production mobile entry reads only the non-secret model label; never connects or reads stored credentials',
     (tester) async {
       tester.view.physicalSize = const Size(390, 844);
       tester.view.devicePixelRatio = 1;
@@ -27,6 +27,11 @@ void main() {
         final channel = MethodChannel(name);
         messenger.setMockMethodCallHandler(channel, (call) async {
           calls.add('$name/${call.method}');
+          if (name == 'axis/remote-credentials' &&
+              call.method == 'modelLabel') {
+            expect(call.arguments, isNull);
+            return 'iPhone 15 Pro Max';
+          }
           return null;
         });
         addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
@@ -43,13 +48,13 @@ void main() {
       expect(find.byType(AxisHome), findsNothing);
       expect(
         calls,
-        isEmpty,
-        reason: 'no auto launch, pair, saved credential load, or outbox access',
+        ['axis/remote-credentials/modelLabel'],
+        reason: 'only display model; no auto launch, pair, saved credential load, or outbox access',
       );
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pumpAndSettle();
-      expect(calls, isEmpty);
+      expect(calls, ['axis/remote-credentials/modelLabel']);
     },
   );
 }
