@@ -10,6 +10,7 @@ import 'axis_api.dart';
 import 'axis_theme.dart';
 import 'conversation_export.dart';
 import 'conversation_export_flow.dart';
+import 'local_model_status.dart';
 import 'mutation_recovery.dart';
 import 'outbox.dart';
 import 'outbox_session.dart';
@@ -246,6 +247,7 @@ class _AxisHomeState extends State<AxisHome> {
       preferencesOpen = false,
       remoteDevicesOpen = false;
   int syncGeneration = 0;
+  final localModels = LocalModelStatusController();
   static const _nativeExport = NativeConversationSavePlatform();
   _LocalExportScope? _nativeExportScope;
   int _nativeExportEpoch = 0;
@@ -920,6 +922,7 @@ class _AxisHomeState extends State<AxisHome> {
   @override
   void dispose() {
     timer?.cancel();
+    localModels.dispose();
     _invalidateNativeExport();
     if (Platform.isMacOS) preferencesChannel.setMethodCallHandler(null);
     api?.close();
@@ -938,6 +941,7 @@ class _AxisHomeState extends State<AxisHome> {
       await task();
     } catch (e) {
       if (mounted) {
+        localModels.clear();
         _invalidateNativeExport();
         setState(() {
           fresh = false;
@@ -993,6 +997,7 @@ class _AxisHomeState extends State<AxisHome> {
           generation == syncGeneration &&
           !busy &&
           !remoteDevicesOpen) {
+        localModels.clear();
         _invalidateNativeExport();
         setState(() {
           fresh = false;
@@ -1136,6 +1141,28 @@ class _AxisHomeState extends State<AxisHome> {
       if (clearNotice) message = '';
     });
     _resolveNativeExport();
+    _bindLocalModels();
+  }
+
+  void _bindLocalModels() {
+    final target = api, scope = api?.localInventoryScope;
+    bool current() =>
+        mounted &&
+        Platform.isMacOS &&
+        widget.integratedMacChrome &&
+        widget.requireManagedHostProof &&
+        workbench != null &&
+        fresh &&
+        snapshot?['device']?['id'] == 'host-admin' &&
+        admin &&
+        api == target &&
+        scope != null &&
+        target?.localInventoryScope == scope;
+    if (target == null || scope == null || !current()) {
+      if (localModels.bound) localModels.clear();
+      return;
+    }
+    localModels.bind(target, scope, current);
   }
 
   Future<void> refresh() => guarded(() async {
@@ -1266,6 +1293,7 @@ class _AxisHomeState extends State<AxisHome> {
       } catch (_) {
         target.close();
         if (api == target) {
+          localModels.clear();
           _invalidateNativeExport();
           api = null;
           snapshot = null;
@@ -1286,6 +1314,7 @@ class _AxisHomeState extends State<AxisHome> {
   }
 
   void disconnect() {
+    localModels.clear();
     _invalidateNativeExport();
     syncGeneration++;
     api?.close();
@@ -2664,6 +2693,9 @@ class _AxisHomeState extends State<AxisHome> {
                         key: const ValueKey('workbench-content'),
                         child: AxisWorkbench(
                           integratedMacChrome: widget.integratedMacChrome,
+                          localModelStatus: localModels.bound
+                              ? localModels
+                              : null,
                           data: workbench!,
                           mutationsAllowed: newWorkspaceAllowed,
                           unconfirmedDecisionIds: unconfirmedDecisionIds,

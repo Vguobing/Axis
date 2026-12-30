@@ -1,0 +1,233 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:ui' as ui;
+
+import 'package:axis_client/axis_theme.dart';
+import 'package:axis_client/local_model_inventory.dart';
+import 'package:axis_client/local_model_status.dart';
+import 'package:axis_client/main.dart';
+import 'package:axis_client/workbench.dart';
+import 'package:axis_client/workspace_layout.dart';
+import 'package:axis_client/mutation_recovery.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+
+import 'local_model_inventory_test.dart' show fixtureReply, fixtureScope;
+import 'outbox_integration_test.dart' show DurableFake, MemoryStore;
+
+class _LayoutStore implements WorkspaceLayoutStore {
+  @override
+  Future<WorkspaceLayout?> load() async => WorkspaceLayout();
+  @override
+  Future<void> save(WorkspaceLayout layout) async {}
+}
+
+const _qa = String.fromEnvironment('AXIS_INVENTORY_QA_DIR');
+
+class Fake extends DurableFake {
+  Fake({this.initialFresh = false}) : super(MemoryStore());
+  bool initialFresh;
+  final calls = <String>[];
+  int cancels = 0;
+  Completer<LocalModelInventory>? wait;
+  @override
+  LocalInventoryScope? get localInventoryScope => fixtureScope();
+  @override
+  void cancelLocalModelInventory() {
+    cancels++;
+  }
+
+  @override
+  Future<LocalModelInventory> localModelInventoryStatus() async {
+    calls.add('status');
+    return LocalModelInventory.parse(
+      fixtureReply(localInventoryScope!, fresh: initialFresh),
+      localInventoryScope!,
+    );
+  }
+
+  @override
+  Future<LocalModelInventory> refreshLocalModelInventory({
+    required bool confirmed,
+  }) async {
+    expect(confirmed, true);
+    calls.add('refresh');
+    return wait?.future ??
+        LocalModelInventory.parse(
+          fixtureReply(localInventoryScope!),
+          localInventoryScope!,
+        );
+  }
+}
+
+Future<void> shot(WidgetTester tester, GlobalKey key, String name) async {
+  if (_qa.isEmpty) return;
+  await tester.runAsync(() async {
+    final boundary =
+        key.currentContext!.findRenderObject() as RenderRepaintBoundary;
+    final image = await boundary.toImage();
+    final png = await image.toByteData(format: ui.ImageByteFormat.png);
+    await Directory(_qa).create(recursive: true);
+    await File('$_qa/$name.png').writeAsBytes(png!.buffer.asUint8List());
+    image.dispose();
+  });
+}
+
+void main() {
+  final chip = find.byKey(const ValueKey('axis-local-model-usage')),
+      refresh = find.byKey(const ValueKey('axis-local-model-refresh')),
+      confirm = find.byKey(const ValueKey('axis-confirm-local-model-refresh'));
+  testWidgets(
+    'actual Mac workbench binds cache once, detail/Cancel never refresh, explicit yes once',
+    (tester) async {
+      tester.view.physicalSize = const Size(1250, 850);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final api = Fake();
+      await tester.pumpWidget(
+        AxisApp(
+          integratedMacChrome: true,
+          apiFactory: (_) => api,
+          outboxStore: api.store,
+          autoLaunchLocalHost: false,
+          useNativeCredential: false,
+        ),
+      );
+      await tester.enterText(find.byType(TextField).at(1), 'synthetic-token');
+      await tester.tap(find.widgetWithText(FilledButton, '连接'));
+      await tester.pumpAndSettle();
+      expect(api.calls, ['status']);
+      expect(chip, findsOneWidget);
+      await tester.tap(chip);
+      await tester.pumpAndSettle();
+      expect(api.calls, ['status']);
+      await tester.tap(refresh);
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(TextButton, '取消'));
+      await tester.pumpAndSettle();
+      expect(api.calls, ['status']);
+      await tester.tap(refresh);
+      await tester.pumpAndSettle();
+      await tester.tap(confirm);
+      await tester.pumpAndSettle();
+      expect(api.calls, ['status', 'refresh']);
+      expect(find.text('alpha:7b'), findsOneWidget);
+      expect(find.text('剩余额度：未知'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 4));
+      expect(api.calls, ['status', 'refresh']);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump();
+    },
+    skip: !Platform.isMacOS,
+  );
+  for (final theme in [Brightness.light, Brightness.dark]) {
+    testWidgets(
+      'render ${theme.name} responsive status detail, scope cancellation',
+      (tester) async {
+        final english = theme == Brightness.light,
+            width = english ? 720.0 : 1250.0;
+        tester.view.physicalSize = Size(width, 760);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        final api = Fake(initialFresh: true),
+            controller = LocalModelStatusController(),
+            key = GlobalKey();
+        var current = true;
+        controller.bind(api, api.localInventoryScope!, () => current);
+        await tester.pump();
+        var themeData = AxisTheme.create(theme);
+        if (_qa.isNotEmpty) {
+          await tester.runAsync(() async {
+            final font = File('/System/Library/Fonts/STHeiti Medium.ttc');
+            if (await font.exists()) {
+              await (FontLoader(
+                'AxisInventoryQA',
+              )..addFont(font.readAsBytes().then(ByteData.sublistView))).load();
+              themeData = themeData.copyWith(
+                textTheme: themeData.textTheme.apply(
+                  fontFamily: 'AxisInventoryQA',
+                ),
+              );
+            }
+            final icons = File(
+              'build/macos/Build/Products/Debug/Axis.app/Contents/Frameworks/App.framework/Versions/A/Resources/flutter_assets/fonts/MaterialIcons-Regular.otf',
+            );
+            if (await icons.exists()) {
+              await (FontLoader('MaterialIcons')
+                    ..addFont(icons.readAsBytes().then(ByteData.sublistView)))
+                  .load();
+            }
+          });
+        }
+        final fakeSnapshot = await api.stateFor(null);
+        await tester.pumpWidget(
+          RepaintBoundary(
+            key: key,
+            child: MaterialApp(
+              debugShowCheckedModeBanner: false,
+              theme: themeData,
+              home: Scaffold(
+                body: AxisWorkbench(
+                  integratedMacChrome: true,
+                  localModelStatus: controller,
+                  data: fakeSnapshot['workbench'],
+                  english: english,
+                  fresh: true,
+                  busy: false,
+                  admin: true,
+                  deviceName: 'Synthetic',
+                  host: 'Local fixture',
+                  sequence: 1,
+                  notice: '',
+                  layoutStore: _LayoutStore(),
+                  onSelect: (_) {},
+                  onCreateProject: (_, _) async =>
+                      const MutationOutcome.unknown(),
+                  onCreateSession: (_, _, _) async =>
+                      const MutationOutcome.unknown(),
+                  onSend: (_, _, _) async => const MutationOutcome.unknown(),
+                  onRequestApproval: (_, _) async =>
+                      const MutationOutcome.unknown(),
+                  onRefresh: () {},
+                  onDeveloper: () {},
+                  approvalTile: (_) => const SizedBox(),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await shot(tester, key, 'bar-${theme.name}');
+        await tester.tap(chip);
+        await tester.pumpAndSettle();
+        await shot(tester, key, 'detail-${theme.name}');
+        expect(find.text('alpha:7b'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+        api.wait = Completer();
+        await tester.tap(refresh);
+        await tester.pumpAndSettle();
+        await tester.tap(confirm);
+        await tester.pumpAndSettle();
+        current = false;
+        controller.clear();
+        api.wait!.complete(
+          LocalModelInventory.parse(
+            fixtureReply(api.localInventoryScope!),
+            api.localInventoryScope!,
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('alpha:7b'), findsNothing);
+        expect(api.calls, ['status', 'refresh']);
+        expect(api.cancels, isPositive);
+        await tester.pumpWidget(const SizedBox());
+        controller.dispose();
+        await tester.pump();
+      },
+    );
+  }
+}

@@ -89,3 +89,6 @@ Orca 来源代码 `src/main/rate-limits/providers/codex/codex-fetcher.ts` 确认
 
 ## 15:32 本机管理接线
 真实 managed host source 签名 scope/status 与显式 refresh 接口已接入，隔离临时 managed host验证及根独立73项回归通过；默认 managed host启动/status/普通工作台对本机daemon零访问，显式刷新才有界GET。尚未安装/restart现有 host，Dart组件和真实设备界面待验，外部账号仍不接。
+
+## 15:36 界面接线
+首个本机目录条目已经接入真实 Mac 工作台左下状态栏、账号额度明确未知、可点击范围详情和明确刷新确认。真实新主机/客户端运行态尚未更新；定向85项及负责人全量541项/23原生脚本与实际Mac候选构建通过。合成截图使用虚拟模型标识，绝非用户模型或真实余额。外部账户登入与用量仍未接。

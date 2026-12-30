@@ -6,6 +6,7 @@ import 'dart:math';
 import 'package:crypto/crypto.dart';
 
 import 'remote_contract.dart';
+import 'local_model_inventory.dart';
 import 'remote_admin_v2.dart';
 import 'remote_device_list_v2.dart';
 
@@ -141,6 +142,10 @@ class AxisApi {
   bool _managedProofRequired = false;
   String? _verifiedRuntimeId, _verifiedJournalId, _verifiedInstanceId;
   String? _remoteCapabilityInstance;
+  String? _inventoryCapabilityInstance;
+  HttpClient? _inventoryClient;
+  int _inventoryGeneration = 0;
+  bool _inventoryBusy = false;
   bool? _remoteControlAdvertised;
   HttpClient? _remoteControlClient;
   bool _remoteBusy = false;
@@ -267,13 +272,20 @@ class AxisApi {
       _remoteCapabilityInstance = verified.instance;
       _remoteControlAdvertised = (health['capabilities'] as List? ?? [])
           .contains('remote-control-v1');
+      _inventoryCapabilityInstance =
+          (health['capabilities'] as List? ?? []).contains(
+            'local-model-inventory-v1',
+          )
+          ? verified.instance
+          : null;
     }
   }
 
   Future<_ManagedIdentity> _verifyAdminHost(
     String credential,
-    Json health,
-  ) async {
+    Json health, {
+    HttpClient? proofClient,
+  }) async {
     if (!(health['capabilities'] as List? ?? []).contains('host-proof-v1')) {
       throw const AxisApiError(
         409,
@@ -294,11 +306,16 @@ class AxisApi {
       32,
       (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0'),
     ).join();
-    final reply = await request(
-      'GET',
-      '/api/host/identity?challenge=$nonce',
-      auth: false,
-    );
+    final reply = proofClient == null
+        ? await request(
+            'GET',
+            '/api/host/identity?challenge=$nonce',
+            auth: false,
+          )
+        : await _remoteV2PublicJson(
+            proofClient,
+            base.resolve('/api/host/identity?challenge=$nonce'),
+          );
     String sign(String value) =>
         Hmac(sha256, utf8.encode(token)).convert(utf8.encode(value)).toString();
     final expectedRuntime = sign('axis/runtime-identity/v1');
@@ -389,6 +406,8 @@ class AxisApi {
       // Reproof authenticates it but does not silently confer feature support.
       _remoteCapabilityInstance = null;
       _remoteControlAdvertised = null;
+      _inventoryCapabilityInstance = null;
+      cancelLocalModelInventory();
     }
     _verifiedRuntimeId = expectedRuntime;
     _verifiedInstanceId = instance;
@@ -1009,7 +1028,163 @@ class AxisApi {
       _verifiedJournalId == identity.journal &&
       base.port == identity.port;
 
+  LocalInventoryScope? get localInventoryScope {
+    final token = _token,
+        runtime = _verifiedRuntimeId,
+        instance = _verifiedInstanceId,
+        journal = _verifiedJournalId;
+    if (!_managedProofRequired ||
+        token == null ||
+        runtime == null ||
+        instance == null ||
+        journal == null ||
+        _inventoryCapabilityInstance != instance) {
+      return null;
+    }
+    return (
+      runtimeId: runtime,
+      instanceId: instance,
+      port: base.port,
+      journalId: journal,
+    );
+  }
+
+  void cancelLocalModelInventory() {
+    _inventoryGeneration++;
+    _inventoryClient?.close(force: true);
+    _inventoryClient = null;
+  }
+
+  Future<LocalModelInventory> localModelInventoryStatus() =>
+      _localModelInventory(refresh: false);
+  // This method is called only after explicit confirmation in the UI, never
+  // by startup, polling, status details, or retries.
+  Future<LocalModelInventory> refreshLocalModelInventory({
+    required bool confirmed,
+  }) {
+    if (!confirmed) {
+      throw const AxisApiError(
+        403,
+        'model_inventory_admin_denied',
+        'Explicit local catalogue refresh required.',
+      );
+    }
+    return _localModelInventory(refresh: true);
+  }
+
+  Future<LocalModelInventory> _localModelInventory({
+    required bool refresh,
+  }) async {
+    final scope = localInventoryScope, token = _token;
+    if (scope == null || token == null) {
+      throw const AxisApiError(
+        403,
+        'model_inventory_admin_denied',
+        'Verified local administrator required.',
+      );
+    }
+    if (_inventoryBusy) {
+      throw const AxisApiError(
+        409,
+        'model_inventory_busy',
+        'Local directory read pending.',
+      );
+    }
+    _inventoryBusy = true;
+    final generation = _inventoryGeneration;
+    bool current() =>
+        _inventoryGeneration == generation &&
+        localInventoryScope == scope &&
+        _token == token;
+    final action = refresh ? 'refresh' : 'status';
+    HttpClient? direct;
+    try {
+      direct = _newRemoteDirectClient();
+      _inventoryClient = direct;
+      final verified = await _verifyAdminHost(token, {
+        'capabilities': ['host-proof-v1', 'journal-proof-v1'],
+      }, proofClient: direct);
+      direct.close(force: true);
+      if (!current() ||
+          verified.instance != scope.instanceId ||
+          verified.journal != scope.journalId) {
+        throw const FormatException('Scope changed');
+      }
+      final nonce = _remoteNonce(), now = DateTime.now().millisecondsSinceEpoch;
+      final proof = _remoteSign(
+        token,
+        jsonEncode([
+          'axis/host-local-model-inventory/v1',
+          scope.runtimeId,
+          scope.instanceId,
+          scope.port,
+          scope.journalId,
+          nonce,
+          now,
+          action,
+          refresh ? [true] : [],
+        ]),
+      );
+      final body = utf8.encode(
+        jsonEncode({
+          'runtimeId': scope.runtimeId,
+          'instanceId': scope.instanceId,
+          'port': scope.port,
+          'journalId': scope.journalId,
+          'nonce': nonce,
+          'issuedAt': now,
+          'action': action,
+          'params': refresh ? {'confirm': true} : <String, Object>{},
+          'proof': proof,
+        }),
+      );
+      direct = _newRemoteDirectClient();
+      _inventoryClient = direct;
+      final request = await direct
+          .postUrl(base.resolve('/api/host/local-model-inventory/$action'))
+          .timeout(const Duration(seconds: 5));
+      if (!current()) {
+        request.abort();
+        throw const FormatException('Scope changed');
+      }
+      request.followRedirects = false;
+      request.persistentConnection = false;
+      request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
+      request.headers.set('X-Axis-Journal-Id', scope.journalId);
+      request.headers.set(HttpHeaders.contentTypeHeader, 'application/json');
+      request.contentLength = body.length;
+      request.add(body);
+      final response = await request.close().timeout(
+        const Duration(seconds: 7),
+      );
+      if (!current() || response.statusCode != 200) {
+        throw const FormatException('Observation unavailable');
+      }
+      final bytes = await _remoteResponseBytes(
+        response,
+        maxBytes: 256 * 1024,
+      ).timeout(const Duration(seconds: 7));
+      final text = utf8.decode(bytes), decoded = jsonDecode(text);
+      if (!current() || decoded is! Json || jsonEncode(decoded) != text) {
+        throw const FormatException('Observation unavailable');
+      }
+      return LocalModelInventory.parse(decoded, scope);
+    } catch (_) {
+      throw const AxisApiError(
+        503,
+        'model_inventory_unavailable',
+        'Local catalogue observation could not be confirmed.',
+      );
+    } finally {
+      direct?.close(force: true);
+      if (identical(_inventoryClient, direct)) _inventoryClient = null;
+      _inventoryBusy = false;
+    }
+  }
+
   void close() {
+    cancelLocalModelInventory();
+    _inventoryCapabilityInstance = null;
     _token = null;
     _managedProofRequired = false;
     _verifiedRuntimeId = null;

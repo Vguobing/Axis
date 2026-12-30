@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'axis_api.dart';
+import 'local_model_status.dart';
 import 'mutation_recovery.dart';
 import 'text_input_shortcut_policy.dart';
 import 'workspace_layout.dart';
@@ -75,6 +76,7 @@ class AxisWorkbench extends StatefulWidget {
     this.onPreferences,
     this.onRecoverHost,
     this.layoutStore,
+    this.localModelStatus,
     required this.approvalTile,
   });
   final Json data;
@@ -102,6 +104,7 @@ class AxisWorkbench extends StatefulWidget {
       onRemoteDevices,
       onExportConversation;
   final WorkspaceLayoutStore? layoutStore;
+  final LocalModelStatusController? localModelStatus;
   final Widget Function(Json) approvalTile;
   @override
   State<AxisWorkbench> createState() => _AxisWorkbenchState();
@@ -2866,6 +2869,13 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
                         ],
                       ),
               ),
+              if (widget.localModelStatus != null &&
+                  widget.integratedMacChrome &&
+                  MediaQuery.viewInsetsOf(context).bottom == 0)
+                LocalModelStatusBar(
+                  controller: widget.localModelStatus!,
+                  english: widget.english,
+                ),
             ],
           );
         },
