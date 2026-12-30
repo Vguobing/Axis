@@ -748,6 +748,7 @@ struct AxisAppearancePreferences {
 #if !AXIS_CREDENTIAL_TEST
 class MainFlutterWindow: NSWindow {
   private var pairingQRChannel: FlutterMethodChannel?
+  private var conversationExportChannel: AxisConversationExportChannel?
   private var credentialChannel: FlutterMethodChannel?
   private var workspaceLayoutChannel: FlutterMethodChannel?
   private var appearanceChannel: FlutterMethodChannel?
@@ -827,6 +828,12 @@ class MainFlutterWindow: NSWindow {
     // viewport, instead of allowing unusable zero-sized native windows.
     self.contentMinSize = NSSize(width: 390, height: 500)
     RegisterGeneratedPlugins(registry: flutterViewController)
+
+    // This native channel remains unavailable unless the running task has
+    // explicit selected-directory write entitlement AND the signed product
+    // configuration enables export. No panel or file read occurs here.
+    conversationExportChannel = AxisConversationExportChannel(
+      window: self, messenger: flutterViewController.engine.binaryMessenger)
 
     // Explicit invocation only; no clipboard, files, network, cache or
     // diagnostics that could persist an invitation. Flutter owns visibility.

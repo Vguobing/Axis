@@ -79,6 +79,47 @@ class FakeSave implements ConversationSavePlatform {
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  test(
+    'native availability accepts only exact true boolean map without arguments',
+    () async {
+      const channel = MethodChannel('axis/conversation-export-save');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final candidate = const NativeConversationSavePlatform();
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      for (final response in <Object?>[
+        {'available': true},
+        {'available': false},
+        null,
+        true,
+        {'available': 1},
+        {'available': 'true'},
+        {'available': true, 'extra': true},
+        {'other': true},
+      ]) {
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          expect(call.method, 'availability');
+          expect(call.arguments, isNull);
+          return response;
+        });
+        expect(
+          await candidate.availability(),
+          response is Map &&
+              response.length == 1 &&
+              identical(response['available'], true),
+        );
+      }
+      messenger.setMockMethodCallHandler(
+        channel,
+        (_) async => throw PlatformException(code: 'unavailable'),
+      );
+      expect(await candidate.availability(), isFalse);
+      messenger.setMockMethodCallHandler(channel, null);
+      expect(await candidate.availability(), isFalse);
+    },
+  );
+
   test('selection gets digest and length only, then fresh scope proof and exact content once', () async {
     final d = await document(), p = FakeSave();
     var reproofs = 0;

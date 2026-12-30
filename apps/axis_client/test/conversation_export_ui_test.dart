@@ -2,6 +2,7 @@
 // No installed app, actual conversation, selector, filesystem or network.
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:axis_client/axis_api.dart';
 import 'package:axis_client/conversation_export_flow.dart';
@@ -25,6 +26,7 @@ class ExportApi extends DurableFake {
     };
   }
   int stateReads = 0, historyReads = 0;
+  bool exactAdmin = true;
   @override
   Future<Json> health() async => {
     ...await super.health(),
@@ -39,7 +41,9 @@ class ExportApi extends DurableFake {
   @override
   Future<Json> stateFor(String? id) async {
     stateReads++;
-    return super.stateFor(id);
+    final next = await super.stateFor(id);
+    if (!exactAdmin) next['device'] = {'id': 'foreign-admin', 'role': 'admin'};
+    return next;
   }
 
   @override
@@ -97,7 +101,13 @@ class ExportSave implements ConversationSavePlatform {
   }
 }
 
-Future<void> open(WidgetTester tester, ExportApi api, ExportSave? save) async {
+Future<void> open(
+  WidgetTester tester,
+  ExportApi api,
+  ExportSave? save, {
+  bool native = false,
+  bool menu = true,
+}) async {
   tester.view.physicalSize = const Size(1250, 900);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.resetPhysicalSize);
@@ -105,6 +115,7 @@ Future<void> open(WidgetTester tester, ExportApi api, ExportSave? save) async {
   await tester.pumpWidget(
     AxisApp(
       apiFactory: (_) => api,
+      integratedMacChrome: native,
       outboxStore: api.store,
       requireManagedHostProof: true,
       autoLaunchLocalHost: false,
@@ -115,6 +126,10 @@ Future<void> open(WidgetTester tester, ExportApi api, ExportSave? save) async {
   await tester.enterText(find.byType(TextField).at(1), 'synthetic-token');
   await tester.tap(find.widgetWithText(FilledButton, '连接'));
   await tester.pumpAndSettle();
+  if (menu) await openMenu(tester);
+}
+
+Future<void> openMenu(WidgetTester tester) async {
   await tester.tap(find.byKey(const ValueKey('axis-workspace-more-menu')));
   await tester.pumpAndSettle();
 }
@@ -125,6 +140,167 @@ Future<void> dispose(WidgetTester tester) async {
 }
 
 void main() {
+  const channel = MethodChannel('axis/conversation-export-save');
+  final messenger = TestWidgetsFlutterBinding.ensureInitialized();
+  final exportItem = find.byKey(const ValueKey('axis-workspace-export-item'));
+  final binary = messenger.defaultBinaryMessenger;
+  for (final response in <Object?>[
+    {'available': true},
+    {'available': false},
+    {'available': 'true'},
+  ]) {
+    testWidgets('Mac capability gate exposes only exact true ($response)', (
+      tester,
+    ) async {
+      final calls = <String>[];
+      binary.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call.method);
+        expect(call.arguments, isNull);
+        if (call.method == 'availability') return response;
+        if (call.method == 'cancelAll') return null;
+        throw StateError('No panel without explicit user action');
+      });
+      addTearDown(() => binary.setMockMethodCallHandler(channel, null));
+      await open(tester, ExportApi(), null, native: true);
+      expect(calls, ['availability']);
+      expect(
+        exportItem,
+        response is Map && response['available'] == true
+            ? findsOneWidget
+            : findsNothing,
+      );
+      await dispose(tester);
+      expect(calls, ['availability', 'cancelAll']);
+    }, skip: !Platform.isMacOS);
+  }
+  testWidgets(
+    'Mac native availability does not run without exact host-admin identity',
+    (tester) async {
+      final calls = <String>[];
+      binary.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call.method);
+        return {'available': true};
+      });
+      addTearDown(() => binary.setMockMethodCallHandler(channel, null));
+      await open(tester, ExportApi()..exactAdmin = false, null, native: true);
+      expect(calls, isEmpty);
+      expect(exportItem, findsNothing);
+      await dispose(tester);
+    },
+    skip: !Platform.isMacOS,
+  );
+  testWidgets('late old-scope true and new-scope false stay hidden', (
+    tester,
+  ) async {
+    final delayed = Completer<Object?>();
+    var probes = 0, cancellations = 0;
+    binary.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'availability') {
+        return ++probes == 1 ? delayed.future : {'available': false};
+      }
+      if (call.method == 'cancelAll') {
+        cancellations++;
+        return null;
+      }
+      throw StateError('No panel without explicit user action');
+    });
+    addTearDown(() => binary.setMockMethodCallHandler(channel, null));
+    final api = ExportApi();
+    await open(tester, api, null, native: true, menu: false);
+    expect(probes, 1);
+    api.journal = 'b' * 64;
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pumpAndSettle();
+    expect(probes, 2);
+    expect(cancellations, 1);
+    delayed.complete({'available': true});
+    await tester.pumpAndSettle();
+    await openMenu(tester);
+    expect(exportItem, findsNothing);
+    await dispose(tester);
+    expect(cancellations, 2);
+  }, skip: !Platform.isMacOS);
+
+  testWidgets(
+    'timed-out availability never exposes menu when old true arrives',
+    (tester) async {
+      final delayed = Completer<Object?>();
+      final calls = <String>[];
+      binary.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call.method);
+        if (call.method == 'availability') return delayed.future;
+        if (call.method == 'cancelAll') return null;
+        throw StateError('Unexpected method');
+      });
+      addTearDown(() => binary.setMockMethodCallHandler(channel, null));
+      await open(tester, ExportApi(), null, native: true, menu: false);
+      await tester.pump(const Duration(seconds: 4));
+      delayed.complete({'available': true});
+      await tester.pumpAndSettle();
+      await openMenu(tester);
+      expect(exportItem, findsNothing);
+      expect(calls, ['availability']);
+      await dispose(tester);
+      expect(calls, ['availability', 'cancelAll']);
+    },
+    skip: !Platform.isMacOS,
+  );
+
+  testWidgets(
+    'native select requires explicit action; cancel and unknown never retry',
+    (tester) async {
+      final calls = <String>[];
+      var selections = 0;
+      const id = '01234567-89ab-4cde-8fab-0123456789ab';
+      binary.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call.method);
+        switch (call.method) {
+          case 'availability':
+            return {'available': true};
+          case 'select':
+            final args = call.arguments as Map;
+            expect(args.keys.toSet(), {
+              'basename',
+              'digest',
+              'count',
+              'english',
+            });
+            expect(args['basename'], endsWith('.json'));
+            expect(args['digest'], hasLength(64));
+            expect(args['count'], isPositive);
+            return ++selections == 1 ? null : {'handle': id};
+          case 'commit':
+            final args = call.arguments as Map;
+            expect(args.keys.toSet(), {'handle', 'bytes'});
+            expect(args['handle'], id);
+            expect(utf8.decode(args['bytes'] as Uint8List), contains('合成会话正文'));
+            return {'saved': false};
+          case 'cancel':
+            expect(call.arguments, {'handle': id});
+            return null;
+          case 'cancelAll':
+            return null;
+          default:
+            throw StateError('Unexpected method');
+        }
+      });
+      addTearDown(() => binary.setMockMethodCallHandler(channel, null));
+      await open(tester, ExportApi(), null, native: true);
+      expect(calls, ['availability']);
+      await tester.tap(exportItem);
+      await tester.pumpAndSettle();
+      expect(calls, ['availability', 'select']);
+      await openMenu(tester);
+      await tester.tap(exportItem);
+      await tester.pumpAndSettle();
+      expect(calls, ['availability', 'select', 'select', 'commit', 'cancel']);
+      expect(find.textContaining('无法确认文件保存结果'), findsOneWidget);
+      await dispose(tester);
+      expect(calls.last, 'cancelAll');
+    },
+    skip: !Platform.isMacOS,
+  );
+
   testWidgets(
     'normal startup without verified save implementation exposes no export action',
     (tester) async {

@@ -26,6 +26,21 @@ final class NativeConversationSavePlatform implements ConversationSavePlatform {
   const NativeConversationSavePlatform();
   static const _channel = MethodChannel('axis/conversation-export-save');
 
+  /// Signed native policy and entitlement check only; no panel or path.
+  Future<bool> availability() async {
+    try {
+      final value = await _channel
+          .invokeMethod<Object?>('availability')
+          .timeout(const Duration(seconds: 3));
+      return value is Map &&
+          value.length == 1 &&
+          value['available'] is bool &&
+          value['available'] == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   @override
   Future<String?> select({
     required String basename,

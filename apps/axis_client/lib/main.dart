@@ -51,8 +51,8 @@ class AxisApp extends StatefulWidget {
   final CredentialProvider? credentialProvider;
   final OutboxStore? outboxStore;
   final AppearanceStore? appearanceStore;
-  // Injected only for tested candidate UI; ordinary production startup does
-  // not advertise export before native sandboxed save-panel acceptance.
+  // Synthetic test dependency. Production resolves native availability only
+  // for a verified local administrator workbench.
   final ConversationSavePlatform? conversationSavePlatform;
   final ApiFactory apiFactory;
   @override
@@ -210,6 +210,14 @@ class AxisHome extends StatefulWidget {
   State<AxisHome> createState() => _AxisHomeState();
 }
 
+typedef _LocalExportScope = ({
+  AxisApi target,
+  String runtime,
+  String journal,
+  String project,
+  String session,
+});
+
 class _OpenPreferencesIntent extends Intent {
   const _OpenPreferencesIntent();
 }
@@ -238,6 +246,10 @@ class _AxisHomeState extends State<AxisHome> {
       preferencesOpen = false,
       remoteDevicesOpen = false;
   int syncGeneration = 0;
+  static const _nativeExport = NativeConversationSavePlatform();
+  _LocalExportScope? _nativeExportScope;
+  int _nativeExportEpoch = 0;
+  bool _nativeExportAllowed = false;
   static const preferencesChannel = MethodChannel('axis/preferences');
   static const localHostChannel = MethodChannel('axis/local-host');
   static const credentialChannel = MethodChannel('axis/credential');
@@ -893,8 +905,22 @@ class _AxisHomeState extends State<AxisHome> {
   }
 
   @override
+  void didUpdateWidget(covariant AxisHome oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.integratedMacChrome != widget.integratedMacChrome ||
+        oldWidget.requireManagedHostProof != widget.requireManagedHostProof ||
+        !identical(
+          oldWidget.conversationSavePlatform,
+          widget.conversationSavePlatform,
+        )) {
+      _resolveNativeExport();
+    }
+  }
+
+  @override
   void dispose() {
     timer?.cancel();
+    _invalidateNativeExport();
     if (Platform.isMacOS) preferencesChannel.setMethodCallHandler(null);
     api?.close();
     address.dispose();
@@ -912,6 +938,7 @@ class _AxisHomeState extends State<AxisHome> {
       await task();
     } catch (e) {
       if (mounted) {
+        _invalidateNativeExport();
         setState(() {
           fresh = false;
           message = e is AxisApiError
@@ -966,6 +993,7 @@ class _AxisHomeState extends State<AxisHome> {
           generation == syncGeneration &&
           !busy &&
           !remoteDevicesOpen) {
+        _invalidateNativeExport();
         setState(() {
           fresh = false;
           message = tr(
@@ -1107,6 +1135,7 @@ class _AxisHomeState extends State<AxisHome> {
       }
       if (clearNotice) message = '';
     });
+    _resolveNativeExport();
   }
 
   Future<void> refresh() => guarded(() async {
@@ -1237,6 +1266,7 @@ class _AxisHomeState extends State<AxisHome> {
       } catch (_) {
         target.close();
         if (api == target) {
+          _invalidateNativeExport();
           api = null;
           snapshot = null;
           devices = [];
@@ -1256,6 +1286,7 @@ class _AxisHomeState extends State<AxisHome> {
   }
 
   void disconnect() {
+    _invalidateNativeExport();
     syncGeneration++;
     api?.close();
     setState(() {
@@ -1475,14 +1506,90 @@ class _AxisHomeState extends State<AxisHome> {
     }
   }
 
-  bool get conversationExportAvailable =>
-      widget.conversationSavePlatform != null &&
-      widget.requireManagedHostProof &&
-      admin &&
-      fresh &&
-      historySupported &&
-      api?.verifiedRuntimeId != null &&
-      api?.verifiedJournalId != null;
+  _LocalExportScope? get localExportScope {
+    final target = api;
+    final session = selectedSessionId;
+    final runtime = target?.verifiedRuntimeId;
+    final journal = target?.verifiedJournalId;
+    if (!widget.requireManagedHostProof ||
+        !admin ||
+        snapshot?['device']?['id'] != 'host-admin' ||
+        !fresh ||
+        !historySupported ||
+        target == null ||
+        target.base.host != '127.0.0.1' ||
+        target.base.scheme != 'http' ||
+        runtime == null ||
+        journal == null ||
+        session == null ||
+        !AxisHistoryPage.validId(session) ||
+        workbench?['selectedSessionId'] != session) {
+      return null;
+    }
+    final project = exportProject(workbench, session);
+    if (project == null) return null;
+    return (
+      target: target,
+      runtime: runtime,
+      journal: journal,
+      project: project,
+      session: session,
+    );
+  }
+
+  bool get _nativeExportEligible =>
+      Platform.isMacOS &&
+      widget.integratedMacChrome &&
+      (widget.conversationSavePlatform == null ||
+          widget.conversationSavePlatform is NativeConversationSavePlatform);
+
+  void _invalidateNativeExport() {
+    final hadScope = _nativeExportScope != null;
+    _nativeExportEpoch++;
+    _nativeExportScope = null;
+    _nativeExportAllowed = false;
+    if (hadScope) {
+      unawaited(_nativeExport.cancelAll().catchError((Object _) {}));
+    }
+  }
+
+  void _resolveNativeExport() {
+    final scope = _nativeExportEligible ? localExportScope : null;
+    if (scope == _nativeExportScope) return;
+    _invalidateNativeExport();
+    if (scope == null) return;
+    _nativeExportScope = scope;
+    final epoch = _nativeExportEpoch;
+    unawaited(() async {
+      final allowed = await _nativeExport.availability();
+      // A timeout, malformed response or old connection never grants access.
+      // No repeated probing on each poll; a new scope must establish its own.
+      if (!mounted ||
+          epoch != _nativeExportEpoch ||
+          !_nativeExportEligible ||
+          localExportScope != scope) {
+        return;
+      }
+      if (allowed) setState(() => _nativeExportAllowed = true);
+    }());
+  }
+
+  ConversationSavePlatform? get conversationSavePlatform {
+    if (localExportScope == null) return null;
+    final injected = widget.conversationSavePlatform;
+    // Explicit fixture injection only; native implementations never bypass
+    // platform policy or the strict availability response.
+    if (injected != null && injected is! NativeConversationSavePlatform) {
+      return injected;
+    }
+    return _nativeExportEligible &&
+            _nativeExportAllowed &&
+            _nativeExportScope == localExportScope
+        ? _nativeExport
+        : null;
+  }
+
+  bool get conversationExportAvailable => conversationSavePlatform != null;
 
   String? exportProject(Json? work, String session) {
     final rows = work?['sessions'];
@@ -1498,7 +1605,7 @@ class _AxisHomeState extends State<AxisHome> {
   }
 
   Future<void> exportConversation() async {
-    final platform = widget.conversationSavePlatform;
+    final platform = conversationSavePlatform;
     final target = api;
     final session = selectedSessionId;
     final runtime = target?.verifiedRuntimeId;
@@ -1528,7 +1635,7 @@ class _AxisHomeState extends State<AxisHome> {
           historySupported &&
           selectedSessionId == session &&
           exportProject(workbench, session) == project &&
-          identical(widget.conversationSavePlatform, platform);
+          identical(conversationSavePlatform, platform);
       bool exactSnapshot(Json value) =>
           value['device']?['id'] == 'host-admin' &&
           value['device']?['role'] == 'admin' &&
@@ -1607,14 +1714,17 @@ class _AxisHomeState extends State<AxisHome> {
           case ConversationSaveOutcome.cancelled:
             break;
           case ConversationSaveOutcome.changed:
+            if (platform is NativeConversationSavePlatform) {
+              _invalidateNativeExport();
+            }
             notice(
               '会话或主机状态已变更，未保存。',
               'Conversation or host changed. Nothing was saved.',
             );
           case ConversationSaveOutcome.failed:
             notice(
-              '无法准备保存位置，请选择新文件名或重新导出。',
-              'Could not prepare the save destination. Try a new filename or start a new export.',
+              '无法准备保存位置，请重新导出并选择可信的文件夹。',
+              'Could not prepare the save destination. Start a new export and choose a trusted folder.',
             );
           case ConversationSaveOutcome.unknown:
             notice(
@@ -1623,6 +1733,10 @@ class _AxisHomeState extends State<AxisHome> {
             );
         }
       } on ConversationExportException catch (e) {
+        if (platform is NativeConversationSavePlatform &&
+            e.code == ConversationExportError.scopeChanged) {
+          _invalidateNativeExport();
+        }
         if (e.code == ConversationExportError.tooLarge) {
           notice(
             '会话超过当前完整导出上限，未生成不完整文件。',
@@ -1645,6 +1759,7 @@ class _AxisHomeState extends State<AxisHome> {
 
   void selectSession(String id) {
     if (!fresh || busy || api == null) return;
+    if (selectedSessionId != id) _invalidateNativeExport();
     selectedSessionId = id;
     unawaited(refresh());
   }
@@ -1754,6 +1869,7 @@ class _AxisHomeState extends State<AxisHome> {
     submit: (a) => a.createSession(project, title, key),
     confirmed: (r) {
       final value = receiptId(r['sessionId']);
+      if (selectedSessionId != value) _invalidateNativeExport();
       selectedSessionId = value;
       return value;
     },
@@ -1775,6 +1891,7 @@ class _AxisHomeState extends State<AxisHome> {
       }
       receiptId(r['messageId']);
       receiptId(r['replyId']);
+      if (selectedSessionId != session) _invalidateNativeExport();
       selectedSessionId = session;
       return true;
     },
@@ -1794,6 +1911,7 @@ class _AxisHomeState extends State<AxisHome> {
         throw const FormatException('Invalid approval receipt');
       }
       receiptId(r['actionId']);
+      if (selectedSessionId != session) _invalidateNativeExport();
       selectedSessionId = session;
       return true;
     },
