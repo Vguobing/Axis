@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart'
     show defaultTargetPlatform, TargetPlatform, mapEquals;
+import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -112,6 +113,12 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
   final searchController = TextEditingController();
   final searchFocus = FocusNode();
   final messageScroll = ScrollController();
+  // Only this small overlay rebuilds when a reader moves away from the end.
+  // The binding keeps a previous conversation's scroll state out of a new one.
+  final _latestPosition =
+      ValueNotifier<({String? session, Object? scope, bool away})?>(null);
+  bool _latestPositionScheduled = false;
+  int _latestJumpGeneration = 0;
   final _layoutPages = PageStorageBucket();
   WorkspaceLayout _layout = WorkspaceLayout.defaults;
   late final WorkspaceLayoutStore? _layoutStore = _workspaceStore();
@@ -345,6 +352,91 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && searchFocus.context != null) searchFocus.requestFocus();
     });
+  }
+
+  ScrollPosition? get _chatPosition =>
+      messageScroll.positions.length == 1 ? messageScroll.position : null;
+
+  void _scheduleLatestPosition() {
+    if (!mounted || _latestPositionScheduled) return;
+    _latestPositionScheduled = true;
+    // ScrollMetricsNotification may arrive during layout, so update after
+    // layout. Do not rebuild the composer or history slivers as we scroll.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _latestPositionScheduled = false;
+      if (!mounted) return;
+      final position = _chatPosition;
+      final previous = _latestPosition.value;
+      final previousAway =
+          previous?.session == selected &&
+          previous?.scope == widget.historyScope &&
+          previous?.away == true;
+      // A small hysteresis keeps the overlay steady around the threshold.
+      final away =
+          showConversation &&
+          position != null &&
+          position.hasContentDimensions &&
+          position.maxScrollExtent > position.minScrollExtent &&
+          position.extentAfter > (previousAway ? 48 : 112);
+      _latestPosition.value = (
+        session: selected,
+        scope: widget.historyScope,
+        away: away,
+      );
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
+  bool _observeChatScroll(ScrollNotification notification) {
+    if (notification.depth != 0) return false;
+    if ((notification is ScrollStartNotification &&
+            notification.dragDetails != null) ||
+        (notification is UserScrollNotification &&
+            notification.direction != ScrollDirection.idle)) {
+      // The reader takes over, including a mouse wheel or trackpad gesture.
+      _latestJumpGeneration++;
+    }
+    _scheduleLatestPosition();
+    return false;
+  }
+
+  void _jumpToLatest() {
+    final position = _chatPosition;
+    final session = selected, scope = widget.historyScope;
+    if (!showConversation ||
+        session == null ||
+        position == null ||
+        !position.hasContentDimensions) {
+      return;
+    }
+    final generation = ++_latestJumpGeneration;
+    bool current() =>
+        mounted &&
+        _latestJumpGeneration == generation &&
+        selected == session &&
+        widget.historyScope == scope &&
+        showConversation &&
+        identical(_chatPosition, position);
+    void step(int remaining) {
+      if (!current() || !position.hasContentDimensions) return;
+      if (position.extentAfter <= 1) {
+        _scheduleLatestPosition();
+        return;
+      }
+      position.jumpTo(position.maxScrollExtent);
+      _scheduleLatestPosition();
+      // A lazy list with variable row heights may revise its end after the
+      // jump. Allow a few layout frames, never a delayed network request.
+      // A new session, new position, or user gesture cancels remaining steps.
+      if (remaining > 0) {
+        WidgetsBinding.instance.addPostFrameCallback(
+          (_) => step(remaining - 1),
+        );
+        WidgetsBinding.instance.ensureVisualUpdate();
+      }
+    }
+
+    step(4);
   }
 
   void followLatest() {
@@ -607,6 +699,7 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
   void initState() {
     super.initState();
     draftSession = selected;
+    messageScroll.addListener(_scheduleLatestPosition);
     unawaited(_loadWorkspaceLayout());
     followLatest();
   }
@@ -620,6 +713,7 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
     final changedScope =
         widget.historyScope != oldWidget.historyScope ||
         historyEnabled != (oldWidget.onLoadOlder != null);
+    if (changedSession || changedScope) _latestJumpGeneration++;
     if (changedSession || changedScope || !widget.fresh) {
       _clearHistory();
     } else {
@@ -640,6 +734,7 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
       pendingInspectorOnly = false;
       if (unsent == null) switchDraft();
     }
+    _scheduleLatestPosition();
   }
 
   void switchDraft() {
@@ -671,7 +766,10 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
     composerFocus.dispose();
     searchController.dispose();
     searchFocus.dispose();
+    _latestJumpGeneration++;
+    messageScroll.removeListener(_scheduleLatestPosition);
     messageScroll.dispose();
+    _latestPosition.dispose();
     super.dispose();
   }
 
@@ -1710,6 +1808,101 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
     );
   }
 
+  Widget _latestOverlay({required bool desktop}) {
+    final label = tr('回到最新消息', 'Jump to latest message');
+    return ValueListenableBuilder<
+      ({String? session, Object? scope, bool away})?
+    >(
+      valueListenable: _latestPosition,
+      builder: (_, state, _) {
+        if (state == null ||
+            !state.away ||
+            state.session != selected ||
+            state.scope != widget.historyScope) {
+          return const SizedBox.shrink();
+        }
+        return LayoutBuilder(
+          builder: (_, constraints) {
+            // On tiny keyboard-obscured screens, the overlay cannot cover
+            // the remaining reading viewport or composer.
+            if (constraints.maxHeight < 64 || constraints.maxWidth < 144) {
+              return const SizedBox.shrink();
+            }
+            return Align(
+              alignment: desktop
+                  ? Alignment.bottomCenter
+                  : Alignment.bottomRight,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(8, 0, 8, 7),
+                child: TextFieldTapRegion(
+                  child: Material(
+                    color: colors.surfaceContainerHigh,
+                    elevation: 1,
+                    shape: StadiumBorder(
+                      side: BorderSide(color: colors.outlineVariant),
+                    ),
+                    child: Tooltip(
+                      message: label,
+                      excludeFromSemantics: true,
+                      child: TextButton(
+                        key: const ValueKey('axis-jump-to-latest'),
+                        style: TextButton.styleFrom(
+                          minimumSize: Size(0, desktop ? 34 : 44),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 4,
+                          ),
+                          tapTargetSize: desktop
+                              ? MaterialTapTargetSize.shrinkWrap
+                              : MaterialTapTargetSize.padded,
+                        ),
+                        onPressed: _jumpToLatest,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(Icons.keyboard_arrow_down, size: 18),
+                            const SizedBox(width: 3),
+                            Flexible(
+                              child: Text(
+                                desktop
+                                    ? tr('回到最新', 'Jump to latest')
+                                    : tr('最新', 'Latest'),
+                                semanticsLabel: label,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Widget _chatWithLatest(bool desktop, bool compact) => Stack(
+    fit: StackFit.expand,
+    children: [
+      NotificationListener<ScrollMetricsNotification>(
+        onNotification: (notification) {
+          if (notification.depth == 0) _scheduleLatestPosition();
+          return false;
+        },
+        child: NotificationListener<ScrollNotification>(
+          onNotification: _observeChatScroll,
+          child: _messageList(desktop, compact),
+        ),
+      ),
+      Positioned.fill(child: _latestOverlay(desktop: desktop)),
+    ],
+  );
+
   Widget conversation({required bool desktop}) {
     if (!showConversation) {
       return Center(
@@ -1831,7 +2024,7 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
                         ),
                       ),
                     )
-                  : _messageList(desktop, compact),
+                  : _chatWithLatest(desktop, compact),
             ),
             ConstrainedBox(
               constraints: BoxConstraints(

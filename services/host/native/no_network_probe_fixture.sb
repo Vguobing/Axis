@@ -1,0 +1,22 @@
+; Test-only additional isolation. sandbox-exec/SBPL are deprecated and not a
+; production contract. Never use as automatic fallback to failed App Sandbox.
+(version 1)
+(deny default)
+(allow process-exec (literal (param "PROBE")))
+(allow file-read* (literal (param "PROBE"))
+                  (literal (param "FIXTURE"))
+                  (subpath "/System/Library")
+                  (subpath "/usr/lib")
+                  (subpath "/usr/share")
+                  (subpath "/private/var/db/dyld"))
+(allow file-read-metadata (literal "/")
+                          (literal "/private")
+                          (literal "/private/tmp")
+                          (literal (param "ROOT")))
+(allow sysctl-read)
+; No network, mach-lookup, general user filesystem, process-fork, file writes,
+; or launch/IPC proxy exceptions. Inherited descriptors are the only data path.
+(deny network*)
+(deny mach-lookup)
+(deny file-write*)
+(deny process-fork)
