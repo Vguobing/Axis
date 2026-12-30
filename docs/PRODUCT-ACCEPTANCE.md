@@ -56,3 +56,6 @@
 
 ## 6. 13:22 实测追加：A03/A09
 独立 v4 synthetic_fixture 实际临时权威 journal 打通正文、完成 receipt、event seq 原子提交与重开复读；末尾写失败全回滚、reopen unknown 不重派、普通 host 真实拒绝 v4，未接生产。曾出现 receipt_unconfirmed，真实复现定位不同毫秒时间误判；保留原 timeout，以 exact 事务/链路/摘要验证替代墙钟相等，新增 stepping-clock 回归。独立 10轮各76/76 通过；负责人完整复验 Node247 + Flutter263、20原生脚本通过、3明确 opt-in skip。A03/A09 仍是隔离，不可称真实 AI 或实体手机同会话验收已完成。
+
+## 7. 15:14–15:16 实际 QA 补充：A05/A09
+A05 独立签名 macOS 目录选择 QA 用户明确选择合成目录，目标初始未存在，生成文件213 bytes、SHA256及逐字节匹配 expected、私有0600/单link，真实 PowerBox目录保存通过；正式产品入口、权限和实机完整旅程还未接通。A09 用户实际启动签名独立 AppKit QA，5个本地receiver正向基线已过，但运行态截图显示继承代理环境，测试在负向probe前拒绝，receiver已停；还不能证明无网，不改变系统/VPN/运行中的模型服务，只评估单进程环境清理后重测。
