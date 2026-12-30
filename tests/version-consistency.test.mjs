@@ -1,0 +1,5 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {execFileSync} from 'node:child_process';
+test('read-only project version mapping, mismatch and candidate/release distinction',()=>{
+ const out=execFileSync('python3',['scripts/verify-version-consistency.py'],{encoding:'utf8'});assert.match(out,/source version consistency only/);
+ execFileSync('python3',['-B','-c',`import runpy\nm=runpy.run_path('scripts/verify-version-consistency.py')\nassert m['mapping']('0.0.2+2')==('0.0.2','2','v0.0.0002')\nfor broken in ['0.0.2+1','0.0.0002+2','0.0.2+02']:\n try:m['mapping'](broken);raise AssertionError('accepted mismatch')\n except ValueError:pass\ninfo={'CFBundleShortVersionString':'0.0.2','CFBundleVersion':'2'}\nassert 'not a released package' in m['check_bundle'](info,'0.0.2','2','v0.0.0002')\ntry:m['check_bundle'](info,'0.0.2','2','v0.0.0002',True,'a'*40);raise AssertionError('accepted local as release')\nexcept ValueError:pass\nassert 'separate verification' in m['check_bundle']({**info,'AxisBuildChannel':'stable','AxisSourceRevision':'a'*40},'0.0.2','2','v0.0.0002',True,'a'*40)`]);
+});

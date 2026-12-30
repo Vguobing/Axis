@@ -17,3 +17,12 @@
 
 ## v0.0.0001 预览说明
 本地项目/会话工作台、无害审批协议、单实例主机、身份验证、Mac 程序坞启动和恢复入口。真实 AI 未接入，模拟回执明确标示；手机只完成模拟器业务联调，Mac 旧原生联调收尾失败；物理手机远程连接、选择性安全凭据保存、稳定打包、跨平台发布均待实现。
+
+## 软件内版本与更新检查（源码候选）
+
+- 设置 → 帮助 → 关于天枢通过 `axis/build-info` 读取当前安装包的 `Bundle.main` 版本、构建号；`0.0.1+1` 显示产品版本 `v0.0.0001`、构建 1。本地开发版与同名公开源码标签不是同一个安装包的证明。可选渠道/源码修订只读取实际封装的 `AxisBuildChannel` / `AxisSourceRevision`，不存在就不猜；旧本机安装包仍原样，不能声称当前 Git HEAD 已安装。
+- 用户主动点击「检查更新」才调用原生 `checkUpdate`。当前没有受信发布者公钥和已签名更新渠道，因此只显示「未配置可信更新渠道」，不联网、不说已是最新版、不下载、不安装。未来可信检查需要额外授权部署和发布。
+- `apps/axis_client/native/AxisBuildInfo.swift` 的离线更新清单验证器以 CryptoKit Ed25519 验证签名原始字节；严格规范 JSON、固定平台/架构/渠道/发布者、合法版本与单调序列/构建号、时间窗、白名单 HTTPS 目标及安装包长度/SHA256 字段。测试私钥仅临时生成，不随产品发布。它不是更新下载器，也没有生产密钥或渠道配置。未来实际发布必须独立验证下载的真实长度/SHA256、Mac 签名身份/公证、系统最低版本、回滚/数据迁移、iOS Apple 分发权限；不从 Git 主分支或仅源码标签自动安装。正式版本号只在实际稳定交付后增加。
+- 合成验证：`bash scripts/native-build-info-test.sh`（只编译临时 Swift CLI）、`cd apps/axis_client && flutter --no-version-check test --no-pub test/build_info_test.dart`。实际 Mac/iPhone 安装与原生无障碍测试仍属独立门槛。
+
+更新清单候选补充：签名字段包含 `minOS`、`notesZh`、`notesEn`，每语言 4000 UTF-8 字节 / 1500 Unicode 标量以内的纯文本，拒控制字符和隐形方向控制。同一序号必须对应同一构建号 `0.0.N+N`，N≤999999999；`current` 仅当签名清单与实际安装包封装的源码修订也完全相同时成立，否则 `unknown`。不满足最低系统版本时 `unsupported`；已验证较新版本仅显示 `newer` 与说明，不提供自动下载安装。实际生产仍无可信发布者配置，默认为 `unconfigured`。`python3 scripts/verify-version-consistency.py` 仅检查源码版本一致性；可选 `--bundle-plist` 检查明确选择的生成包；`--release` 还核对公开标签对应源码修订和封装渠道，但不代表签名、发布或安装许可。测试 `node --test tests/version-consistency.test.mjs`。

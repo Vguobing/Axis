@@ -72,3 +72,6 @@
 
 ### 18:37 手机审批与结果
 - [手机审批旅程](docs/REMOTE-PHONE-APPROVAL-JOURNEY.md)：原请求优先、精确操作影响与绑定、fresh/marker/count 证据及不重试；根42/42、专员190/190、14合成图，实际物理手机未升级。
+
+### 18:39 版本与软件内更新检查
+- [发行流程](docs/RELEASE-PROCESS.md)：实装 Bundle.main 版本与构建、封装渠道/源码可选；v0.0.NNNN与0.0.N+N严格一致。只手动检查，实际无可信发布渠道。Ed25519 canonical manifest、签名中英更新说明、minOS/新/当前/不支持/未知，当前必须同源码修订，禁止静默下载或升级。根Node1、Swift离线签名、Flutter13、两PBX lint与analyze。未签名发行、联网、安装，版本仍0.0.1+1；先过原生AX。

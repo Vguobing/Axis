@@ -3,6 +3,7 @@ import UIKit
 
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
+  private var buildInfoChannel: AxisBuildInfoChannel?
   private var remoteTransportChannel: AxisRemoteTransportChannel?
   private var remoteCredentialsChannel: AxisRemoteCredentialsChannel?
   private var remoteOutboxChannel: AxisRemoteOutboxChannel?
@@ -23,6 +24,8 @@ import UIKit
     remoteQRScanChannel?.dispose()
     remoteEnrollmentV2Channel?.dispose()
     let messenger = engineBridge.applicationRegistrar.messenger()
+    buildInfoChannel?.dispose()
+    buildInfoChannel = AxisBuildInfoChannel(messenger: messenger)
     remoteTransportChannel = AxisRemoteTransportChannel(messenger: messenger)
     remoteCredentialsChannel = AxisRemoteCredentialsChannel(messenger: messenger)
     remoteOutboxChannel = AxisRemoteOutboxChannel(messenger: messenger)

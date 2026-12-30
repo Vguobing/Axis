@@ -21,6 +21,7 @@
 /* End PBXAggregateTarget section */
 
 /* Begin PBXBuildFile section */
+		A94B10000000000000000002 /* AxisBuildInfo.swift in Sources */ = {isa = PBXBuildFile; fileRef = A94B10000000000000000001 /* AxisBuildInfo.swift */; };
 		A0E960030000000000000001 /* AxisNativeModelQALauncher.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0E960030000000000000011 /* AxisNativeModelQALauncher.swift */; };
 		A0E960030000000000000002 /* AxisNativeModelQAChannel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0E960030000000000000012 /* AxisNativeModelQAChannel.swift */; };
 		A0E960030000000000000003 /* AxisNativeModelQAVerifier.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0E960030000000000000013 /* AxisNativeModelQAVerifier.swift */; };
@@ -77,6 +78,7 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		A94B10000000000000000001 /* AxisBuildInfo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../../native/AxisBuildInfo.swift"; sourceTree = "<group>"; };
 		A0E960030000000000000011 /* AxisNativeModelQALauncher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AxisNativeModelQALauncher.swift; sourceTree = "<group>"; };
 		A0E960030000000000000012 /* AxisNativeModelQAChannel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AxisNativeModelQAChannel.swift; sourceTree = "<group>"; };
 		A0E960030000000000000013 /* AxisNativeModelQAVerifier.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AxisNativeModelQAVerifier.swift; sourceTree = "<group>"; };
@@ -200,6 +202,7 @@
 			children = (
 				33CC10F02044A3C60003C045 /* AppDelegate.swift */,
 				33CC11122044BFA00003C045 /* MainFlutterWindow.swift */,
+				A94B10000000000000000001 /* AxisBuildInfo.swift */,
 				A0E960020000000000000011 /* AxisConversationExportSave.swift */,
 				A0E960020000000000000012 /* AxisConversationExportDirectorySave.swift */,
 				A0E960020000000000000013 /* AxisConversationExportChannel.swift */,
@@ -403,6 +406,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				33CC11132044BFA00003C045 /* MainFlutterWindow.swift in Sources */,
+				A94B10000000000000000002 /* AxisBuildInfo.swift in Sources */,
 				A0E960020000000000000001 /* AxisConversationExportSave.swift in Sources */,
 				A0E960020000000000000002 /* AxisConversationExportDirectorySave.swift in Sources */,
 				A0E960020000000000000003 /* AxisConversationExportChannel.swift in Sources */,

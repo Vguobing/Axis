@@ -1,3 +1,5 @@
+import 'build_info.dart';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -125,6 +127,20 @@ class _AxisPreferencesState extends State<AxisPreferences> {
   ThemeMode get mode => appearance.themeMode;
   bool get storageFailed =>
       widget.appearanceFailureListenable?.value ?? widget.storageFailed;
+  late final Future<AxisBuildInfo> _buildInfo = const NativeBuildInfo().load();
+  bool _checkingUpdate = false;
+  AxisUpdateCheck? _updateState;
+  Future<void> _checkUpdate() async {
+    if (_checkingUpdate) return;
+    setState(() => _checkingUpdate = true);
+    final result = await const NativeBuildInfo().checkUpdate();
+    if (!mounted) return;
+    setState(() {
+      _checkingUpdate = false;
+      _updateState = result;
+    });
+  }
+
   _SettingsSection section = _SettingsSection.appearance;
   List<_SettingsSection> get _sections => [
     _SettingsSection.appearance,
@@ -773,6 +789,72 @@ class _AxisPreferencesState extends State<AxisPreferences> {
         const SizedBox(height: 15),
         _groupLabel(tr('关于天枢', 'About Axis')),
         _group([
+          FutureBuilder<AxisBuildInfo>(
+            future: _buildInfo,
+            builder: (context, snapshot) {
+              final info = snapshot.data;
+              final version = info?.displayVersion ?? tr('未知', 'Unknown');
+              final build = info?.build ?? tr('未知', 'Unknown');
+              final channel = switch (info?.channel) {
+                'local-development' => tr('本地开发版', 'Local development build'),
+                'preview' => tr('预览渠道', 'Preview channel'),
+                'stable' => tr('稳定渠道', 'Stable channel'),
+                _ => tr('渠道未知', 'Unknown channel'),
+              };
+              return _guideItem(
+                tr('版本', 'Version'),
+                '$version · ${tr('构建', 'Build')} $build · $channel${info?.revision == null ? '' : '\n${tr('源码', 'Source')} ${info!.revision!.substring(0, 12)}'}',
+              );
+            },
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                OutlinedButton(
+                  onPressed: _checkingUpdate ? null : _checkUpdate,
+                  child: Text(tr('检查更新', 'Check for updates')),
+                ),
+                Text(
+                  _checkingUpdate
+                      ? tr('正在检查', 'Checking')
+                      : switch (_updateState?.state) {
+                          AxisUpdateState.unconfigured => tr(
+                            '未配置可信更新渠道；不会自动下载或安装。',
+                            'No trusted update channel configured; no automatic download or installation.',
+                          ),
+                          AxisUpdateState.unknown => tr(
+                            '无法核实更新渠道。',
+                            'Update channel could not be verified.',
+                          ),
+                          AxisUpdateState.newer => tr(
+                            '已核实新版本：${_updateState!.version} · 构建 ${_updateState!.build}',
+                            'Verified new version: ${_updateState!.version} · Build ${_updateState!.build}',
+                          ),
+                          AxisUpdateState.current => tr(
+                            '已核实当前版本：${_updateState!.version}',
+                            'Current version verified: ${_updateState!.version}',
+                          ),
+                          AxisUpdateState.unsupported => tr(
+                            '新版本需要系统 ${_updateState!.minOS} 或更高版本。',
+                            'Requires OS ${_updateState!.minOS} or later.',
+                          ),
+                          _ => tr('尚未检查', 'Not checked'),
+                        },
+                  style: type.bodySmall,
+                ),
+                if (!_checkingUpdate && _updateState?.notesZh != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: Text(
+                      english ? _updateState!.notesEn! : _updateState!.notesZh!,
+                      style: type.bodySmall,
+                    ),
+                  ),
+              ],
+            ),
+          ),
           _guideItem(
             tr('当前能力', 'Current capabilities'),
             tr(

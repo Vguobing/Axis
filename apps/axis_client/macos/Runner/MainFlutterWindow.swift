@@ -759,6 +759,7 @@ struct AxisAppearancePreferences {
 
 #if !AXIS_CREDENTIAL_TEST
 class MainFlutterWindow: NSWindow {
+  private var buildInfoChannel: AxisBuildInfoChannel?
   private var pairingQRChannel: FlutterMethodChannel?
   private var conversationExportChannel: AxisConversationExportChannel?
   private var nativeModelQAChannel: AxisNativeModelQAChannel?
@@ -855,6 +856,8 @@ class MainFlutterWindow: NSWindow {
 
     // Explicit invocation only; no clipboard, files, network, cache or
     // diagnostics that could persist an invitation. Flutter owns visibility.
+    buildInfoChannel?.dispose()
+    buildInfoChannel = AxisBuildInfoChannel(messenger: flutterViewController.engine.binaryMessenger)
     let pairingQR = FlutterMethodChannel(name: "axis/remote-qr-render",
                                          binaryMessenger: flutterViewController.engine.binaryMessenger)
     pairingQRChannel = pairingQR
