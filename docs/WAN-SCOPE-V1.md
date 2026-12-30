@@ -44,3 +44,11 @@ scope exact `{v:1,routeId,endpoint,innerTlsFingerprint,runtimeId,journalId}`。r
 夹具只允许可信预配置少量 route，2条/route、4条全局，最多16 socket；握手/预读/附着/流/lease有期，双向1MiB per stream、背压逐块当期 scope 复验，注销关闭本控制下 pending/active socket，其他 route仍能使用未占容量。真实公平性/多来源/IP轮换、大量并发、持久/多进程部署、生产 credential/OAuth/renew/grant、DNS、SNI共享443控制/phone demux、真实系统信任与 iOS 客户端均未验证。当前 outer control 与 ingress 使用两个独立回环随机端口，非公网443实现。真实服务器进程须另行安全审查、可信配置与费用/运营批准。
 
 实际独立测试：真实 inner TLS 请求/响应一轮、错误内层信任/pin及未知 route 无业务请求；显式注册新连接后新请求，旧请求不自动重放；错误注册/同route重复/已用 nonce/错误 attach/其他route抢票/已用或已过期票据拒绝、route capacity/另一route保留容量、control关闭与lease过期清理、不自动注册。未读取现有用户凭据/模型/设备，也未改动实际 production LAN 或 WAN route。
+
+## 可复用模块与三独立进程合成证明（仍默认关闭）
+
+已从上述回环 fixture 提取 `services/relay/wan_relay_ingress.mjs`、`services/host/wan_outbound_service.mjs`、`services/relay/wan_outer_protocol.mjs`。两个服务构造无 I/O，无 CLI、普通 startup 引用或公网激活，仅 explicit `fixture-loopback-v1` / `fixtureOnly` 才可在127随机端口启动，其他 profile 拒绝。host 只接受自己拥有的已监听 `tls.Server` bridge object，重验 literal127 + 固定真实 port/当前control，非 caller-supplied任意 URI/target。外层使用精确独立 DNS SAN、leaf pin、CA:false、serverAuth，短期 HMAC 注册/一次attach。控制 heartbeat 在当前 generation/随机 challenge/expiry/外层pin/route/registrationId 上另域 HMAC，最多一项等待，超期/错回复/关闭清除原control和全部pending/active stream。这里200ms/500ms heartbeat、≤15秒 lease是**合成测试参数**，不是可部署 SLA；lease 另有单调期限与真实 timer，拒不回应即结束。结束不自动注册、不重连、不重新派发旧业务，关闭等待已知连接/attach。动态生产配置/长期密钥轮换/新 scope 迁移仍未提供。
+
+`tests/wan_passthrough_process_fixture.mjs` / `tests/wan_passthrough_process.test.mjs` 用实际不同 Node 子进程（relay、host、phone），临时证书生成文件在启动前删除，各子进程仅从自己的 stdin 获取其角色的合成配置（relay：outer TLS key/registration key；host：outer public trust/registration key、inner TLS key和随机合成设备token；phone：inner public cert/pin及随机合成设备token），环境白名单不继承其他凭据。relay 不获得 inner key/设备token，host 不获得 outer private key，phone 不获得 registration key。固定合成端点在内层校验token；只有host看到并计数业务请求，relay只输出固定计数/合成marker匹配布尔，不输出明文/原始流/秘密。此为实际进程间 secret distribution 证据，但同OS用户并非强进程沙盒，不能声称恶意同UID进程不可读取。
+
+测试实际 heartbeat≥3、空闲超过2秒仍在线、错误注册/内层token/pin拒绝、旧host进程关闭后清流；host实际收到一次合成业务但故意不返回，进程结束导致phone失败，relay无重发；下一显式新host初始化0次，用户模拟新请求1次。拒不回应heartbeat注销，原有同进程容量/票据/replay测试保留，并有默认关闭/公网profile硬拒和启动-关闭竞态回归。三进程仍全为同机literal127，无真实DNS、公网443共端口复用、生产主机journal、真实手机或费用。正式运营前须独立审查部署架构、长时heartbeat/重连及续期、真实公网来源公平/配额/异常、tenant metadata政策、设备权限和生产生命周期。
