@@ -151,3 +151,65 @@ The initial setup itself is bounded and close during pending baseline
 does not commit a claim or issue a ticket. Actual receipt-directory
 replacement was not simulated against the user's home container;
 existing private temporary container tests remain separate.
+
+## Managed local HTTP source integration (default-off)
+
+The existing `server.mjs` now exposes the **optional** local route
+`POST /api/host/native-model-qa/{status,prepare,start,ticket,cancel}`
+only with a trusted, configured `nativeModelController` whose
+`supportsHost` confirms the exact disposable host. Default is null:
+normal startup, CLI, remote listener and installed helper never
+construct a controller or advertise `native-model-qa-v1`. Packaging
+copies only the side-effect-free `native_model_qa_admin.mjs` gate, not
+the test-only supervisor/controller/imported scripts.
+
+Requests must be literal loopback on the actual current port, no
+browser Origin/sec-fetch-site, no proxy/transfer-encoding/Expect,
+exact singleton headers and bounded canonical JSON, one-time TTL
+HMAC proof and actual local host administrator credential. Domain is
+`axis/native-model-qa-control/v1` with exact runtimeId, instanceId,
+port, journalId, nonce, issuedAt, action, canonical fields array
+(actorId=host-admin, projectId, sessionId, requestId, approvalId,
+manifestDigest), and explicit confirm boolean (false for status,
+true for others). Real project/session UUID and exact relationship
+are verified using current AxisStore; demo project aliases are not
+valid UUID scopes. Existing device or demo approval is not authority.
+Wrong path/query, duplicate/replayed/tampered/stale proofs, foreign
+session/model manifest, browser or remote transport are denied.
+Status is read-only and never opens receivers or returns ticket.
+
+`native_model_qa_controller_fixture.mjs` is an **unpackaged test-only**
+composition. It requires explicit fixtureOnly, signed manifest,
+trusted in-process independent approval broker, and the exact freshly
+created empty owner-private temporary runtime root with known fixture
+prefix and original directory identity, before host startup. Any
+nonempty, nonfixture or mismatched real managed host denies capability
+and dispatch. It also checks actual host SQLite file, current journal
+and scope on each operation. Its separate private sidecar SQLite
+contains fixture approval/binding, prepare, committed claim, nonce,
+one-use ticket bit, state/quality metadata and atomic audit event;
+no schema changes to managed AxisStore or real user data.
+A verified distinct broker approval precedes preparation, requires
+current authority at start/ticket/receiver and terminal commit; no
+HTTP body can approve itself. Start returns metadata only. Ticket
+explicitly consumes the durable ticket bit and supervisor one-use
+ticket, returning fixed parameters to verified local native UI only.
+Lost mutating response interrupts the exact operation, no auto
+retry. Cancel/revocation/host stop close receiver, keep claimed work
+unknown without claiming native process termination. The host closes
+this controller before draining and retains actual store/runtime lock
+until its asynchronous close completes.
+
+Verified with actual `start()` against new disposable managed host
+roots and synthetic separately signed stub bundles (never launched).
+7 new HTTP tests cover default no capability/route, independent broker
+approval, actual HMAC and real local five baseline receivers, one
+durable claim and one ticket with original native C guard, deny replay/
+browser/stale/foreign/arbitrary path or prompt, remote route absence,
+cancel/revoke/host stop, private runtime and wrong-host capability
+denial. Regressions: 52/52 combined new HTTP and supervisor, existing
+host/host lifecycle, local model inventory admin, remote control v1/v2,
+remote transport and packaged module graph. This still does **not**
+connect a real production journal, trusted actual user approval UI,
+Swift native launcher, or actual new model result. No actual app/model
+execution, actual project or runtime access or migration occurred.

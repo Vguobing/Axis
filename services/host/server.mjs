@@ -7,6 +7,7 @@ import { AxisStore,Fault } from './store.mjs';
 import { privateDirectory,privateFile,assertRuntimeFiles,acquireRuntimeLock,makeHostIdentity } from './lifecycle.mjs';
 import { createDirectoryProjectAdminGate } from './directory_project_admin.mjs';
 import { createLocalModelInventoryAdmin } from './local_model_inventory_admin.mjs';
+import { createNativeModelQAAdminGate } from './native_model_qa_admin.mjs';
 import { createRemoteControlGate,executeRemoteControl } from './remote_control.mjs';
 import { readRemoteDeviceAuthorizationsV2 } from './remote_device_list_v2.mjs';
 import { createRemoteListenerManager } from './remote_listener.mjs';
@@ -23,7 +24,7 @@ function reply(res,status,obj){
   res.writeHead(status,{'content-type':'application/json; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff'});
   res.end(JSON.stringify(obj));
 }
-export function createServer(storeOrProvider,{identity:identityProvider=()=>null,onStopBegin=()=>{},onStop=()=>{},remoteManager:remoteManagerProvider=null,remoteClock=Date.now,enableEnrollmentV2=false,directoryProjectAdmin=null,directoryClock=Date.now,localModelInventoryAdmin=null}={}){
+export function createServer(storeOrProvider,{identity:identityProvider=()=>null,onStopBegin=()=>{},onStop=()=>{},remoteManager:remoteManagerProvider=null,remoteClock=Date.now,enableEnrollmentV2=false,directoryProjectAdmin=null,directoryClock=Date.now,localModelInventoryAdmin=null,nativeModelController=null,nativeModelClock=Date.now}={}){
   if(typeof enableEnrollmentV2!=='boolean'||(enableEnrollmentV2&&typeof remoteManagerProvider!=='function'))throw TypeError('Invalid enrollment control configuration');
   if(directoryProjectAdmin!==null&&(typeof directoryProjectAdmin.dispatch!=='function'||typeof directoryProjectAdmin.close!=='function'))
     throw TypeError('Invalid directory project admin configuration');
@@ -42,6 +43,17 @@ export function createServer(storeOrProvider,{identity:identityProvider=()=>null
     inventoryClosed=true;
     try{localModelInventoryAdmin.close();}catch{console.error('Axis model inventory shutdown could not be confirmed');}
   };
+  if(nativeModelController!==null&&['dispatch','close','interrupt','supportsHost'].some(k=>typeof nativeModelController[k]!=='function'))
+    throw TypeError('Invalid native model QA controller');
+  const nativeGate=createNativeModelQAAdminGate({clock:nativeModelClock});let nativeClosed=false,nativeClose=null;
+  const closeNative=()=>{
+    if(nativeClosed||!nativeModelController)return nativeClose;
+    nativeClosed=true;
+    try{nativeClose=Promise.resolve(nativeModelController.close());}
+    catch(error){nativeClose=Promise.reject(error);}
+    nativeClose=nativeClose.catch(()=>console.error('Axis native QA shutdown could not be confirmed'));return nativeClose;
+  };
+  const nativeSupports=store=>!nativeClosed&&nativeModelController?.supportsStatus===true&&nativeModelController.supportsHost(store)===true;
   const remoteGate=createRemoteControlGate({clock:remoteClock,enableEnrollmentV2});
   const server=http.createServer({requestTimeout:10000,headersTimeout:5000,maxHeaderSize:8192}, async(req,res)=>{
     try{
@@ -55,7 +67,7 @@ export function createServer(storeOrProvider,{identity:identityProvider=()=>null
       // Never sign an identity for a journal other than the actual open store.
       if(identity?.journalId!=null&&identity.journalId!==store.journalId)
         throw new Fault(503,'journal_identity_mismatch','Host journal identity could not be confirmed');
-      if(m==='GET'&&p==='/api/health')return reply(res,200,{ok:true,protocol:1,mode:'local-demo-marker',host:'127.0.0.1',capabilities:['workbench-v1','request-recovery-v1','history-v1',...(identity?['host-proof-v1']:[]),...(identity?.journalId?['journal-proof-v1']:[]),...(identity?.journalId&&remoteManagerProvider?['remote-control-v1',...(enableEnrollmentV2?['remote-control-v2','remote-device-list-v2']:[])]:[]),...(identity?.journalId&&!directoryClosed&&directoryProjectAdmin?.supportsStatus?['directory-project-status-v1',...(directoryProjectAdmin.supportsRegister?['directory-project-register-v1']:[])]:[]),...(identity?.journalId&&!inventoryClosed&&localModelInventoryAdmin?.supportsStatus?['local-model-inventory-v1']:[])]});
+      if(m==='GET'&&p==='/api/health')return reply(res,200,{ok:true,protocol:1,mode:'local-demo-marker',host:'127.0.0.1',capabilities:['workbench-v1','request-recovery-v1','history-v1',...(identity?['host-proof-v1']:[]),...(identity?.journalId?['journal-proof-v1']:[]),...(identity?.journalId&&remoteManagerProvider?['remote-control-v1',...(enableEnrollmentV2?['remote-control-v2','remote-device-list-v2']:[])]:[]),...(identity?.journalId&&!directoryClosed&&directoryProjectAdmin?.supportsStatus?['directory-project-status-v1',...(directoryProjectAdmin.supportsRegister?['directory-project-register-v1']:[])]:[]),...(identity?.journalId&&!inventoryClosed&&localModelInventoryAdmin?.supportsStatus?['local-model-inventory-v1']:[]),...(identity?.journalId&&nativeSupports(store)?['native-model-qa-v1']:[])]});
       if(m==='GET'&&p==='/api/host/identity'){
         if(!identity)throw new Fault(404,'not_found','Managed host identity unavailable');
         const nonce=url.searchParams.get('challenge');
@@ -72,6 +84,7 @@ export function createServer(storeOrProvider,{identity:identityProvider=()=>null
         // HTTP response/draining sockets. No new remote start during drain.
         closeDirectory();
         closeInventory();
+        closeNative();
         onStopBegin();
         let shutdownRequested=false;
         const shutdown=()=>{if(!shutdownRequested){shutdownRequested=true;onStop();}};
@@ -102,6 +115,34 @@ export function createServer(storeOrProvider,{identity:identityProvider=()=>null
         if(!isHostCurrent())inventoryDenied();
         const result=await localModelInventoryAdmin.dispatch({token:header.slice(7),identity,store,action:match[1],data,isHostCurrent});
         if(!isHostCurrent())inventoryDenied();
+        return reply(res,200,result);
+      }
+      // Distinct default-off native QA route. No controller is constructed
+      // from request input, default startup, CLI or remote listener.
+      if(p.startsWith('/api/host/native-model-qa/')){
+        const match=/^\/api\/host\/native-model-qa\/(status|prepare|start|ticket|cancel)$/.exec(req.url);
+        const countHeader=name=>req.rawHeaders.filter((_,i)=>i%2===0&&req.rawHeaders[i].toLowerCase()===name).length;
+        const denied=()=>{throw new Fault(403,'native_model_qa_denied','Verified local native model QA authorization required');};
+        if(!nativeSupports(store))throw new Fault(404,'not_found','Native model QA unavailable');
+        if(m!=='POST'||!match||match[0]!==req.url||!identity?.journalId||
+           req.socket.localAddress!=='127.0.0.1'||req.socket.remoteAddress!=='127.0.0.1'||req.socket.localPort!==identity.port||
+           req.headers.host!==`127.0.0.1:${identity.port}`||req.headers['x-axis-journal-id']!==store.journalId||
+           ['host','authorization','x-axis-journal-id','content-type','content-length'].some(k=>countHeader(k)!==1)||
+           ['origin','sec-fetch-site','proxy-authorization','expect','transfer-encoding'].some(k=>countHeader(k)!==0)||
+           req.headers['content-type']!=='application/json'||!/^([1-9][0-9]{0,3})$/.test(req.headers['content-length']??'')||
+           Number(req.headers['content-length'])>4096)denied();
+        const header=req.headers.authorization;if(typeof header!=='string'||header.length!==50||!header.startsWith('Bearer '))denied();
+        const data=await body(req,{canonical:true}),token=header.slice(7),action=match[1];
+        const isHostCurrent=()=>!nativeClosed&&identityProvider()===identity&&(typeof storeOrProvider==='function'?storeOrProvider():storeOrProvider)===store;
+        const isRequestCurrent=()=>isHostCurrent()&&!req.aborted&&!res.destroyed;
+        if(!isRequestCurrent())denied();
+        const params=nativeGate.authorize({token,identity,store,action,data});
+        const context={token,identity,store,action,params,isHostCurrent,isRequestCurrent};
+        // A lost response is not safe to replay: invalidate that exact
+        // prepared/start/ticket operation before dropping the socket.
+        res.once('close',()=>{if(!res.writableFinished)try{nativeModelController.interrupt(context);}catch{}});
+        const result=await nativeModelController.dispatch(context);
+        if(!isRequestCurrent())denied();
         return reply(res,200,result);
       }
       // Separate default-disconnected local directory metadata surface.
@@ -197,16 +238,17 @@ export function createServer(storeOrProvider,{identity:identityProvider=()=>null
   // Optional local controls release before server drain and remain unavailable
   // to in-flight requests. Directory registration is opt-in; managed model
   // inventory is inert until a separately authenticated explicit refresh.
-  if(directoryProjectAdmin||localModelInventoryAdmin){
-    const closeControls=()=>{closeDirectory();closeInventory();};
+  if(directoryProjectAdmin||localModelInventoryAdmin||nativeModelController){
+    const closeControls=()=>{closeDirectory();closeInventory();closeNative();};
     const closeLocal=server.close.bind(server);
     server.close=(...args)=>{closeControls();return closeLocal(...args);};
     server.once('error',closeControls);
     server.once('close',closeControls);
   }
+  Object.defineProperty(server,'nativeModelClose',{value:()=>nativeClose});
   return server;
 }
-export function start({runtimeDir,port=8788,instanceId,enableEnrollmentV2=false,localModelInventoryAdmin=undefined}){
+export function start({runtimeDir,port=8788,instanceId,enableEnrollmentV2=false,localModelInventoryAdmin=undefined,nativeModelController=null,nativeModelClock=Date.now}){
   if(typeof enableEnrollmentV2!=='boolean')throw new TypeError('Invalid enrollment control configuration');
   // Managed hosts advertise the read-only feature; construction is inert.
   // A test owner may inject a fixture controller or explicitly disable it;
@@ -248,15 +290,16 @@ export function start({runtimeDir,port=8788,instanceId,enableEnrollmentV2=false,
       remoteClose=remoteClose.catch(()=>console.error('Axis remote shutdown could not be confirmed'));
     }
   };
-  const server=createServer(()=>store,{identity:()=>identity,onStopBegin:beginClosing,onStop:()=>server.close(),remoteManager,enableEnrollmentV2,localModelInventoryAdmin:modelInventory});
+  const server=createServer(()=>store,{identity:()=>identity,onStopBegin:beginClosing,onStop:()=>server.close(),remoteManager,enableEnrollmentV2,localModelInventoryAdmin:modelInventory,nativeModelController,nativeModelClock});
   const closeLocal=server.close.bind(server);
   server.close=(...args)=>{beginClosing();return closeLocal(...args);};
   server.on('close',()=>{
     beginClosing();
     const finish=()=>{try{store?.close();}finally{lock?.release();server.emit('axis-closed');}};
-    if(!remoteClose){finish();return;}
-    // Keep SQLite and runtime lock until both owned listeners have drained.
-    remoteClose.finally(finish);
+    const nativeClose=server.nativeModelClose();
+    if(!remoteClose&&!nativeClose){finish();return;}
+    // Keep SQLite and lock until optional owned listeners have drained.
+    Promise.allSettled([remoteClose,nativeClose]).finally(finish);
   });
   // Bind BEFORE touching runtime files; lock BEFORE token/DB migration.
   server.listen(port,'127.0.0.1',()=>{

@@ -16,7 +16,8 @@ import {createNativeModelLaunchManifest} from './native_model_launch_manifest.mj
 import {createContainerModelProtocol,locateOwnContainerSession,readContainerReceipt,writeContainerControl,cleanupContainerSession} from '../../scripts/native-offline-container-receipt.mjs';
 import {MODEL_LIGHT,MODEL_BYTES} from '../../scripts/native-local-model-qa-protocol.mjs';
 
-const hex=x=>typeof x==='string'&&/^[0-9a-f]{64}$/.test(x);
+const hex=x=>typeof x==='string'&&/^[0-9a-f]{64}$/.exec(x)?.[0]===x;
+const uuid=x=>typeof x==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.exec(x)?.[0]===x;
 const exact=(v,keys)=>v&&[Object.prototype,null].includes(Object.getPrototypeOf(v))&&
   Reflect.ownKeys(v).length===keys.length&&keys.every(k=>Object.hasOwn(Object.getOwnPropertyDescriptor(v,k)??{},'value'));
 const deny=code=>{throw Object.assign(Error(code),{code});};
@@ -29,7 +30,8 @@ function syncCall(fn,...args){
 }
 function binding(raw,manifestDigest){
   const ks=['journalId','runtimeId','instanceId','actorId','projectId','sessionId','requestId','approvalId','engineId','modelId','modelDigest','modelBytes','inputDigest','manifestDigest'];
-  if(!exact(raw,ks)||!ks.slice(0,8).every(k=>hex(raw[k]))||raw.engineId!=='llama-cpp-local'||
+  if(!exact(raw,ks)||!['journalId','runtimeId','instanceId','requestId','approvalId'].every(k=>hex(raw[k]))||
+    !((raw.actorId==='host-admin'&&uuid(raw.projectId)&&uuid(raw.sessionId))||[raw.actorId,raw.projectId,raw.sessionId].every(hex))||raw.engineId!=='llama-cpp-local'||
     raw.modelId!=='qwen2.5-coder:0.5b-instruct-q4_k_m'||raw.modelDigest!==MODEL_LIGHT||raw.modelBytes!==MODEL_BYTES||
     raw.inputDigest!==fixedInput||raw.manifestDigest!==manifestDigest)deny('native_scope');
   return Object.freeze(Object.fromEntries(ks.map(k=>[k,raw[k]])));
