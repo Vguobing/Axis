@@ -7,6 +7,7 @@ import 'package:crypto/crypto.dart';
 
 import 'remote_contract.dart';
 import 'local_model_inventory.dart';
+import 'native_model_qa.dart';
 import 'remote_admin_v2.dart';
 import 'remote_device_list_v2.dart';
 
@@ -143,6 +144,10 @@ class AxisApi {
   String? _verifiedRuntimeId, _verifiedJournalId, _verifiedInstanceId;
   String? _remoteCapabilityInstance;
   String? _inventoryCapabilityInstance;
+  String? _nativeQACapabilityInstance;
+  HttpClient? _nativeQAClient;
+  int _nativeQAGeneration = 0;
+  bool _nativeQABusy = false;
   HttpClient? _inventoryClient;
   int _inventoryGeneration = 0;
   bool _inventoryBusy = false;
@@ -278,6 +283,10 @@ class AxisApi {
           )
           ? verified.instance
           : null;
+      _nativeQACapabilityInstance =
+          (health['capabilities'] as List? ?? []).contains('native-model-qa-v1')
+          ? verified.instance
+          : null;
     }
   }
 
@@ -408,6 +417,8 @@ class AxisApi {
       _remoteControlAdvertised = null;
       _inventoryCapabilityInstance = null;
       cancelLocalModelInventory();
+      _nativeQACapabilityInstance = null;
+      cancelNativeQARequests();
     }
     _verifiedRuntimeId = expectedRuntime;
     _verifiedInstanceId = instance;
@@ -1182,8 +1193,146 @@ class AxisApi {
     }
   }
 
+  NativeQAHostScope? get nativeQAHostScope {
+    final token = _token,
+        runtime = _verifiedRuntimeId,
+        instance = _verifiedInstanceId,
+        journal = _verifiedJournalId;
+    if (!_managedProofRequired ||
+        token == null ||
+        runtime == null ||
+        instance == null ||
+        journal == null ||
+        _nativeQACapabilityInstance != instance) {
+      return null;
+    }
+    return (
+      runtimeId: runtime,
+      instanceId: instance,
+      port: base.port,
+      journalId: journal,
+    );
+  }
+
+  void cancelNativeQARequests() {
+    _nativeQAGeneration++;
+    _nativeQAClient?.close(force: true);
+    _nativeQAClient = null;
+  }
+
+  // Explicit scoped fixed QA only, not a general AI execution endpoint.
+  // Fresh anonymous health + identity proofs, no bearer to unverified host.
+  Future<NativeQAResponse> nativeQA(
+    NativeQAAction action,
+    NativeQABinding binding, {
+    required bool Function() scopeCurrent,
+    bool confirmed = false,
+  }) async {
+    final token = _token, scope = nativeQAHostScope;
+    if (scope == null ||
+        scope != binding.host ||
+        token == null ||
+        !scopeCurrent() ||
+        (action != NativeQAAction.status && !confirmed) ||
+        _nativeQABusy) {
+      throw const AxisApiError(
+        403,
+        'native_model_qa_denied',
+        'Verified explicit native QA scope required.',
+      );
+    }
+    _nativeQABusy = true;
+    final generation = _nativeQAGeneration;
+    bool current() =>
+        _nativeQAGeneration == generation &&
+        nativeQAHostScope == scope &&
+        _token == token &&
+        scopeCurrent();
+    HttpClient? direct;
+    try {
+      direct = _newRemoteDirectClient();
+      _nativeQAClient = direct;
+      final health = await _remoteV2PublicJson(
+        direct,
+        base.resolve('/api/health'),
+      );
+      if (!current() ||
+          health['capabilities'] is! List ||
+          !(health['capabilities'] as List).contains('native-model-qa-v1') ||
+          !(health['capabilities'] as List).contains('journal-proof-v1')) {
+        throw const FormatException('No native QA capability');
+      }
+      final identity = await _verifyAdminHost(
+        token,
+        health,
+        proofClient: direct,
+      );
+      if (!current() ||
+          identity.runtime != scope.runtimeId ||
+          identity.instance != scope.instanceId ||
+          identity.journal != scope.journalId) {
+        throw const FormatException('Scope changed');
+      }
+      direct.close(force: true);
+      final data = utf8.encode(
+        jsonEncode(
+          binding.signed(
+            action,
+            token,
+            _remoteNonce(),
+            DateTime.now().millisecondsSinceEpoch,
+          ),
+        ),
+      );
+      direct = _newRemoteDirectClient();
+      _nativeQAClient = direct;
+      final request = await direct
+          .postUrl(base.resolve('/api/host/native-model-qa/${action.name}'))
+          .timeout(const Duration(seconds: 5));
+      if (!current()) {
+        request.abort();
+        throw const FormatException('Scope changed');
+      }
+      request.followRedirects = false;
+      request.persistentConnection = false;
+      request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
+      request.headers.set('X-Axis-Journal-Id', scope.journalId);
+      request.headers.set(HttpHeaders.contentTypeHeader, 'application/json');
+      request.contentLength = data.length;
+      request.add(data);
+      final response = await request.close().timeout(
+        const Duration(seconds: 10),
+      );
+      if (!current() || response.statusCode != 200) {
+        throw const FormatException('Native QA unavailable');
+      }
+      final bytes = await _remoteResponseBytes(
+        response,
+        maxBytes: 8192,
+      ).timeout(const Duration(seconds: 5));
+      final text = utf8.decode(bytes), raw = jsonDecode(text);
+      if (!current() || raw is! Json || jsonEncode(raw) != text) {
+        throw const FormatException('Native QA scope changed');
+      }
+      return NativeQAResponse.parse(raw, binding, action);
+    } catch (_) {
+      // No transparent replay: unknown after a possibly received mutation.
+      throw const AxisApiError(
+        503,
+        'native_model_qa_unknown',
+        'Native QA outcome could not be confirmed. Inspect the original request.',
+      );
+    } finally {
+      direct?.close(force: true);
+      if (identical(_nativeQAClient, direct)) _nativeQAClient = null;
+      _nativeQABusy = false;
+    }
+  }
+
   void close() {
     cancelLocalModelInventory();
+    cancelNativeQARequests();
+    _nativeQACapabilityInstance = null;
     _inventoryCapabilityInstance = null;
     _token = null;
     _managedProofRequired = false;

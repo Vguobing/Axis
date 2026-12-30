@@ -1,6 +1,6 @@
 # 天枢 Axis · 接手入口（持续更新）
 
-**最后独立验收快照：2026-12-30 16:52 CST。** 当前分支 main；已验证源码基线包含本次UI提交（用 `git log -1` 确认实际版本）。公开开发预览标签为 `v0.0.0001`，并非正式产品发行。本文只是快照和阅读索引，不替代 Git、测试或真实设备证据；后续更新本页时用最新确认事实替换状态表，历史只追加到工作日志。
+**最后独立验收快照：2026-12-30 16:59 CST。** 当前分支 main；已验证源码基线包含本次UI提交（用 `git log -1` 确认实际版本）。公开开发预览标签为 `v0.0.0001`，并非正式产品发行。本文只是快照和阅读索引，不替代 Git、测试或真实设备证据；后续更新本页时用最新确认事实替换状态表，历史只追加到工作日志。
 
 ## 1. 产品是什么、做到什么才算完成
 
@@ -34,9 +34,9 @@
 | 板块 | 已证实 | 仍需完成 |
 |---|---|---|
 | Mac/iPhone V1 | 真实实体手机原有授权恢复、完整型号、同 LAN 双向演练、拒绝0/批准1、重连同 actor 历史。 | 真实同会话模型结果、持续体验、撤销及24小时以上续期；保留已有设备，不能按同名合并。 |
-| 桌面 UI | 三轮色阶、弹性两/三栏与安全会话 Markdown；首次空栏按需收起，不覆盖保存偏好。全量 Flutter 321/321；Mac 新 UI 包 staging 真实验签，未安装；用户重新打开原版本。 | Shift+回车与用量栏源码157相关测试/静态检查通过，实际键盘和安装仍待验收；合并构建后等用户退出，备份再换客户端；主机更新另行计划。 |
+| 桌面 UI | 三轮色阶、弹性两/三栏与安全会话 Markdown；首次空栏按需收起，不覆盖保存偏好。最新全量 Flutter 341/341；新综合Mac Debug构建成功，上一轮包staging已验签，尚未安装；用户目前旧版。 | Shift+回车与用量栏157相关测试及完整综合构建已过，实际键盘和安装仍待验；等用户正常退出，备份再换客户端；主机更新另行计划。 |
 | 本地引擎 | 真实独立 Qwen 0.5B 两次生成；第二次 10 tokens、EOG、UTF8 有效、包含42、五项探测零额外流量。严格仅42仍失败。 | 真实 Axis 同一权威 journal 内的授权→生成→持久化→手机恢复；不要降低答案标准，不自动重试或发布未经验证正文。 |
-| 原生模型监督 | 独立回执/启动票据，与真实临时 managed host HTTP gate 接线（默认 off）；Mac 固定 launcher standalone SDK/合成验证通过，未注册实际目标。 | 可信独立 native verifier、实际 Runner channel 和明确用户操作、真实隔离部署与端到端；生产运行库无启用/迁移。 |
+| 原生模型监督 | 独立回执/启动票据，与真实临时 managed host HTTP gate 接线（默认 off）；Mac固定launcher与默认关闭channel已编入实际Runner目标，Dart/临时HTTP验证、综合候选成功；Main native verifier明确nil。 | 可信独立native verifier/明确测试凭据及scope、用户操作、真实隔离部署与端到端；生产运行库无启用/迁移。 |
 | 模型账号/额度 | 本机目录真实读取4列出/3候选，UI源码真实状态栏；DeepSeek 官方余额契约、多账户注册、native 私有 vault/安全输入均隔离测试通过；typed用量栏生产仅已验证本机目录，外部状态合成fixture明确标记。 | 真实签名group、可信IPC、真实账户登录与合法只读余额接口、其他provider；不得读取已登录 CLI 密钥，未确认余额和 token 用量必须未知。 |
 | 项目目录/导出 | 项目 metadata 独立验证；真实独立原生 PowerBox 目录合成保存成功。 | 生产导出 gate 默认 off，实际项目目录权限/ACL/引擎 cwd/文件授权仍未接。 |
 | 长期身份/WAN | V2独立协议、Keychain/SDK与隔离回归；异网出站 relay 隔离验证。 | 正式 V2 持久身份/安全迁移，真实异网蜂窝、可信部署与运维；LAN 不是异网验收。 |
@@ -44,7 +44,7 @@
 
 ## 5. 当前并行工作与下一个真实关卡
 
-- **主机/本地引擎**：优先做可信、默认关闭的 Dart + native 受限启动通道；真实主机授权必须与原演练审批隔离。连接已验的真实临时 managed host/HMAC 到明确 native 选择，再以独立测试 journal 接可靠真实结果。依据 [监督](services/host/NATIVE_MODEL_SUPERVISOR.md)、[原生启动](services/host/NATIVE_MODEL_MAC_LAUNCHER.md)、[回执](services/host/NATIVE_INFERENCE_RECEIPT_FIXTURE.md)、[实际轻量测试](services/host/native/LOCAL_MODEL_QA.md)。
+- **主机/本地引擎**：默认关闭的Dart/native受限启动已接实际目标；优先独立可信验证、明确测试凭据授权及真实端到端；真实主机授权必须与原演练审批隔离。连接已验的真实临时 managed host/HMAC 到明确 native 选择，再以独立测试 journal 接可靠真实结果。依据 [监督](services/host/NATIVE_MODEL_SUPERVISOR.md)、[原生启动](services/host/NATIVE_MODEL_MAC_LAUNCHER.md)、[回执](services/host/NATIVE_INFERENCE_RECEIPT_FIXTURE.md)、[实际轻量测试](services/host/native/LOCAL_MODEL_QA.md)。
 - **账号与用量**：先合法单个 provider（DeepSeek）原生安全输入、单独真实授权、余额来源/币种/时效；后续按 provider 官方能力扩展。依据 [模型账户和用量](docs/MODEL-ACCOUNTS-USAGE.md)、[账户台账](docs/PROVIDER-ACCOUNT-REGISTRY-CONTRACT.md)、[私有凭据](docs/DEEPSEEK-NATIVE-CREDENTIAL-CONTRACT.md)、[安全输入](docs/DEEPSEEK-SECURE-ENTRY-CONTRACT.md)。当前不允许任何实际账户读取。
 - **UI/UX**：专职持续迭代。用户要求 Shift+Return 发送，同时保留 Cmd+Return 和普通 Return 换行、IME 安全；Gravitas 本地发布文档未确认其真实绑定；按用户习惯实现并通过合成回归，实际Mac键盘待验。Orca 风格底栏区别本机目录、正式运行、金额、时间窗口、未知、失效；当前会话实际路由独立于查看额度，不能自动切换。
 - **发布合规与协议（待办）**： [RELEASE-COMPLIANCE-TODO](docs/RELEASE-COMPLIANCE-TODO.md)，根 LICENSE 由所有者决定，第三方来源/模型/素材/依赖/SBOM、服务商条款、用户与隐私协议和发行签名逐一核查。
@@ -52,7 +52,7 @@
 
 ## 6. 可复查验证
 
-本轮前后证据分别写在 work-log：截止 23b1684 Node 全量 309 PASS、3 已明示 SKIP；截止 0ea05a1 Flutter 全量 321 PASS，analyze clean，后续独立 native launcher 15/15 与 secure entry/vault 8 组通过（不是后一版全量合并验收）。健康状态和构建都不是实机发行通过。
+本轮前后证据分别写在 work-log：16:59 综合 `scripts/verify.sh` exit0，Node 310 PASS、3明示SKIP，Flutter 341 PASS、静态分析无问题、28原生脚本成功（651普通项），实际Mac Debug候选构建成功。此前真实设备/本地轻量生成单独记录；健康状态、合成测试和构建都不是实机发行通过。
 
 - 完整可复现套件：`./scripts/verify.sh`（测试用私有临时目录与回环，现时系统版本/缓存须确认）。
 - Node 单测：`node --test tests/*.test.mjs`。

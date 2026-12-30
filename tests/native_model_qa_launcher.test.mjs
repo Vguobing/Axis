@@ -15,7 +15,7 @@ test('native Swift SDK launcher: actual signed stub manifest and fake opener, no
   t.after(async()=>{await new Promise(r=>server.close(r));rmSync(socketRoot,{recursive:true,force:true});});
   writeFileSync(join(i.root,'test-manifest.json'),JSON.stringify(i),{mode:0o600});
   const executable=join(i.root,'swift-launcher-unit-test');
-  command('/usr/bin/xcrun',['swiftc','-parse-as-library','-warnings-as-errors','apps/axis_client/macos/Runner/AxisNativeModelQALauncher.swift',
+  command('/usr/bin/xcrun',['swiftc','-parse-as-library','-warnings-as-errors','-D','AXIS_NATIVE_QA_CHANNEL_TEST','apps/axis_client/macos/Runner/AxisNativeModelQALauncher.swift','apps/axis_client/macos/Runner/AxisNativeModelQAChannel.swift',
     'tests/native-model-qa-launcher-test.swift','-o',executable]);
   const result=spawnSync(executable,[i.root,socket],{encoding:'utf8',timeout:10000});
   assert.equal(result.status,0,(result.stderr??'').split('\n').slice(0,3).join('\n'));

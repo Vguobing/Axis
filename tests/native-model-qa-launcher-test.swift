@@ -6,6 +6,7 @@ import Darwin
 
 @main struct NativeModelQALauncherTest {
     @MainActor static func main() throws {
+        precondition(AxisNativeQAChannelConfig.load(bundle:.main)==nil)
         let argv=CommandLine.arguments
         precondition(argv.count==3)
         let root=argv[1],socket=argv[2]

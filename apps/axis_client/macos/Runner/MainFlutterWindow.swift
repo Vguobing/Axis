@@ -761,6 +761,7 @@ struct AxisAppearancePreferences {
 class MainFlutterWindow: NSWindow {
   private var pairingQRChannel: FlutterMethodChannel?
   private var conversationExportChannel: AxisConversationExportChannel?
+  private var nativeModelQAChannel: AxisNativeModelQAChannel?
   private var credentialChannel: FlutterMethodChannel?
   private var workspaceLayoutChannel: FlutterMethodChannel?
   private var appearanceChannel: FlutterMethodChannel?
@@ -846,6 +847,8 @@ class MainFlutterWindow: NSWindow {
     // configuration enables export. No panel or file read occurs here.
     conversationExportChannel = AxisConversationExportChannel(
       window: self, messenger: flutterViewController.engine.binaryMessenger)
+    // Dormant by design: no native fixture verifier/token authority wired.
+    nativeModelQAChannel = AxisNativeModelQAChannel(window: self, messenger: flutterViewController.engine.binaryMessenger)
 
     // Explicit invocation only; no clipboard, files, network, cache or
     // diagnostics that could persist an invitation. Flutter owns visibility.
