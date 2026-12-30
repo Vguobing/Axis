@@ -39,3 +39,7 @@ Orca 本地 MIT 源码 revision 392dfc48：relay-e2ee-link（外层 relay creden
 独立 `services/relay/local_splice.mjs` + `tests/relay_local_splice.test.mjs`。执行 `node --test tests/relay_local_splice.test.mjs`，5/5 通过（独立 Agent 与负责人分别运行）。三方角色当前同一 Node 测试进程内，以 ephemeral 回环 socket/TLS 分离（**不是三独立进程或真实异网**）：模拟 Mac 通过外层固定证书 TLS 出站注册并逐流附着，模拟手机向 relay 发明确局部路由 selector 后打开内层标准 TLS 与精确 host pin；relay 仅 splice 密文字节，测试内层收发合成正文、relay 观察字节不含原正文或回执。错 host ID、外层凭据、内层 pin/证书、异 host 抢占有效票据、重复票据、容量/待连接期限、控制连接中断均拒绝或关闭。
 
 复盘限制：显式 selector 与两个本地端口不是生产 DNS/SNI/443，合成 secret 预置不是真实账号和证书管理；仅回环 TLS、单进程内存路由（不能证明隔离进程无法访问 host key），未验证真实代理/VPN/NAT、限流/并发所有边缘、长连接保活、跨进程故障、真实 journal 请求幂等或 Flutter/iOS 原生接入。绝不把测试捕获密文字节的 hook 接入真实日志；实际中继必须隔离密钥进程、限制握手/流速/缓存与托管元数据。下一步：独立进程验证、路由协议/身份与 key rotation 显式契约、真实 journal 与审批的失联回归；真实部署/域名/成本另行决定。
+
+### 11:16 隔离进程技术证明
+
+新增 tests/relay_process_fixture.mjs、tests/relay_process_isolation.test.mjs，原先单进程5项加跨进程5项，根独立合计10/10 PASS。独立子进程分别接收仅自身需要的合成证书/密钥（临时生成文件在子进程启动前清理）：relay 外层 TLS 私钥和路由凭据，host 内层 TLS 私钥及外层公开信任，phone 内层公开证书/pin；合成正文在 phone 进程内部生成，仅交换 SHA256 摘要与验证结果、计数，不向 relay 或测试 IPC 输出正文。测试错 route/secret/内层 CA/pin、kill relay 或 host 后断开且不重连、不重放、明确重新注册不恢复旧动作，真实接收但丢回执后旧手机不自动重试。只是信任进程边界，并非对同 OS 用户恶意进程隔离或真实公网/443/SNI/Flutter/SQLite exactly-once 认证；relay restart 使用新的临时端口，same-port fault 尚待测。
