@@ -31,6 +31,9 @@
 - **风险未清零**：旧版本本机 host 不识别 remote 前缀和 scope metadata，若未来有真实远端设备，降级之前先显式撤销这些设备，永不将旧 host 暴露到网络；完整复制同一库、同一管理员、同一证书和地址与日志 ID 本质同一 scope，不能据此识别原样克隆/回滚。后续证书/密钥生命周期、限流/最大连接数、私有接口 OS 绑定、真实客户端和真实手机仍独立关卡。本轮无真实 LAN 运行。
 - 打包风险被实际捕获：`store.mjs` 新依赖 remote_pairing，显式 Mac helper 复制清单增加该模块；未将 bridge/transport 进入生产 helper，避免虚报支持远端服务。临时生成 App 副本重新签名、strict verify、仅 import 实际打包 host，确认未创建 runtime；真实已安装 M2.6 应用不变。
 
+## 2026-12-30 复核：旧 Dart 阻断与当前 iOS 路线分开
+当前正式 V1 客户端 `RemoteAxisHome`/`RemoteSession` 使用 `NativeRemoteWire` → `AxisRemoteChannelSession` → `AxisPinnedRemoteTransport.swift`，没有旧 Dart io fallback。源码守卫 `tests/remote_production_transport_boundary.test.mjs` 防止 shipped lib 引入旧 `remote_transport.dart` / `remote_der.dart`；旧 Dart 两条 default SKIP 仍保留明确失败证据。原生四项真实 loopback stall 测试复测 4/4（1/3/0/3ms 释放、进程仍活 1610–1712ms），执行 iOS Swift 源于 macOS CLI，不是 iPhone。原生现有取消、pin、scope、无自动重发机制不作降级；最终真实 iOS运行时代码在 timeout、主动close/后台、切网、迟到结果、已有请求权威恢复及实际信任/网络权限条件下仍须单独验收。以下各节保持原历史证据及当时状态，不能当作当前接线状态。
+
 ## M3d-1 Dart 技术证据与生产阻断（20:24 CST）
 - 独立 `remote_transport.dart` / `remote_der.dart`：严格 RFC1918 canonical HTTPS 字面地址/v1邀请/remote-UUID/时间与大小边界、严格 DER IP SAN（非 CN fallback）+ leaf exact SHA-256 + 日期；第一次 TLS-only discovery 不发送 HTTP 或秘密，获取公开 DER；其后每次以私有信任锚正常 TLS 并在 socket 返回 HttpClient 前再次验证精确 peer，关闭代理/重定向/连接池，不回退明文。Mac 实际 Dart `SecurityContext` 私有 anchor 接受 PEM，iOS SDK声明单 DER；真实 iOS 私有 anchor/SAN 未测试。Mac 合成证书明确 `serverAuth` EKU + IP SAN，缺 EKU 被正常 Apple trust 拒绝；生产证书必须满足实际系统策略。
 - 公共 identity 验后才允许 pair/token，严格绑定 scope 和 remote actor+同 token 并要求认证 state 确认再允许 mutation/recovery；拒绝更换 actor/token、过期/重复配对、提前 mutation，冻结请求 payload 在异步 identity 验证前，避免异步间 caller mutable map 改变意图；错误身份/401/403/409 断开不自动重发。身份 GET 与之后 secret POST 为分别验证的 TLS 连接，仍非同连接内原子 journal proof；生产 scope/cert/监听器必须稳定，server 保留前置 scope/actor/journal/凭据绑定 gate。

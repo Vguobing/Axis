@@ -56,13 +56,18 @@ body 最多2000字符，允许正常换行、不允许空消息或非文本类�
 - `POST /api/remote/pair` 成功 201 `{device,token}`；`device.id=remote-<canonical lowercase UUID>`、role=approver，令牌 24h，SQLite 仅 token hash；`axis_metadata['remote_scope:'+device.id] = SHA256(JSON.stringify(['axis/remote-device-scope/v1',runtimeId,journalId,tlsFingerprint,endpoint]))` 与设备发行同事务。旧 `/api/pair` UUID 和 token 不能远端使用，remote token 也不可走正常本机 HTTP。严格 tuple 不匹配、缺/损 scope、失效/撤销、重放拒绝；失去发行响应或插入失败会烧掉邀请，不自动重发/再注册（用户显式重置/撤销）。
 - 远端只允许 GET `/api/health`, `/api/remote/identity`, `/api/state`（可选严格 sessionId）、POST `/api/remote/pair`, `/api/sessions/{id}/messages`, `/api/actions/{id}/decisions`, `/api/recovery/lookup`。公开 health、identity 和 remote pair 请求不带 bearer；state 和业务/回执要求 remote approver bearer 与精确 `X-Axis-Journal-Id`。主机停止、设备管理、管理员、旧配对、创建项目/审批禁止。body/response 有界，已知拒绝保留精确业务 HTTP 状态，未知错误500，拒绝在提交之前判定；恢复沿用同一 actor/key/目标/摘要和 SQLite终态，不盲目重发。正式 throttle/证书与接口生命周期、真实客户端存储/配对和手机验收见 ADR0008，不意味现有 app 可远端连接。
 
-### M3d-1 隔离 Dart 客户端限制
-`remote_transport.dart`/`remote_der.dart` 目前未被正式客户端引用。精确 RemoteScope/RemoteInvitation、public identity、远端 actor+same token 与已确认 state、冻结 payload 的模型与 TLS 白名单经过实际 Mac Dart/Node fixture 验证；错误 pin/SAN/expiry/换证行为 fail closed。但底层停滞 TCP/TLS 的连接取消尚存在可重现缺陷：默认测试两项明确 SKIP，启用 `AXIS_VERIFY_STALLED_TLS=1` 严格重现失败。禁用正式 iOS 远端传输/真实监听，直到原生取消、信任与 iOS实际验收全部通过。见 ADR0008。
+### 当前生产远端传输选择与取消验收（2026-12-30 独立复核）
+- 当前 iPhone 入口是 `RemoteAxisHome` → `RemoteSession` → `NativeRemoteWire` → iOS `axis/remote-transport` / `AxisRemoteChannelSession` → `AxisPinnedRemoteTransport.swift`（V1）。V2 独立 enrollment 和 authenticated-read 也复用该 Swift transport，不代表 V2 已正式启用。旧 `remote_transport.dart` / `remote_der.dart` 不在产品远端入口或其依赖图；仅保留合成试验及失败复现。`tests/remote_production_transport_boundary.test.mjs` 在普通 Node 回归中检查 app library 的旧依赖及实际 native 默认链路。
+- 当前原生取消复测 `node --test --test-name-pattern='TLS stall' tests/native-remote-transport.test.mjs`：4/4，初始及公开 identity 后新的 TLS 握手各测 deadline/close，真实临时回环对端在 1/3/0/3ms 关闭；测试进程仍存活 1610–1712ms，无敏感 HTTP。执行的是 iOS Swift 源码在 **macOS CLI** 的 URLSession/Security，非 iPhone/iOS runtime。原生每次请求保持既有 exact pin、身份与期限门，关闭摘除旧 handle/epoch，不自动重发；超时仍不能证明已发变更未提交。
+- 旧 Dart SecureSocket 的两条默认 SKIP 是真实已知 FD 取消失败，不能标记 PASS，亦不能为测试或生产重新启用它。真实 iPhone最终候选仍须独立验收实际 iOS 超时、关闭/后台取消、断网与恢复、旧 handle/迟到回包无效、原键查证不重送，以及实际信任、本地网络权限与系统网络/代理变化；已有真实 V1 基础连接/A0/B1 不证明所有这些边界。
 
-### M3d-2 原生 Apple 传输技术门（仅隔离证明）
-独立 `AxisPinnedRemoteTransport.swift` 在实际 Mac native URLSession fixture 中通过11项真实 TLS、同日志角色/消息/审批、拒绝换证与代理、无重放；四个停滞 TLS 握手取消时对端在1–8ms内实际释放连接且测试进程继续存活。旧 Dart SecureSocket 取消用例保持真实 FAIL/默认 SKIP。该原生 primitive未注册 Flutter bridge/未加入正式 target：高层仍需强制 identity/actor/token gate、原始请求键及 payload 绑定、安全存储/epoch、真实 iOS运行验收，禁止把本次 Mac 原生技术证明当成 iPhone已连接或允许实际 LAN 监听。
+### M3d-1 隔离 Dart 客户端限制（历史记录）
+`remote_transport.dart`/`remote_der.dart` 目前未被正式客户端引用。精确 RemoteScope/RemoteInvitation、public identity、远端 actor+same token 与已确认 state、冻结 payload 的模型与 TLS 白名单经过实际 Mac Dart/Node fixture 验证；错误 pin/SAN/expiry/换证行为 fail closed。但底层停滞 TCP/TLS 的连接取消尚存在可重现缺陷：默认测试两项明确 SKIP，启用 `AXIS_VERIFY_STALLED_TLS=1` 严格重现失败。旧 Dart 路线继续禁止在正式 iOS 远端传输中使用；随后采用独立 Swift transport（见上方当前状态），其真实 iOS验收仍为发行门。见 ADR0008。
 
-### M3d-3 iOS 原生 wire 与独立会话门（已编入模拟器包，未启用）
+### M3d-2 原生 Apple 传输技术门（当时仅隔离证明）
+独立 `AxisPinnedRemoteTransport.swift` 在实际 Mac native URLSession fixture 中通过11项真实 TLS、同日志角色/消息/审批、拒绝换证与代理、无重放；四个停滞 TLS 握手取消时对端在1–8ms内实际释放连接且测试进程继续存活。旧 Dart SecureSocket 取消用例保持真实 FAIL/默认 SKIP。该阶段原生 primitive 尚未注册 Flutter bridge/未加入正式 target；其后已接入（见当前状态）。高层仍需强制 identity/actor/token gate、原始请求键及 payload 绑定、安全存储/epoch、真实 iOS运行验收，禁止把本次 Mac 原生技术证明当成 iPhone已连接或允许实际 LAN 监听。
+
+### M3d-3 iOS 原生 wire 与独立会话门（历史阶段，当前见上）
 - `axis/remote-transport` 原生 Flutter MethodChannel：`open` 精确 `{scope:{endpoint,tlsFingerprint,runtimeId,journalId}}` 返回 `{handle}`（随机小写 UUID）；`request` 精确 `{handle,method,path,body,bearer,timeoutMs}`，body 为 `Uint8List` 或 null、bearer canonical 32-byte base64url 或 null、整数 1–30000ms、返回 `{status,body:Uint8List}`；`close` 精确 `{handle}` 返回 null。白名单及固定原点、防代理/重定向/重发、响应上限和 TLS 校验仍由 Swift transport 双重执行。不允许实际通道使用合成 loopback。原生通道仅服务可信 app 内部，不是任意脚本/插件网络 API。
 - iOS `AxisRemoteChannelSession` 主线程隔离持有单 scope/单 handle/单飞请求，关闭先摘除当前 ownership 再取消传输及完成等待；旧 handle/epoch、迟到结果、第二条请求拒绝。engine reinitialization dispose 原实例；仅固定错误标签，不带 token/body/原生错误原文。注册/打开 scope 本身无网络请求。
 - Dart `remote_contract.dart` 纯 scope/invitation 类型共用，旧不可可靠取消的 Dart io 实验仍保留及 re-export 兼容；新 `NativeRemoteWire` 与 `RemoteSession` 不 import 旧网络实现。每条 sensitive pair/state/业务/回执前独立公开 identity 校验；identity 和 pair 成功回包按当前 host 紧凑 JSON.stringify 规范拒绝重复 key。pair exact 201、approver、canonical UUID、same name、24h 到期、no revoked、canonical token，首个认证 state 还需精确 actor/id/role 和快照类型。restore 需要原已知 actor/token；令牌和角色绑定后调用方不再逐请求传 token，管理员路由不存在。时钟不一致导致 pair createdAt 未来时 fail closed，未来不得在 UI 误称配对成功。
