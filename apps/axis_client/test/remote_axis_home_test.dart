@@ -41,6 +41,7 @@ Future<void> _capture(WidgetTester tester) async {
 final class _Credentials implements RemoteCredentialsStore {
   RemoteCredentialRecord? record;
   int loads = 0, saves = 0, forgets = 0;
+  bool failSave = false;
   @override
   Future<RemoteCredentialRecord?> load() async {
     loads++;
@@ -50,6 +51,7 @@ final class _Credentials implements RemoteCredentialsStore {
   @override
   Future<void> save(RemoteCredentialRecord record) async {
     saves++;
+    if (failSave) throw const RemoteCredentialException('storage_denied');
     this.record = record;
   }
 
@@ -497,6 +499,47 @@ void main() {
       await tester.pumpAndSettle();
       expect(fixture.credentials.loads, 1);
       expect(find.byKey(const ValueKey('composer')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'pair accepted but uncertain credential save offers exact temporary reconnect, without re-pair or re-save',
+    (tester) async {
+      final fixture = _Fixture();
+      fixture.credentials.failSave = true;
+      await fixture.pump(tester);
+      await tester.enterText(
+        find.byKey(const ValueKey('remote-invitation')),
+        _inviteText,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('remote-remember')));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.byKey(const ValueKey('remote-pair')));
+      await tester.tap(find.byKey(const ValueKey('remote-pair')));
+      await tester.pumpAndSettle();
+      expect(fixture.credentials.saves, 1);
+      expect(fixture.credentials.forgets, 0);
+      expect(
+        fixture.wire.calls.where((c) => c.path == f.pairPath),
+        hasLength(1),
+      );
+      expect(find.textContaining('Mac 已接受配对'), findsOneWidget);
+      expect(find.textContaining('不需要再次扫码'), findsOneWidget);
+      final reconnect = find.byKey(const ValueKey('remote-restore-temporary'));
+      expect(reconnect, findsOneWidget);
+      await tester.ensureVisible(reconnect);
+      await tester.tap(reconnect);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('composer')), findsOneWidget);
+      expect(fixture.credentials.saves, 1);
+      expect(fixture.credentials.loads, 0);
+      expect(fixture.credentials.forgets, 0);
+      expect(
+        fixture.wire.calls.where((c) => c.path == f.pairPath),
+        hasLength(1),
+      );
       expect(tester.takeException(), isNull);
     },
   );

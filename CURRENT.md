@@ -182,3 +182,8 @@
 - 39项 Flutter 相关回归通过（3新增覆盖第二次身份预检、POST不确定、已配对但同步失败），静态分析无问题；12项独立真实 Apple TLS 合成回环全部通过（包含失联/取消迅速关闭、错 pin/SAN/EKU、数据不重放），原生 channel/scope脚本通过。待重新编译签名与实体 iPhone 更新；扫码已验，配对及真实同步未验。
 
 - 09:53 补充：用新只读等待策略的同一 Swift 实现临时诊断副本访问实际已授权 Mac 私网身份 GET，看到 TLS challenge、pin 和系统信任通过，HTTP 响应及一次交易，无敏感内容输出，精确 identity 验证通过；与此前 Mac Swift deadline 不同，但不能仅凭前后两次断定原因。实际新 iOS Release/Xcode 原签名/strict/原 profile 和 entitlement/bundle 检查通过，同一有线 iPhone 原位安装并核实应用清单；原版保留。待用户明确确认本地网络权限与真实配对。
+
+## 2026-12-30 10:36 CST · 实体手机配对通过，持久授权待复验 / 最新
+- 用户报告扫码后配对成功、无法确认授权保存；真实 Mac 可信管理状态确认新增有效设备1台，私网 listener active。该提示在201及初次认证 state 接受后才出现；未证明钥匙串保存或实际双向会话。指定无害演练会话 Mac 测试标记已确认入日志一次，未调用 AI，等待手机看见及回复。保留现场，不重配、不撤销、不退出当前设备。
+- 发现 Security.framework generic password 查询 MatchLimitAll 与 ReturnData 组合不受支持，合成 mock 原来放行。修复为只枚举安全属性，再 MatchLimitOne 本机非同步精确读取属性/数据/持久引用，前后校验唯一同安全属性、access group/可用日期；禁止覆盖或自动清除。显式返回 sync=false 仍必须验证，真实 iPhone Keychain 返回形状及错误码未核实。新增 failure/冲突/已提交但 readback 失败/迟到重复等合成回归；原生3套 PASS、真实 iPhoneOS ARM64 SDK 类型检查 PASS、23 Dart/Flutter 相关用例 PASS、analyze 无问题。用户指导：前台点击「重新连接（本次授权）」复用原 actor，不重扫。修复尚未安装到正在使用的手机。
+- 正式异网要求已按用户确认纳入 ADR0009/路线/发布门槛（f3cdd5b）；本次局域网成功不表示蜂窝网络、中继或外出连接已实现。

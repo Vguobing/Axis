@@ -555,8 +555,8 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
             await _failed(
               epoch,
               message: tr(
-                '配对成功，但无法确认授权保存情况。',
-                'Paired, but saving authorization could not be confirmed.',
+                'Mac 已接受配对，但尚未确认授权已保存。请保持应用在前台，点击「重新连接（本次授权）」继续；不需要再次扫码。',
+                'Mac accepted pairing, but authorization storage is unconfirmed. Keep the app open and choose “Reconnect this authorization”; do not scan again.',
               ),
             );
           }

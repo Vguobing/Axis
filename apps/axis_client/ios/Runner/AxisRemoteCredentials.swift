@@ -178,10 +178,15 @@ final class AxisRemoteCredentialStore: @unchecked Sendable {
     static let service = "com.axis.local.axisClient.remote-credentials.v1"
     static let account = "remote-approver"
 
+    private struct Metadata: Equatable {
+        let accessGroup: String?
+        let creationDate: Date?
+        let modificationDate: Date?
+    }
     private struct Item: Equatable {
         let data: Data
         let persistentRef: Data
-        let accessGroup: String?
+        let metadata: Metadata
     }
     private let api: any AxisRemoteCredentialKeychainAPI
     private let clock: () -> Int64
@@ -199,11 +204,12 @@ final class AxisRemoteCredentialStore: @unchecked Sendable {
         return context
     }
 
-    private func selector(synchronizable: Any) -> [String: Any] {
+    private func selector() -> [String: Any] {
+        // Omitting kSecAttrSynchronizable selects only non-synchronizable
+        // items (Security/SecItem.h). Use sync-any only on metadata searches.
         [kSecClass as String: kSecClassGenericPassword,
          kSecAttrService as String: Self.service,
          kSecAttrAccount as String: Self.account,
-         kSecAttrSynchronizable as String: synchronizable,
          kSecUseAuthenticationContext as String: noninteractiveContext()]
     }
 
@@ -216,23 +222,7 @@ final class AxisRemoteCredentialStore: @unchecked Sendable {
         }
     }
 
-    private func readItem() throws -> Item? {
-        // Exact class/service/account only. Read both sync variants to detect
-        // unexpected or duplicate items in this namespace; never return such
-        // an item and never use SynchronizableAny in a delete query.
-        var query = selector(synchronizable: kSecAttrSynchronizableAny)
-        query[kSecMatchLimit as String] = kSecMatchLimitAll
-        query[kSecReturnAttributes as String] = true
-        query[kSecReturnData as String] = true
-        query[kSecReturnPersistentRef as String] = true
-        let (status, result) = api.copyMatching(query)
-        if status == errSecItemNotFound { return nil }
-        guard status == errSecSuccess else { throw statusError(status) }
-        // MatchLimitAll + multiple return types => array of dictionaries.
-        guard let items = result as? [[String: Any]], items.count == 1 else {
-            throw AxisRemoteCredentialError.corrupt
-        }
-        let item = items[0]
+    private func validatedMetadata(_ item: [String: Any]) throws -> Metadata {
         if let resultClass = item[kSecClass as String] {
             guard resultClass as? String == kSecClassGenericPassword as String
             else { throw AxisRemoteCredentialError.corrupt }
@@ -240,19 +230,65 @@ final class AxisRemoteCredentialStore: @unchecked Sendable {
         guard item[kSecAttrService as String] as? String == Self.service,
               item[kSecAttrAccount as String] as? String == Self.account,
               item[kSecAttrAccessible as String] as? String == kSecAttrAccessibleWhenUnlockedThisDeviceOnly as String,
-              credentialBoolean(item[kSecAttrSynchronizable as String]) == false,
-              let data = item[kSecValueData as String] as? Data,
-              let ref = item[kSecValuePersistentRef as String] as? Data,
-              !ref.isEmpty, ref.count <= 4096
+              credentialBoolean(item[kSecAttrSynchronizable as String]) == false
         else { throw AxisRemoteCredentialError.corrupt }
-        // No access-group override: use the application's existing default
-        // entitlement. Preserve any returned group in the comparison to
-        // detect unexpected replacement between the two forget reads.
         if let group = item[kSecAttrAccessGroup as String] {
             guard let text = group as? String, !text.isEmpty, text.utf8.count <= 512
             else { throw AxisRemoteCredentialError.corrupt }
         }
-        return Item(data: data, persistentRef: ref, accessGroup: item[kSecAttrAccessGroup as String] as? String)
+        func dateAttribute(_ key: CFString) throws -> Date? {
+            guard let value = item[key as String] else { return nil }
+            guard let date = value as? Date, date.timeIntervalSince1970.isFinite
+            else { throw AxisRemoteCredentialError.corrupt }
+            return date
+        }
+        return Metadata(accessGroup: item[kSecAttrAccessGroup as String] as? String,
+                        creationDate: try dateAttribute(kSecAttrCreationDate),
+                        modificationDate: try dateAttribute(kSecAttrModificationDate))
+    }
+
+    private func enumerateMetadata() throws -> Metadata? {
+        // Apple SecItemCopyMatching does not support kSecReturnData with
+        // kSecMatchLimitAll for password items. Detect duplicate or synced
+        // entries with attributes alone; do not ask for their secret or ref.
+        var query = selector()
+        query[kSecAttrSynchronizable as String] = kSecAttrSynchronizableAny
+        query[kSecMatchLimit as String] = kSecMatchLimitAll
+        query[kSecReturnAttributes as String] = true
+        let (status, result) = api.copyMatching(query)
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess else { throw statusError(status) }
+        guard let items = result as? [[String: Any]], items.count == 1 else {
+            throw AxisRemoteCredentialError.corrupt
+        }
+        let item = items[0]
+        guard item[kSecValueData as String] == nil,
+              item[kSecValuePersistentRef as String] == nil
+        else { throw AxisRemoteCredentialError.corrupt }
+        return try validatedMetadata(item)
+    }
+
+    private func readItem() throws -> Item? {
+        guard let expected = try enumerateMetadata() else { return nil }
+        // A single, non-sync password may return attributes, data and a
+        // persistent reference together. A read of all items never does.
+        var query = selector()
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        query[kSecReturnAttributes as String] = true
+        query[kSecReturnData as String] = true
+        query[kSecReturnPersistentRef as String] = true
+        let (status, result) = api.copyMatching(query)
+        if status == errSecItemNotFound { throw AxisRemoteCredentialError.conflict }
+        guard status == errSecSuccess else { throw statusError(status) }
+        guard let item = result as? [String: Any],
+              let data = item[kSecValueData as String] as? Data,
+              let ref = item[kSecValuePersistentRef as String] as? Data,
+              !ref.isEmpty, ref.count <= 4096
+        else { throw AxisRemoteCredentialError.corrupt }
+        let observed = try validatedMetadata(item)
+        guard observed == expected, try enumerateMetadata() == observed
+        else { throw AxisRemoteCredentialError.conflict }
+        return Item(data: data, persistentRef: ref, metadata: observed)
     }
 
     private func compare(_ existing: Item, record: AxisRemoteCredentialRecord) throws {
@@ -278,7 +314,7 @@ final class AxisRemoteCredentialStore: @unchecked Sendable {
             try record.checkLive(now: clock(), reading: false)
             return // idempotent exact record; never update in place
         }
-        var query = selector(synchronizable: false)
+        var query = selector()
         query[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
         query[kSecValueData as String] = try record.encoded()
         let status = api.add(query)
@@ -300,7 +336,7 @@ final class AxisRemoteCredentialStore: @unchecked Sendable {
         // data protection class or new item/race fail closed.
         guard let current = try readItem() else { return }
         guard current == first else { throw AxisRemoteCredentialError.conflict }
-        var query = selector(synchronizable: false)
+        var query = selector()
         query[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
         query[kSecValuePersistentRef as String] = current.persistentRef
         // Do not select a broad service/account-wide deletion. No sync-any,

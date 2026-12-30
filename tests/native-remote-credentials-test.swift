@@ -43,6 +43,12 @@ private func item(_ data: Data, ref: Data = Data([1])) -> [String: Any] {
      kSecValueData as String: data,
      kSecValuePersistentRef as String: ref]
 }
+private func metadata(_ item: [String: Any]) -> [String: Any] {
+    item.filter { key, _ in key != kSecValueData as String && key != kSecValuePersistentRef as String }
+}
+private func readCycle(_ item: [String: Any]) -> [(OSStatus, Any?)] {
+    [(errSecSuccess, [metadata(item)]), (errSecSuccess, item), (errSecSuccess, [metadata(item)])]
+}
 private final class FakeAPI: AxisRemoteCredentialKeychainAPI {
     var items = [[String: Any]]()
     var reads = [[String: Any]](), adds = [[String: Any]](), deletes = [[String: Any]]()
@@ -51,21 +57,37 @@ private final class FakeAPI: AxisRemoteCredentialKeychainAPI {
     var deleteHook: (([String: Any]) -> OSStatus)?
     func copyMatching(_ query: [String: Any]) -> (OSStatus, Any?) {
         reads.append(query)
+        let all = query[kSecMatchLimit as String] as? String == kSecMatchLimitAll as String
+        let one = query[kSecMatchLimit as String] as? String == kSecMatchLimitOne as String
+        let anySync = query[kSecAttrSynchronizable as String] as? String == kSecAttrSynchronizableAny as String
+        let data = query[kSecReturnData as String] as? Bool == true
+        let ref = query[kSecReturnPersistentRef as String] as? Bool == true
+        let attrs = query[kSecReturnAttributes as String] as? Bool == true
+        // Model Apple's actual supported password queries, not invented
+        // combinations. Match-limit-all cannot return password data; sync-any
+        // metadata must not expose secrets or request persistent references.
+        guard attrs && ((all && anySync && !data && !ref) ||
+                       (one && query[kSecAttrSynchronizable as String] == nil && data && ref))
+        else { return (errSecParam, nil) }
         if !plannedReads.isEmpty { return plannedReads.removeFirst() }
-        return items.isEmpty ? (errSecItemNotFound, nil) : (errSecSuccess, items)
+        if all { return items.isEmpty ? (errSecItemNotFound, nil) : (errSecSuccess, items.map(metadata)) }
+        guard let item = items.first else { return (errSecItemNotFound, nil) }
+        return (errSecSuccess, item)
     }
     func add(_ query: [String: Any]) -> OSStatus {
         adds.append(query)
         if let hook = addHook { return hook(query) }
         guard items.isEmpty else { return errSecDuplicateItem }
-        guard let data = query[kSecValueData as String] as? Data else { return errSecParam }
+        guard query[kSecAttrSynchronizable as String] == nil,
+              let data = query[kSecValueData as String] as? Data else { return errSecParam }
         items = [item(data)]
         return errSecSuccess
     }
     func delete(_ query: [String: Any]) -> OSStatus {
         deletes.append(query)
         if let hook = deleteHook { return hook(query) }
-        guard let ref = query[kSecValuePersistentRef as String] as? Data else { return errSecParam }
+        guard query[kSecAttrSynchronizable as String] == nil,
+              let ref = query[kSecValuePersistentRef as String] as? Data else { return errSecParam }
         guard let index = items.firstIndex(where: { $0[kSecValuePersistentRef as String] as? Data == ref })
         else { return errSecItemNotFound }
         items.remove(at: index)
@@ -75,7 +97,7 @@ private final class FakeAPI: AxisRemoteCredentialKeychainAPI {
 
 @main
 struct NativeRemoteCredentialTest {
-    static func verifySelector(_ query: [String: Any], synchronization: StringOrBool) throws {
+    static func verifySelector(_ query: [String: Any], synchronization: Selection) throws {
         try check(query[kSecClass as String] as? String == kSecClassGenericPassword as String, "generic class")
         try check(query[kSecAttrService as String] as? String == AxisRemoteCredentialStore.service, "fixed service")
         try check(query[kSecAttrAccount as String] as? String == AxisRemoteCredentialStore.account, "fixed account")
@@ -86,14 +108,15 @@ struct NativeRemoteCredentialTest {
         case .any:
             try check(query[kSecAttrSynchronizable as String] as? String == kSecAttrSynchronizableAny as String,
                       "read catches sync variants")
-        case .local:
-            guard let flag = query[kSecAttrSynchronizable as String] as? NSNumber else { throw Fixture.failed("sync false") }
-            try check(CFGetTypeID(flag) == CFBooleanGetTypeID() && !flag.boolValue, "not synchronizable")
-            try check(query[kSecAttrAccessible as String] as? String == kSecAttrAccessibleWhenUnlockedThisDeviceOnly as String,
-                      "this-device-only unlocked")
+        case .localRead, .localMutation:
+            try check(query[kSecAttrSynchronizable as String] == nil, "default non-synchronizable")
+            if synchronization == .localMutation {
+                try check(query[kSecAttrAccessible as String] as? String == kSecAttrAccessibleWhenUnlockedThisDeviceOnly as String,
+                          "this-device-only unlocked")
+            }
         }
     }
-    enum StringOrBool { case any, local }
+    enum Selection { case any, localRead, localMutation }
 
     static func schema() throws {
         let record = try AxisRemoteCredentialRecord(flat())
@@ -160,16 +183,28 @@ struct NativeRemoteCredentialTest {
         let record = try AxisRemoteCredentialRecord(flat())
         try store.save(record)
         try check(api.adds.count == 1, "single add")
-        try verifySelector(api.adds[0], synchronization: .local)
+        try verifySelector(api.adds[0], synchronization: .localMutation)
         let encoded = try record.encoded()
         try check(api.adds[0][kSecValueData as String] as? Data == encoded, "exact encoded bytes")
         for query in api.reads {
-            try verifySelector(query, synchronization: .any)
-            try check(query[kSecMatchLimit as String] as? String == kSecMatchLimitAll as String, "read all to detect duplicates")
-            for key in [kSecReturnAttributes, kSecReturnData, kSecReturnPersistentRef] {
-                try check(query[key as String] as? Bool == true, "read verifies returned attrs/ref")
+            if query[kSecMatchLimit as String] as? String == kSecMatchLimitAll as String {
+                try verifySelector(query, synchronization: .any)
+                try check(query[kSecReturnAttributes as String] as? Bool == true, "enumerate attributes")
+                try check(query[kSecReturnData as String] == nil && query[kSecReturnPersistentRef as String] == nil,
+                          "no secrets or persistent refs in all-items query")
+            } else {
+                try verifySelector(query, synchronization: .localRead)
+                try check(query[kSecMatchLimit as String] as? String == kSecMatchLimitOne as String, "single local only")
+                for key in [kSecReturnAttributes, kSecReturnData, kSecReturnPersistentRef] {
+                    try check(query[key as String] as? Bool == true, "read verifies returned attrs/ref")
+                }
             }
         }
+        let unsupported = [kSecMatchLimit as String: kSecMatchLimitAll,
+                           kSecAttrSynchronizable as String: kSecAttrSynchronizableAny,
+                           kSecReturnAttributes as String: true, kSecReturnData as String: true,
+                           kSecReturnPersistentRef as String: true] as [String: Any]
+        try check(api.copyMatching(unsupported).0 == errSecParam, "Apple rejects old query")
         try store.save(record)
         let loaded = try store.load()
         try check(loaded == record && api.adds.count == 1 && api.deletes.isEmpty, "exact idempotent")
@@ -185,7 +220,7 @@ struct NativeRemoteCredentialTest {
         try store.forget()
         try check(api.deletes.count == 1 && api.items.isEmpty, "explicit expired forget")
         let delete = api.deletes[0]
-        try verifySelector(delete, synchronization: .local)
+        try verifySelector(delete, synchronization: .localMutation)
         try check(delete[kSecValuePersistentRef as String] as? Data == Data([1]), "delete exact ref")
         try store.forget()
         try check(api.deletes.count == 1, "absent forget idempotent")
@@ -245,8 +280,54 @@ struct NativeRemoteCredentialTest {
         api.addHook = { _ in api.items = [item(otherBytes)]; return errSecSuccess }
         try denied(.conflict, "add readback mismatch") { try store.save(record) }
         api.addHook = nil
+        // A successful add may have committed even if its exact read-back
+        // fails. Leave it intact; a later explicit exact save is idempotent.
+        api.items = []
+        api.addHook = { query in
+            api.items = [item(query[kSecValueData as String] as! Data)]
+            api.plannedReads = [(errSecSuccess, [metadata(api.items[0])]), (errSecParam, nil)]
+            return errSecSuccess
+        }
+        try denied(.storageDenied, "add committed, single read-back failed") { try store.save(record) }
+        let afterUncertain = api.adds.count
+        api.addHook = nil
+        try store.save(record)
+        try check(api.adds.count == afterUncertain && api.items.count == 1, "explicit same-record save is idempotent")
+        // Metadata inventory can change between the attributes-only and
+        // exact-read stages. Never treat disappearance as an empty vault.
+        api.plannedReads = [(errSecSuccess, [metadata(item(bytes))]), (errSecItemNotFound, nil)]
+        try denied(.conflict, "vanished during exact read") { _ = try store.load() }
+        api.plannedReads = [(errSecSuccess, [metadata(item(bytes))]), (errSecSuccess, item(bytes)),
+                            (errSecSuccess, [metadata(item(bytes)), metadata(item(otherBytes))])]
+        try denied(.corrupt, "duplicate appeared during exact read") { _ = try store.load() }
+        var modified = item(bytes)
+        modified[kSecAttrModificationDate as String] = Date(timeIntervalSince1970: 2)
+        api.plannedReads = [(errSecSuccess, [metadata(item(bytes))]), (errSecSuccess, modified)]
+        try denied(.conflict, "metadata changed during read") { _ = try store.load() }
+        api.plannedReads = [(errSecSuccess, [metadata(item(bytes))]), (errSecSuccess, [item(bytes)])]
+        try denied(.corrupt, "single read rejects array response") { _ = try store.load() }
+        for (key, value): (String, Any) in [
+            (kSecClass as String, kSecClassInternetPassword),
+            (kSecAttrService as String, "unexpected"),
+            (kSecAttrAccount as String, "unexpected"),
+            (kSecAttrAccessible as String, kSecAttrAccessibleAfterFirstUnlock),
+            (kSecAttrSynchronizable as String, true),
+        ] {
+            var changed = item(bytes); changed[key] = value
+            api.plannedReads = [(errSecSuccess, [metadata(item(bytes))]), (errSecSuccess, changed)]
+            try denied(.corrupt, "single read independently verifies metadata") { _ = try store.load() }
+        }
+        var absentSync = item(bytes); absentSync.removeValue(forKey: kSecAttrSynchronizable as String)
+        api.plannedReads = [(errSecSuccess, [metadata(absentSync)])]
+        try denied(.corrupt, "no proof of nonsync metadata") { _ = try store.load() }
+        api.plannedReads = [(errSecSuccess, [item(bytes)])]
+        try denied(.corrupt, "unexpected secret/ref in metadata result") { _ = try store.load() }
+        var changedGroup = item(bytes); changedGroup[kSecAttrAccessGroup as String] = "SYNTHETIC.other"
+        api.plannedReads = [(errSecSuccess, [metadata(item(bytes))]), (errSecSuccess, item(bytes)),
+                            (errSecSuccess, [metadata(changedGroup)])]
+        try denied(.conflict, "group changed before final enumeration") { _ = try store.load() }
         let beforeDelete = api.deletes.count
-        api.plannedReads = [(errSecSuccess, [item(bytes)]), (errSecSuccess, [item(otherBytes, ref: Data([2]))])]
+        api.plannedReads = readCycle(item(bytes)) + readCycle(item(otherBytes, ref: Data([2])))
         try denied(.conflict, "changed before delete") { try store.forget() }
         try check(api.deletes.count == beforeDelete, "no deletion of replacement")
         api.items = [item(bytes)]
