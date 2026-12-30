@@ -286,3 +286,5 @@
 
 - 16:26 多模型账号元数据生命周期：新增独立SQLite registry只接可信主机本地管理员、明确单次管理意图、随机account/opaque native ref/epoch及runtime/journal，支持同服务商多账号、pending add/confirm/cancel、重新授权先失效旧代、停用、撤销本地tombstone、时间回滚锁、过期与旧回包拒绝；单次持久read consent 与DeepSeek余额contract合成组合，跨连接/重开不得重复消费。真实身份/套餐/余额/token仍unknown，configured≠verified，其他服务商不冒充支持。根审核后加固实际SQLite文件身份、仅主库/WAL或DELETE/FULL或EXTRA/foreign_keys，拒绝内存、attached、弱配置、路径替换，逐事务验证且不修改连接设置。17/17根独立全过（11 registry+6 DeepSeek），真实Keychain/account/API/生产DB未接；物理备份/克隆抗回滚、真实native provisioning及撤权gate cancel接线保留硬门。
 - 16:25 真实Mac自适应布局Debug候选已构建成功，未安装/重启；后续会话阅读、输入与Markdown安全显示完成后集中升级。
+
+- 16:33 受限原生模型启动监督源码：已验证私有QA bundle固定 trusted manifest 八叶hash、canonical owner/inode/权限、Apple strict/deep签名及exact双entitlement（上轮实际候选只读复验，无启动）；真实5种回环/Unix正向接收器、持久claim成功后一次launch ticket，专用容器精确nonce/init握手/heartbeat、时钟回拨/阶段deadline/撤销/异常流量一律unknown/关门，不发kill或重试。负责人发现原始 supervisor Unix path和真实签名helper C ABI不同，改为既有exact `/private/tmp/axis-offline-probe.XXXXXX/proxy.sock`、不放宽helper；新实际C guard fixture接受生成参数拒绝旧路径，增强回执目录身份及race，根19/19独立回归PASS（7新）。默认off、不触 server/Main/现有host或用户DB、不执行真实App。仍待可信桌面原生启动路由、真实host HMAC/精确权威journal/真实受控旅程，不能视为正式产品已接。
