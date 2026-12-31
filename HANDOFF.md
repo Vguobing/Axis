@@ -1,8 +1,8 @@
 # 天枢 Axis · 接手入口（持续更新）
 
-**最近补充独立验收快照：2026-12-31 19:11 CST。** 当前分支 main；以下最新补充优先于后面的历史状态表（用 `git log -1` 确认实际版本）。公开开发预览标签为 `v0.0.0001`，并非正式产品发行。本文只是快照和阅读索引，不替代 Git、测试或真实设备证据；后续更新本页时用最新确认事实替换状态表，历史只追加到工作日志。
+**最近补充独立验收快照：2026-12-31 19:18 CST。** 当前分支 main；以下最新补充优先于后面的历史状态表（用 `git log -1` 确认实际版本）。公开开发预览标签为 `v0.0.0001`，并非正式产品发行。本文只是快照和阅读索引，不替代 Git、测试或真实设备证据；后续更新本页时用最新确认事实替换状态表，历史只追加到工作日志。
 
-## 接手先看：当前可操作状态（2026-12-31 19:11 CST）
+## 接手先看：当前可操作状态（2026-12-31 19:18 CST）
 
 | 事项 | 当前事实与下一关 |
 |---|---|
@@ -11,7 +11,7 @@
 | 跨进程恢复 | 新私有 v9 profile 实际两个独立 Node 进程，原会话、历史、旧回执、token/journal身份不变，新 instance，modelCalls仍1；正常退出恢复 PASS。SIGKILL 未知不重复为独立合成通过，非真实推理崩溃；暂不承诺临时目录跨 reboot 保存。 |
 | UI/UX 与设置 | 普通工作台候选可见真实 Qwen 来源，正常 demo 不受影响；新增模型与服务设置，只读真实目录/候选状态；未测试不可选、额度未知、未启用的操作不造假按钮。专责26/widget及根后端15项通过。 |
 | 正式发布阻塞 | AX root=false / 原生树门 FAIL，不声称 VoiceOver 或崩溃已修。OS 出口、同UID peer/runner隔离、稳定的真实模型文件注册与管理、正式 DB 备份迁移/跨进程真实异常、实际用户安装、供应商账号/额度、iPhone真实远程等尚未完成。 |
-| 下一步 | 固定已批准权重真实注册/重开registry/启动ready已通过、零推理；下一步原生安全文件选择/受信FD桥（不可借HTTP传路径）→统一 managed host/runtime →普通设置真实启停/选定模型→正式实例/数据库迁移和用户验收。先做纵向真实闭环，不重复旧测试问题、不增加无关演练。 |
+| 下一步 | 固定权重实际注册、独立服务启动/空闲停止/重启同profile已通过、零推理；原生低层只读grant已合成验证，下一步受信FD桥与统一 managed host/runtime（不可借HTTP传路径） →普通设置真实启停/选定模型→正式实例/数据库迁移和用户验收。先做纵向真实闭环，不重复旧测试问题、不增加无关演练。 |
 | 用户配合 | 常规本机模型测试已获授权，可自行完成；云模型账号用户亲自登录，不使用 Work/Codex 或付费兜底。手机今日已拔线，明天仅已准备好再集中请连接；各家账户路线见 [官方授权与额度](docs/PROVIDER-LOGIN-PRODUCT-PLAN.md)。 |
 
 最近具体证据见 [真实本机 QA](docs/LOCAL-OLLAMA-REAL-QA.md)、[交付路线](docs/NEXT-DELIVERY-PLAN.md)、[今日工作日志](docs/work-log/2026-12-31.md)；下方日期段落与旧表为历史证据，冲突以当前快照/最新实际测试为准。
@@ -75,6 +75,15 @@
 - **实际用户已批准固定 Qwen 文件**流式复制/注册 SHA、491400064B 正确，registry 正常关闭重开，同 descriptor；通过内部可信 registry brand+profile ID/descriptorDigest 解析固定已核验权重，实际官方签名独立禁云运行时 ready，modelCalls=0、messages 0；整体脚本 exit0，随后自有runtime和registry关闭，源文件未修改。仅固定已测权重及资源界限可启动，其它导入资料保持 prepared_candidate、不授执行权限。手动脚本 `scripts/local-model-registry-ready-qa.mjs`，未开放真实 UI 选择/启动入口。
 - 原生用户选文件的 app-scoped bookmark 不能授 Node 主机访问；下一关是用户明确 NSOpenPanel 只读选择、短租约、身份验证 broker/FD 受信传递（不把 path、bookmark、token 暴露给 Flutter/HTTP）；当前 XPC sealed loader 未接，功能入口继续不提供假按钮。
 - [各家真实账户/额度实现路线](PROVIDER-LOGIN-PRODUCT-PLAN.md)：官方 SIWC 开源本地路径、DeepSeek余额、Claude身份登录与计费的区别、Gemini项目级限额，账号登录仍由用户本人，开发不使用其 Work/Codex/付费额度。正式前独立签名/Keychain与OAuth loopback gate，根 LICENSE及合规待本人必要时集中决策；不把仓库公开等同于已授权。
+
+
+## 2026-12-31 19:18 CST：已登记本机模型实际启停、原生文件授权与OpenAI纯协议
+
+- 新 `local_registered_model_supervisor.mjs` in-process candidate：仅 branded registry 与 exact profile/descriptor，独立自有运行时，status 只读、显式 start/stop intent一次回执、并发/重复不触发、启动未知不提供连接、idle stop 后同profile可明确重启；pending拒普通停止，明确 close 才收自有runtime、未知保留。已核实同历史 profile 的 terminal unknown 只允许 readOnly connection，底层 journal canSend=false，无重发。15min/8轮及固定已测权重与生产拒绝继续保留。根独立8项supervisor+6项registry合成通过。
+- **真实启停/重启 QA exit0（零推理）**：复用上次已注册实际固定 Qwen 权重，受信启动 ready、同 intent 重复返回相同回执，HMAC/journal核验与 modelCalls=0；明确 idle stop、重复同 receipt、连接撤回；不同新明确 start，原 profile/journal/session/token identity、不同 instance 恢复、实际签名禁云runtime ready，modelCalls 仍0；明确 close 正常。未启动普通正式 App、未触碰现有 Ollama/实际账户或用户旧库。手动 `scripts/local-registered-model-supervisor-qa.mjs`，非自动 verify。
+- `AxisLocalModelFileGrant.swift` 独立 native source-only：安全 scope/只读 FD nofollow/nonblock、owner regular单链接、大小/GGUF v2/3 header、文件身份变化复查、opaque 一次intent、墙钟/单调时限、闲置到期释放、取消与失败清理、固定安全显示，不返回路径/token/bookmark。macOS12目标编译/合成fixture通过；未弹 NSOpenPanel 或实际 PowerBox、未接 peer-authenticated XPC/FD handoff/registry，无法据此声明用户UI已能安全导入模型。
+- `AxisOpenAIPlanSignInContract.swift` 官方本机 OAuth 纯协议：合法初始动态注册/返回账户绑定/PKCE、固定loopback、一次callback/state/nonce、时限取消与安全scope，pass只到 requiresVerifiedIDTokenAndIdentity，不授权真实账户。六组合成检查通过；无浏览器/监听/token exchange/JWT/JWKS/Keychain/实际账号或任何调用。签名/keychain与官方适用/根许可证门不变，provider路线另见 PROVIDER-LOGIN-PRODUCT-PLAN。所有者账号本人以后按明确能力集中登录。
+- 两个新 native 合成脚本纳入自动verify做回归，手动实际QA不加入；根下一轮固定源码全量复验。新增根许可证决策备忘推荐MIT（未采用或授予，用户需以后明确选择）。仍未正式安装、发布、请求用户配合手机/外部登录。
 
 ## 1. 产品是什么、做到什么才算完成
 

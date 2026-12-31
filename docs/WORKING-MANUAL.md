@@ -78,3 +78,5 @@
 - 19:06 实际候选本机模型跨独立进程正常关闭/重启的同身份、会话、历史及旧回执只读恢复通过，无额外推理；合成SIGKILL未知不重发。设置模型与服务为真实只读切片，26项回归过，未配置的操作不提供假按钮。正式发布门未通过、实装0128不变。详 HANDOFF。
 
 - 19:11 固定源码 ae721a6 全量 verify exit0（854普通+34原生专项、3已知skip）；真实固定Qwen经registry准备、重开、启动ready，零推理。原生真实选文件/签名IPC门未接。各家真实账号/额度官方路线见 [PROVIDER-LOGIN-PRODUCT-PLAN](PROVIDER-LOGIN-PRODUCT-PLAN.md)。
+
+- 19:18 已登记固定本机模型真实启动、空闲停止、重启原profile与重复intent幂等实测退出0（零调用）；OpenAI纯授权与原生只读GGUF grant合成通过，尚无真实账号/签名IPC/正式入口。见 HANDOFF，新增原生合成自动回归。
