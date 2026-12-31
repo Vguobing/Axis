@@ -16,7 +16,7 @@ private func json(_ x:Any)throws -> Data { try JSONSerialization.data(withJSONOb
 private func b64(_ d:Data)->String { d.base64EncodedString().replacingOccurrences(of:"+",with:"-").replacingOccurrences(of:"/",with:"_").replacingOccurrences(of:"=",with:"") }
 
 @main struct Test {
-    static func main()throws {
+    static func main()async throws {
         typealias Loader=AxisOpenAIPlanPublicTrustLoader
         let issuer=AxisOpenAIPlanIDTokenVerifier.issuer
         let jwks=AxisOpenAIPlanIDTokenVerifier.jwksEndpoint
@@ -109,6 +109,15 @@ private func b64(_ d:Data)->String { d.base64EncodedString().replacingOccurrence
         }
         try check(fresh(100,50) && fresh(159,109) && !fresh(160,110) && !fresh(99,51) &&
                   !fresh(101,49) && !fresh(130,52) && !fresh(.infinity,51) && !fresh(.nan,51),"clock freshness and rollback")
+        // Deterministic self-canceled task: the check precedes URLSession
+        // construction, so the automatic suite cannot make a network request.
+        let canceledBeforeRead = await Task { () -> Bool in
+            withUnsafeCurrentTask { $0?.cancel() }
+            do { _ = try await Loader.loadOfficialPublicMetadata(); return false }
+            catch is CancellationError { return true }
+            catch { return false }
+        }.value
+        try check(canceledBeforeRead,"pre-cancel rejects before creating URLSession")
         print("PASS offline SIWC public trust checks=\(checks), network=0, account=0, production_identity=false")
     }
 }

@@ -548,3 +548,5 @@
 - 新 `AxisOpenAIPlanPublicTrustLoader.swift` 原生无凭据固定 GET discovery/JWKS（两个明确URL），URLSession ephemeral/OS默认TLS trust、拒redirect/非serverTrust auth challenge、无cookie/credential/cache、8s/10s单次deadline、stream bound、HTTP200/effective URL/mime/encoding/length，严格JSON及全部RSA公共key结构；不接 caller URL/keys，opaque only snapshot构造受限且60秒单调与wall freshness，未接 identity controller、生产仍硬拒。URLSession 抽象负责原始 HTTP header/framing，源码验证其已暴露信息，不声称原始wire审计。
 - 专责及根独立离线71项PASS，原ID token80合成回归PASS，无test宏Mac12 warnings-as-errors compile。专责获准一次实际官方公开HTTPS读取 `OFFICIAL_PUBLIC_METADATA_OK HTTPS_OS_TRUST=true endpoint_exact=true status=200 mime_valid=true discovery_RS256=true valid_RSA_keys=3 fresh=true account=0 token=0`；无key正文输出、无持久/账户/登录/计费/推理、不访问Keychain或用户数据；非身份认证。实际官方响应可达与公钥结构已验，正式 signed controller/attempt/secure credential storage 仍需完整连接；不提前请求用户登录。
 - 本轮开发侯选继续0129，实装0128不变。
+
+- 20:03 根补充公开信任读取取消门：预取消不建URLSession，取消后不启动第二次读取或返回信任；在途公开GET仍由既有10秒deadline收尾，非即时取消承诺。自动离线72项PASS，未重新联网。

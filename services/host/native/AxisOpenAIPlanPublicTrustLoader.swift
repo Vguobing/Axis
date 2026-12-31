@@ -202,11 +202,18 @@ enum AxisOpenAIPlanPublicTrustLoader {
     // Explicit opt-in call only. No retries, parallel mirrors, cache fallback
     // or automatic refresh. Production controller does not call this method.
     static func loadOfficialPublicMetadata() async throws -> AxisOpenAIPlanPublicTrustSnapshot {
+        // An in-flight public read is bounded by URLSession deadlines. A
+        // canceled owner attempt may not start the second read or yield trust.
+        try Task.checkCancellation()
         let start=AxisPublicTrustClock.now()
         let discovery=try await fetch(.discovery)
+        try Task.checkCancellation()
         try validateDiscovery(discovery)
+        try Task.checkCancellation()
         let keys=try await fetch(.jwks)
+        try Task.checkCancellation()
         let count=try validateKeys(keys)
+        try Task.checkCancellation()
         let end=AxisPublicTrustClock.now()
         guard start.precedes(end,within:22) else { throw AxisOpenAIPlanPublicTrustError.expired }
         return AxisOpenAIPlanPublicTrustSnapshot(jwks:keys,keyCount:count,fetched:end)
