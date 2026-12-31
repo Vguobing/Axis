@@ -1,15 +1,15 @@
 # 天枢 Axis · 接手入口（持续更新）
 
-**最近补充独立验收快照：2026-12-31 20:01 CST。** 当前分支 main；以下最新补充优先于后面的历史状态表（用 `git log -1` 确认实际版本）。公开开发预览标签为 `v0.0.0001`，并非正式产品发行。本文只是快照和阅读索引，不替代 Git、测试或真实设备证据；后续更新本页时用最新确认事实替换状态表，历史只追加到工作日志。
+**最近补充独立验收快照：2026-12-31 19:55 CST。** 当前分支 main；以下最新补充优先于后面的历史状态表（用 `git log -1` 确认实际版本）。公开开发预览标签为 `v0.0.0001`，并非正式产品发行。本文只是快照和阅读索引，不替代 Git、测试或真实设备证据；后续更新本页时用最新确认事实替换状态表，历史只追加到工作日志。
 
-## 接手先看：当前可操作状态（2026-12-31 20:01 CST）
+## 接手先看：当前可操作状态（2026-12-31 19:55 CST）
 
 | 事项 | 当前事实与下一关 |
 |---|---|
 | 安装和源码 | 实装 **0128** / ac19566；开发 0129，已通过的普通候选真实数据路径不在默认安装入口，不能称已升级。公开 main 仍是已批准的 2b483fc；本地更新用 Git 检查，后续明确确认同步范围，不将私有 profile/模型/安装包一并推送。 |
 | 模型真实执行 | 独立 Qwen 0.5B 多轮（蓝星）实测上下文正确；普通 macOS Release 候选 UI（秋叶）两轮真实原文、回执、失回执恢复、刷新、断开重连及 SQLite 重开均通过，但轻量模型语义测试两问未命中。 |
 | 跨进程恢复 | 新私有 v9 profile 实际两个独立 Node 进程，原会话、历史、旧回执、token/journal身份不变，新 instance，modelCalls仍1；正常退出恢复 PASS。SIGKILL 未知不重复为独立合成通过，非真实推理崩溃；暂不承诺临时目录跨 reboot 保存。 |
-| UI/UX 与设置 | 普通工作台候选可见真实 Qwen 来源，正常 demo 不受影响；新增模型与服务设置，只读真实目录/候选状态；未测试不可选、额度未知、未启用的操作不造假按钮。专责26/widget及根后端15项通过；独立实看合成截图后的普通输入区与设置进一步精简，79专项pass。固定 df120f6 全量873普通PASS、3已知SKIP、38原生专项，exit0；固定候选双端实编译均exit0；Mac未嵌主机、iOS无签名，非安装。9709c46全量880普通PASS、38原生专项；官方便携Node24.24.0实际独立host生命周期和只读固定21模块暂存输入均通过，正式包未制作。 |
+| UI/UX 与设置 | 普通工作台候选可见真实 Qwen 来源，正常 demo 不受影响；新增模型与服务设置，只读真实目录/候选状态；未测试不可选、额度未知、未启用的操作不造假按钮。专责26/widget及根后端15项通过；独立实看合成截图后的普通输入区与设置进一步精简，79专项pass。固定 df120f6 全量873普通PASS、3已知SKIP、38原生专项，exit0；固定候选双端实编译均exit0；Mac未嵌主机、iOS无签名，非安装。bb6e04c全量884普通PASS、39原生专项；官方便携Node24.24.0实际独立host生命周期和只读固定21模块暂存输入均通过，正式包未制作。 |
 | 正式发布阻塞 | AX root=false / 原生树门 FAIL，不声称 VoiceOver 或崩溃已修。OS 出口、同UID peer/runner隔离、稳定的真实模型文件注册与管理、正式 DB 备份迁移/跨进程真实异常、实际用户安装、供应商账号/额度、iPhone真实远程等尚未完成。 |
 | 下一步 | 固定0.5B已实际注册、启停/重启同profile通过；已发现本机7B更强候选，独立源代码资源门、真实未运行；原生只读grant、wire、peer seal、合成FD已验证；下一步真实签名受信FD桥与统一 managed host/runtime（不可借HTTP传路径） →普通设置真实启停/选定模型→正式实例/数据库迁移和用户验收。先做纵向真实闭环，不重复旧测试问题、不增加无关演练。 |
 | 用户配合 | 常规本机模型测试已获授权，可自行完成；云模型账号用户亲自登录，不使用 Work/Codex 或付费兜底。手机今日已拔线，明天仅已准备好再集中请连接；各家账户路线见 [官方授权与额度](docs/PROVIDER-LOGIN-PRODUCT-PLAN.md)。 |
@@ -224,13 +224,13 @@
 - 以独立 git archive 固定 df120f65a8f3b55b909521592d0a60e7a2751e60 验证，`scripts/verify.sh` 退出0；Node461总计、458 PASS、3已知SKIP、0 FAIL；Flutter415 PASS，analyze0；38项原生专项脚本通过（含78项 wire 检查、六组 peer seal）。合计873项普通PASS。
 - 专责已获准按该固定提交顺序编译 macOS Release客户端、iOS Release无签名候选，不覆盖安装、不访问手机或账号、不打包为正式发布。实际 AX gate、签名、可移植主机及真实设备验收仍独立未通过。实装0128、源码0129；不将候选编译等同于升级。
 
-## 2026-12-31 19:33 CST：异网只读候选真实临时TLS联通，仍未公网启用
+## 2026-12-31 19:32 CST：异网只读候选真实临时TLS联通，仍未公网启用
 
 - 独立新 V3 试验桥只自建全新合成问答 journal 和0700/0600临时 SQLite nonce账本；不接受外部DB、身份、路径、旧LAN bearer或任何写操作。单入口 relay/outbound 实际双层TLS与固定内层pin、P-256安装身份、actor/route/runtime/journal/session/path scope、一次nonce事务与撤销均实测；相同合成会话state/history两次读取内容一致。
 - 专责及根分别实际 `node --test tests/wan_readonly_candidate_bridge.test.mjs` 2/2，根exit0约2.49s。错误签名、scope/actor/journal/host/重复header、非规范原始query、nonce过期与重放、跨session、撤销及断线不自动重发均拒。临时账本路径身份校验≠同UID抗并发替换；无跨重启授权连续性，已知身份元数据可占有限挑战槽，公网前必须解决已认证或无状态挑战/限流；未执行模型、访问用户数据、部署公网或操作实际手机。
 - [异网试运行操作与待决策](docs/WAN-PUBLIC-PILOT-RUNBOOK.md)：运营/域名、证书轮换、限额预算、真实蜂窝/独立Wi-Fi、退避、睡眠/唤醒以及iOS原生签名为待过门；不需要要求同一网络或开放Mac公网端口，不代表已可异网使用。LAN v1/v2未改。
 
-## 2026-12-31 19:35 CST：0129 双端真实编译成功，依赖可移植性硬阻塞明确
+## 2026-12-31 19:34 CST：0129 双端真实编译成功，依赖可移植性硬阻塞明确
 
 - 固定 df120f65a8f3b55b909521592d0a60e7a2751e60 独立归档，Mac Release和 iOS Release --no-codesign均exit0。Mac 48.8MB、universal x86_64/arm64、最低系统12.0、ad-hoc strict/deep验证0、无嵌入 AxisHost。iOS 18.6MB、实际iPhoneOS arm64、最低15.0、明确未签名/无 embedded.mobileprovision。两者0.0.129/129、bundle com.axis.local.axisClient、local-development、完整revision一致，根独立读取真实产物 plist/arch/签名再次确认。未启动/安装/覆盖/上传，也不表示手机或AX通过。
 - 实装0128不变。独立发布 Agent 核验当前 Homebrew Node26 loader直接99项依赖、93项 Homebrew；不可直接复制。官方 Node24 macOS13.5+，纯portable manifest之前12.0错误，已修正为13.5并保留旧GUI/mac12调试独立门，真正 host/发布入口仍拒绝。详 [发行流程](docs/RELEASE-PROCESS.md)。官方24.24.0的精确来源/完整许可/签名及封包审计待取证；独立获取仅在固定指纹/授权允许下进行，不安装、运行外来代码或操作账号。
@@ -240,32 +240,37 @@
 - 固定官方 Node 24.24.0 arm64 原档从发行者 PGP 全指纹/签名正文独立验证后取得，实际归档SHA/长度、提取可执行与完整许可证SHA、Apple Team精确验签以及minOS13.5/4个系统dylib实际核验皆通过，非Homebrew依赖。根独立复核全部三个哈希、PGP VALID SIG 指纹和 Apple requirement；原件仍0400且未运行/安装。
 - 发现官方原件有较宽entitlements，正式Axis签名不得直接复制：最小JIT配置、可信签名/签后SHA、公证和完整主机/GUI启动/停止、私有runtime迁移依旧独立门。下一步仅独立已验签副本执行合成 host lifecycle、SQLite，用全新HOME/runtime，零用户数据/模型/账户。详 [发行流程](docs/RELEASE-PROCESS.md)。
 
-## 2026-12-31 19:39 CST：官方 Node 副本执行与最新固定源码回归通过
+## 2026-12-31 19:38 CST：官方 Node 副本执行与最新固定源码回归通过
 
 - 固定 `9b6f7563ad8b0df414e5571735fc97d55cbb1efc` 独立 archive 完整 `scripts/verify.sh` exit0：Node 463总计/460 PASS/3已知SKIP/0 FAIL，Flutter415 PASS，analyze0，38个原生专项脚本通过（便携清单29个 malformed、6 mismatch、5 encoding/shape均符合预期）；共875普通PASS。异网新增测试在全量并发下亦通过。
 - 官方已验签24.24.0 arm64原件不动；独立0700目录验签副本、前后SHA/Apple Team相符，执行 `--version` 得 v24.24.0、实际SQLite3.54.1；内存回滚、私有合成SQLite写入/关闭/只读重开/integrity_check均真。固定9b6f756仅运行 host-manager真实生命周期+macOS封包模块闭包两项，2/2 PASS，实际独立127.0.0.1 host启动/受信复用/重启/停止，不依赖系统Homebrew Node、不访问真实数据/模型。仅清理自有 fixture，临时HOME/TMP空，副本恢复0400，精确副本进程0。当前macOS27.2.1实测；最低13.5为Mach-O及官方声明，非13.5实机验收。
 - 下一步新离线便携 staging：固定官方批准的签名/字节/版本、只取21生产模块完整闭包及官方LICENSE，明确源提交/源与最终签名哈希分离，不启动任何主机、不猜测Team/不生成伪生产授权。正式签名、最小entitlements、全包resolver/GUI、同一用户库无损迁移与AX/真实安装门仍未过。
 
-## 2026-12-31 19:46 CST：官方可移植主机的独立只读构建输入实际生成
+## 2026-12-31 19:44 CST：官方可移植主机的独立只读构建输入实际生成
 
 - 新 `scripts/prepare-portable-host-stage.py`：只接受明确官方24.24.0 arm64原档、签名清单、固定公共发行 keyring和完整commit；固定长度SHA、owner regular/nlink=1/no-follow，gpgv与独立gpg校验提取唯一目标正文，固定Git blob SHA1验证防相同长度export-subst，严格21项静态生产闭包/版本，拒非系统依赖/错误minOS/架构、官方Apple Team严格验签。只生成0700新暂存根及0400不可执行文件，明确拒绝生产权限、签后SHA/发布Team/manifest为null，不生成或启动安装包。GPG/GPGV为本地开发工具依赖、脚本当前arm64 macOS；实际运行包不得依赖Homebrew。静态闭包是保守字面import核验，不替代实际生产运行。
 - 专责和根各实际用已验签官方原档构建固定9b6f756，最终脚本root exit0、同 closure SHA `41464c40c5e8871b1e0564d21cfe7d0d8c71d08e3f726f8f86206579368bb7c4`。根独立逐21个 git show实际字节、摘要/长度核对，25文件均0400；不含动态测试fixture/launcher/Info.plist/用户data/token，不执行、签名或安装。5项聚焦回归root exit0；独立无.git归档测试也通过（自建真实fixture Git，防同长替换，去历史SHA依赖）。
 - 当前可移植原始配置和代码必须继续明确区分：真正用户安装还缺可信身份的 native resolver、最小权限签名后实际运行、真正受信用户库无损迁移及签名公证。此阶段能重现已核验依赖和精确源码输入，不意味着已经完成正式发行。
 
-## 2026-12-31 19:54 CST：OpenAI官方身份令牌验证底层与最新全量复验
+## 2026-12-31 19:49 CST：OpenAI官方身份令牌验证底层与最新全量复验
 
 - 固定9709c4619fa8200c5e65cb803e2b2f661f859638完整独立归档 `verify.sh` exit0：468 Node总计/465 PASS/3已知SKIP/0 FAIL，Flutter415 PASS、静态0、38个原生专项；880普通PASS（含无.git独立构建输入新5项）。实际产品AX/签名/装机与手机验收仍独立未过。
 - 官方公开 discovery 实际说明 issuer `https://auth.openai.com`、JWKS exact `https://auth.openai.com/.well-known/jwks.json`、RS256，参见 [SIWC sign-in](https://developers.openai.com/siwc/token-sharing-open-source/sign-in)、[OpenAI discovery](https://auth.openai.com/.well-known/openid-configuration)、[官方验证示例](https://developers.openai.com/siwc/website)。仅核对公开文档，不取实际JWKS/token、不登陆。
 - 新 native `AxisOpenAIPlanIDTokenVerifier.swift` 受限JSON/重复key/CB64 canonical、RS256+kid固定header、禁止token控制key source、精确issuer/audience/azp/nonce/iat/exp/nbf/returning subject，严格RSA公钥2048–4096及实际Security签名验证；80项临时合成签名检查独立通过、macOS12无test宏typecheck通过。实际账号trust仍硬拒，唯一synthetic接口仅test宏。不得以JWT通过即认定推理/账户授权；真实原生HTTPS/JWKS信任加载、attempt一次性授权、token exchange/Keychain/native signed broker后才有实际用户登录。已纳入下一全量回归，不改账号入口、不碰API额度。
 
-## 2026-12-31 19:56 CST：已有更强本机模型的可信候选路线，未运行
+## 2026-12-31 19:50 CST：已有更强本机模型的可信候选路线，未运行
 
 - 专责只读核对实际本机 MacBookPro18,3 Apple M1 Pro/16GiB（非此前未验证M3），当时保守free+inactive约3.42GiB、磁盘可用约36GiB。现有Ollama catalogue有已下载 Qwen2.5-Coder 7B Q4_K_M (4,683,074,048B; catalogue weight SHA `60e05f2100071479f596b964f89f510f057ce397ea22f2833a0cfe029bfc2463`)；之前项目记录有同FD哈希，本轮未重新读整权重，不能把目录摘要当实际授权。官方 [Ollama model tag](https://ollama.com/library/qwen2.5-coder:7b) / [Qwen模型卡](https://huggingface.co/Qwen/Qwen2.5-Coder-7B-Instruct-GGUF) Apache-2.0；不另下载，不需关其他用户软件。实际保守7B内存门8,441,170,432B（7.86GiB），当前观察明显不足，暂不启动。
 - 新独立 `local_ollama_candidate_model_policy.mjs` 与7B owner-only显式候选入口：真实branded registry、重构canonical descriptor/固定sha/size/Ollama0.40.26/limits，独立只读same FD前后身份/regular UID/nlink/GGUF2/3和完整SHA；仅己方私有副本和导入blob；固定真实 `vm_stat` clean env+totalmem，disk reserve、启动前/导入前/每次run资源门，无注入/布尔/路径/自动fallback；实际Ollama show qwen2/Q4_K_M和exact FROM，原0.5B默认/原journal/host/Dart pin不改。没有可靠resident proof，保守每轮完整资源门可能拒绝第二轮；不承诺7B质量/交互，`qualityNotTested`、`productionAllowed:false`，UI不可选。
 - 专责及根分别离线11/11 PASS（新4+旧7）；无真实7B权重哈希、daemon、调用或用户数据操作。下一步资源充足时明确仅单一自有7B测试，实际登记/验签/质量和稳定多轮后才扩展工作台journal/host/UI；旧Qwen0.5B可用于真实链路验证而非产品质量。
 
-## 2026-12-31 20:01 CST：OpenAI 官方公开信任元数据实际HTTPS通过，尚未登录
+## 2026-12-31 19:53 CST：OpenAI 官方公开信任元数据实际HTTPS通过，尚未登录
 
 - 新 `AxisOpenAIPlanPublicTrustLoader.swift` 原生无凭据固定 GET discovery/JWKS（两个明确URL），URLSession ephemeral/OS默认TLS trust、拒redirect/非serverTrust auth challenge、无cookie/credential/cache、8s/10s单次deadline、stream bound、HTTP200/effective URL/mime/encoding/length，严格JSON及全部RSA公共key结构；不接 caller URL/keys，opaque only snapshot构造受限且60秒单调与wall freshness，未接 identity controller、生产仍硬拒。URLSession 抽象负责原始 HTTP header/framing，源码验证其已暴露信息，不声称原始wire审计。
 - 专责及根独立离线71项PASS，原ID token80合成回归PASS，无test宏Mac12 warnings-as-errors compile。专责获准一次实际官方公开HTTPS读取 `OFFICIAL_PUBLIC_METADATA_OK HTTPS_OS_TRUST=true endpoint_exact=true status=200 mime_valid=true discovery_RS256=true valid_RSA_keys=3 fresh=true account=0 token=0`；无key正文输出、无持久/账户/登录/计费/推理、不访问Keychain或用户数据；非身份认证。实际官方响应可达与公钥结构已验，正式 signed controller/attempt/secure credential storage 仍需完整连接；不提前请求用户登录。
 - 本轮开发侯选继续0129，实装0128不变。
+
+## 2026-12-31 19:55 CST：固定 bb6e04c 全量独立验证
+
+- 固定 bb6e04c 独立归档 `verify.sh` exit0：472 Node total /469 PASS/3已知SKIP/0 FAIL、Flutter415 PASS、analyze0，39项原生专项（加入ID token 80签名合成），884普通PASS。随后公开信任loader新72和原80专项已独立验，下一固定全量包含新loader。仍不可视作设备、AX或生产发布验证。
+- 工作日志时间戳校正：最近条目按本地 Git 提交实际时间记录（分钟），不修改旧历史的时间；原数据、提交顺序和证据不变。

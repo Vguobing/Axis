@@ -14,7 +14,7 @@
 
 证据文件：`docs/WAN-SCOPE-V1.md`；`tests/wan_scope_contract.test.mjs`、`tests/native_wan_scope_contract.test.mjs`、`tests/wan_client_hello_route.test.mjs`、`tests/wan_one_port_ingress.test.mjs`、`tests/wan_passthrough_process.test.mjs`。当前 `wan_outer_protocol.pinned()` 固定 127.0.0.1 随机端口，三个 service 仅接受 fixture-loopback-v1；15s lease、5s stream、1MiB、16 sockets，64 nonce 的试验上限不得用于公网。V2 bridge history/snapshot 仍是旧 demo 权限，不能当实际项目 ACL。
 
-## 19:33 更新：合成只读桥纵切已通过
+## 19:32 更新：合成只读桥纵切已通过
 
 `wan_readonly_candidate_bridge.mjs` 与 `wan_readonly_candidate_bridge.test.mjs` 已新增，专责及独立复验均 2/2 PASS。真实临时回环贯通单入口 relay/outbound 与内层 TLS，state/history 读同一固定合成 journal，P-256 安装签名、绑定目标及 nonce 原子消耗、撤销与拒绝测试通过。数据与权限为合成，bridge 不接真实用户 DB。临时账本不延续授权，同 UID 竞争不能宣称已防御；已知 actor 元数据可以占用有限挑战槽，生产必须增加认证或无状态挑战与公网限流。尚未启用 WAN 原生 transport、公网服务或手机真实验收。
 

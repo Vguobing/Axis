@@ -89,4 +89,4 @@ python3 -B scripts/ollama-real-once-qa.py --model-file "$APPROVED_GGUF" --execut
 - `AxisOpenAIPlanSignInContract.swift` 官方本机 OAuth 纯协议：合法初始动态注册/返回账户绑定/PKCE、固定loopback、一次callback/state/nonce、时限取消与安全scope，pass只到 requiresVerifiedIDTokenAndIdentity，不授权真实账户。六组合成检查通过；无浏览器/监听/token exchange/JWT/JWKS/Keychain/实际账号或任何调用。签名/keychain与官方适用/根许可证门不变，provider路线另见 PROVIDER-LOGIN-PRODUCT-PLAN。所有者账号本人以后按明确能力集中登录。
 - 两个新 native 合成脚本纳入自动verify做回归，手动实际QA不加入；根下一轮固定源码全量复验。新增根许可证决策备忘推荐MIT（未采用或授予，用户需以后明确选择）。仍未正式安装、发布、请求用户配合手机/外部登录。
 
-19:56 更强候选准备：本机现存7B Q4_K_M，官方Apache2.0，独立固定7B实际owner注册入口与资源门源码/离线11项过，未读取整权重/启动/调用；内存观察约3.42GiB低于保守7.86GiB，必要时待用户空闲并复验。明确当前0.5B 数据路径真实但语义质量不保证，7B也未实测、保持不可选；下一真实验收需新问题/独立profile、不得重发旧请求。
+19:50 更强候选准备：本机现存7B Q4_K_M，官方Apache2.0，独立固定7B实际owner注册入口与资源门源码/离线11项过，未读取整权重/启动/调用；内存观察约3.42GiB低于保守7.86GiB，必要时待用户空闲并复验。明确当前0.5B 数据路径真实但语义质量不保证，7B也未实测、保持不可选；下一真实验收需新问题/独立profile、不得重发旧请求。

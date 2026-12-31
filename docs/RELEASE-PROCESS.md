@@ -60,9 +60,9 @@ Mac 生成包的嵌入式 AxisHost helper 不再使用独立硬编码版本。�
 
 实际 Mach-O thin arm64, LC_BUILD_VERSION minOS13.5 SDK15.0，仅 CoreFoundation/Security/libc++/libSystem 四个系统依赖，无 LC_RPATH 或 Homebrew，Apple Developer ID `node` / Team `HX7739G8FX` 严格 requirement 验签 exit0。完整 LICENSE 包含依赖通知，无单独 NOTICE 文件（仍需对实际最终分发完整合规审查）。原始官方代码签名附有 JIT、unsigned executable memory、disable-executable-page-protection、disable-library-validation、allow-dyld-environment-variables 及 get-task-allow 等较宽权限；不能复制到 Axis 最终签名包。选择最小可用权限、真实运行/签名加固/公证/签后哈希重新记录是独立发布门。取得和检验过程未安装或执行 Node、未修改用户凭据/项目实际数据。原件只读保留在 Git 外，后续执行 QA 仅用独立验签副本和全新受控测试目录。
 
-19:39 独立临时签名副本真实 Node v24.24.0 ARM64、SQLite3.54.1（当前 macOS27.2.1），空HOME/TMP、合成DB回滚/持久性、固定9b6f756独立真实host lifecycle及静态打包闭包2/2 PASS exit0；清理进程0、合成HOME/TMP为空。未安装、未改变原件/签名、未访问用户数据；不可将此作为最低OS实机、最终权限或正式包验证。
+19:38 独立临时签名副本真实 Node v24.24.0 ARM64、SQLite3.54.1（当前 macOS27.2.1），空HOME/TMP、合成DB回滚/持久性、固定9b6f756独立真实host lifecycle及静态打包闭包2/2 PASS exit0；清理进程0、合成HOME/TMP为空。未安装、未改变原件/签名、未访问用户数据；不可将此作为最低OS实机、最终权限或正式包验证。
 
-### 19:46 开发输入暂存工具（不生成发行包）
+### 19:44 开发输入暂存工具（不生成发行包）
 
 `python3 scripts/prepare-portable-host-stage.py --archive <官方已核验原档绝对路径> --signed-shasums <官方SHASUMS256.txt.asc绝对路径> --keyring <已固定发行者公共导出key绝对路径> --commit <完整40hex提交>`。当前要求 arm64 macOS、本地开发工具 `/usr/bin/git`、`/opt/homebrew/bin/gpg`/`gpgv`、`/usr/bin/codesign` 及支持 `hashlib.file_digest` 的 Python；只在开发阶段依赖这些工具，不进入运行包。拒不匹配，不下载/启动/签名、无 caller output路径；新生成目录只读内容，不提交二进制或私有绝对路径。
 

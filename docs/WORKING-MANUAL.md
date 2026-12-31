@@ -87,20 +87,22 @@
 
 - 19:30 固定 df120f6 全量verify退出0（873普通PASS、3已知SKIP、38原生专项）。已排固定快照双端真实编译；不代表AX、签名、安装、手机或账号验收，实装0128不变。
 
-- 19:33 异网 V3 合成只读真实临时TLS两项聚焦测试独立PASS；非公网/手机/真实用户数据，待原生签名、设备授权与独立公网运营决策。见 [异网路线](WAN-PUBLIC-PILOT-RUNBOOK.md)。
+- 19:32 异网 V3 合成只读真实临时TLS两项聚焦测试独立PASS；非公网/手机/真实用户数据，待原生签名、设备授权与独立公网运营决策。见 [异网路线](WAN-PUBLIC-PILOT-RUNBOOK.md)。
 
-- 19:35 固定 df120f6 的Mac Release universal和iOS无签名Release实编译均exit0，根复查元数据及签名状态，未安装。正式便携 Node24 最低OS13.5硬门修订，详 [发行流程](RELEASE-PROCESS.md)；现有绝对PATH Homebrew不能用于公开发行。
+- 19:34 固定 df120f6 的Mac Release universal和iOS无签名Release实编译均exit0，根复查元数据及签名状态，未安装。正式便携 Node24 最低OS13.5硬门修订，详 [发行流程](RELEASE-PROCESS.md)；现有绝对PATH Homebrew不能用于公开发行。
 
 - 19:37 Node24.24.0 arm64 官方原件 PGP/原档及实际文件SHA/Apple Team签名、13.5最低系统和系统only依赖实际验收；未执行/安装，正式签名权限/迁移仍待独立真实门。见 [发行流程](RELEASE-PROCESS.md)。
 
-- 19:39 9b6f756全量verify exit0（875普通PASS、3已知SKIP、38原生专项）；官方签名Node24.24.0验签副本真实SQLite与私有host生命周期2/2过，已清理。正式封包/实际安装未验。
+- 19:38 9b6f756全量verify exit0（875普通PASS、3已知SKIP、38原生专项）；官方签名Node24.24.0验签副本真实SQLite与私有host生命周期2/2过，已清理。正式封包/实际安装未验。
 
-- 19:46 固定官方Node原件、来源签名/21项Git blob和版本闭包实际生成只读开发暂存，root独立核验25文件与5项离线测试通过，productionAllowed=false。正式签名和安装门仍待验。
+- 19:44 固定官方Node原件、来源签名/21项Git blob和版本闭包实际生成只读开发暂存，root独立核验25文件与5项离线测试通过，productionAllowed=false。正式签名和安装门仍待验。
 
-- 19:54 9709c46全量880普通PASS、38原生专项、3已知SKIP；OpenAI官方RS256 ID token严格签名/claims合成80项独立通过，真实trust/Keychain/登录未启用；不耗账号额度。
+- 19:49 9709c46全量880普通PASS、38原生专项、3已知SKIP；OpenAI官方RS256 ID token严格签名/claims合成80项独立通过，真实trust/Keychain/登录未启用；不耗账号额度。
 
-- 19:56 既有Qwen2.5-Coder7B候选非需下载；明确内存/磁盘与真实登记/固定权重安全门，11项离线PASS。当前资源不足，未运行/不可选；原0.5B和正式入口不改，见 HANDOFF。
+- 19:50 既有Qwen2.5-Coder7B候选非需下载；明确内存/磁盘与真实登记/固定权重安全门，11项离线PASS。当前资源不足，未运行/不可选；原0.5B和正式入口不改，见 HANDOFF。
 
-- 20:01 OpenAI官方公开 discovery/JWKS 原生HTTPS实际验证（3个有效RSA key、无账号或token）成功；离线71和原验签80项通过。生产身份controller仍硬关闭，尚无登录与推理。
+- 19:53 OpenAI官方公开 discovery/JWKS 原生HTTPS实际验证（3个有效RSA key、无账号或token）成功；离线71和原验签80项通过。生产身份controller仍硬关闭，尚无登录与推理。
 
-- 20:03 公开信任读取取消门离线72项过；取消不返回信任/发起下一阶段，无真实登录或额外网络。
+- 19:54 公开信任读取取消门离线72项过；取消不返回信任/发起下一阶段，无真实登录或额外网络。
+
+- 19:55 固定bb6e04c全量884普通PASS、39原生专项、3已知SKIP；后续loader72专项及旧80独立通过，正式发布/装机仍未验收。
