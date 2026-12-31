@@ -61,6 +61,12 @@ struct AxisPortableHostManifest: Equatable {
     nodeLength = length
   }
 
+  // Shape parsing only. This value is never execution authority. The shared
+  // resolver must authenticate the exact bytes and bind the final artifacts.
+  static func parseUntrustedCanonical(_ data: Data) throws -> Self {
+    try Self(canonical: data)
+  }
+
   // The real build deliberately exposes no caller-supplied trust override.
   // Parsing a manifest is not authentication of a package or OS identity.
   static func openProduction() throws -> Self {
