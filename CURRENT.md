@@ -646,3 +646,9 @@
 - 固定 `2e18c71ed35d929c79939fea83d79f38572a6578`（edc9aa1全量PASS后的文档提交）独立Git archive，来源SHA `d4b86b6878f011e051af051ea0d3a8107808cee6eadc3dd6f0a3adfce4a6bda4`，离线pubget及锁哈希核对，先macOS Release再iOS --no-codesign Release均实际exit0。根独立再读真实产物plist、lipo及codesign状态：两者0.0.129/129、exact revision、local-development、com.axis.local.axisClient；Mac48.8MB universal x86_64/arm64/minOS12.0/ad-hoc strict/deep0，无嵌入host；iOS18.6MB arm64/minOS15.0/iPhoneOS/unsigned/no embedded mobile provisioning。
 - 专责actual bundle内容清单摘要（相对path/type/mode/普通文件长度与SHA256或内部link目标，非发布包archive hash）：Mac55 entries/48,840,978 bytes SHA `00aff92015a80dddf36bec8bcbe5c8345e5a2d84ace821f802d35086646504cc`，iOS73 entries/18,593,088 B SHA `011429755701e7ce07e507b2ec6f38e5fbec1345c9b5415cbbfaee9f3233523b`。源码及私有构建日志留Git外。
 - 新发行预检根独立实际二包按期望preview均 `ready:false`（Mac13、iOS11阻断码），因为正式签名/完整可移植主机/最终许可notice/SBOM/AX/真实安装及真机未验；不发布安装包、不覆盖本机0128、不启动实际应用或连接iPhone/账号。真实源码编译可继续，不混同可安装发行。
+
+## 2026-12-31 21:05 CST：首个真实受限 MCP→主机 Git 只读动作闭环
+
+- 新独立 `mcp_git_status_action_candidate.mjs` 与专项测试：现代官方MCP 2026-07-28真实stdio `tools/call` 固定 `fixture.status` 无参schema，MCP child仅固定私有IPC request，主机持有既有Apple Git合成repo、同一个actor/project/session/journal及opaque owner grant，exact action/input/output digest/intent/request/expiry，先burn单次，真实Git只读状态1 staged /1 modified/1 untracked，child无Git路径/命令/密钥、无法独立遗留Git进程；host独立HMAC绑定result/intent，严格逐项核structuredContent/text与可信实测结果/receipt SHA，一次只返回3数字。原目录discovery lane依旧 execute:false；无任意工具/用户MCP、模型、账号、网络或正式工作台授权。
+- 专责及根默认2离线PASS/4明确手动opt-in SKIP；实际 `AXIS_RUN_REAL_MCP_GIT_FIXTURE=1 node --test tests/mcp_git_status_action_candidate.test.mjs` 双6/6 PASS，根exit0约14.44秒。错tool/scope/id/schema/extra path/server发起请求/丢burn前皆not_dispatched/0 Git；burn后丢响应、伪造数值/文本/收据/额外字段、重复IPC/超限/异常、active revoke未知一律不再跑/不返回成功，证实唯一执行及真实host子进程关闭、私有fixture清理。开发Node/ad-hoc依赖及同UID/OS sandbox仍未证，不能作为用户项目权限。
+- 这是第一条实际MCP工具动作闭环，但仅本模块自建合成项目，无模型调用，正式工具列表仍不能假称可执行。下一步 owner授权实际项目与受信native目录/OS沙盒、持久业务回执及风险审批接入，不能直接把 fixture 态当产品生产权限。
