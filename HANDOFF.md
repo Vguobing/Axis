@@ -103,3 +103,5 @@
 - 14:41 `dd44d7f` 发送 UX focus/readOnly时序源修及整个 Flutter 399 PASS/analyze0；视觉8/8、截图18。`2306637` 增加开发候选精确源码 build identity（根1/1），以后实际构建的 About 可区分同0128候选的 revision；不冒充交付。`ac19566` 更新真实隔离普通发送、当前设置导航及实际合成 journal 验收，native Debug 复跑仍非零/未完成，原生发行阻塞未消除。详 work-log。独立正式候选编译中、不覆盖原包。
 
 - 14:43 固定 ac19566、开发 provenance 独立真实 Mac Release 候选生成并核验 Bundle 0.0.128/128、local-development、源码 ac195669a422、strict/deep ad-hoc；未启动/安装，尚缺便携 host/实际发行签名。另独立 AxisOrdinaryQa Debug 普通真实端到端发送一次、固定回执、草稿恢复、设置导航、审批 A0/B1、teardown 均实际退出0且权威 SQLite 确认 modelCalls=0；此前 Release 崩溃仍待实际对应回归，不称真实AI。见 work-log。
+
+- 16:03 固定 ac19566 Release 的测试 staging 内嵌 Host 父子版本/修订一致且严格验签；另独立 ebbbe74 Release 普通 QA 真实窗口/AX tree 已打开，手动合成连接输入不一致，窗口不可用而进程仍在，不定性崩溃，两次 fixture 零业务并清理。还未实际 Release 发送与审批验收，旧安装不变。下一步独立测试专用一次连接简化，不调整生产认证/权限。
