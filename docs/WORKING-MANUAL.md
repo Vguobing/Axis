@@ -3,6 +3,8 @@
 ## 一、阅读顺序
 先 HANDOFF → README → CURRENT → **NEXT-DELIVERY-PLAN（当前五个交付阶段、12项任务与 UI/UX 专责）** → PRODUCT → PRODUCT-RELEASE-CRITERIA → ARCHITECTURE → 最新 work-log → 相关 ADR → TEST-PLAN/PROTOCOL。如接手人完全不了解项目，先按 README 验证现有版本，而不是重新设计。当前版本的人类目标和验收在 PRODUCT；旧需求原件是历史资料。运行中的聊天仅用于沟通，不是唯一记录。
 
+研发经验产品化方向见 [独立规划与证据模板](ENGINEERING-KNOWLEDGE-PRODUCTIZATION.md)。从当前里程碑积累真实故障/决策证据，不为此中断 Axis 主线；跨上下文接手先读 HANDOFF 精简快照、当前任务及相关证据，避免全量历史灌入。
+
 ## 二、每一个小步
 1. **任务卡**：目标/非目标、前置、验收、风险、预计时间、相关文件。仅做当前里程碑，不盲扩范围。重要选型记录 ADR。
 2. **Git 检查**：git status --short，git log --oneline -5，确认 Axis 根目录与工作副本。保留他人改动，工作区不干净先审阅，无法安全落笔时询问。引用项目独立，不把嵌套工程一起 add。
