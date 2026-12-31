@@ -710,6 +710,8 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
   String? draftSession;
   final drafts = <String, String>{};
   PendingMutation<_MessageBinding>? unsent;
+  bool _composerReadOnly = false;
+  bool _composerSendActive = false;
   PendingMutation<_ApprovalBinding>? pendingApproval;
   PendingMutation<_CreateBinding>? pendingCreate;
   final nameDrafts = <({String kind, String parent}), String>{};
@@ -1178,7 +1180,8 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
       return;
     }
     final sid = selected!;
-    var pending = unsent;
+    final previous = unsent;
+    var pending = previous;
     if (pending == null) {
       final body = composer.text.trim();
       if (body.isEmpty || body.length > 2000) return;
@@ -1191,20 +1194,39 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
     final attempt = pending;
     final request = attempt.binding;
     if (request.session != sid) return;
+    // Freeze the request immediately, but let the focused editable field
+    // finish losing focus before changing its native editable semantics.
+    composerFocus.canRequestFocus = false;
+    composerFocus.unfocus();
     setState(() {
       unsent = attempt;
       localBusy = true;
+      _composerSendActive = true;
       draftSession = request.session;
     });
     try {
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted) return;
+      if (!widget.fresh ||
+          widget.busy ||
+          !widget.mutationsAllowed ||
+          !sessionBindingMatches ||
+          (previous == null && composer.text.trim() != request.text)) {
+        // Nothing was dispatched. Retain a previously uncertain request;
+        // otherwise preserve any final platform input instead of sending it.
+        setState(() => unsent = previous);
+        if (previous == null) switchDraft();
+        return;
+      }
+      setState(() => _composerReadOnly = true);
       final outcome = await mutationAttempt<bool>(
         () => widget.onSend(request.session, request.text, request.key),
       );
       if (!mounted) return;
       if (outcome.isConfirmed && outcome.value == true) {
-        // Keep the submitted draft locked through focus/semantic cleanup.
-        // Never clear an unrelated session's editor when a reply arrives.
-        composerFocus.unfocus();
+        // Release read-only semantics while focus stays blocked and while
+        // the original request still owns the draft. Clear only afterward.
+        setState(() => _composerReadOnly = false);
         await WidgetsBinding.instance.endOfFrame;
         if (!mounted) return;
         if (draftSession == request.session &&
@@ -1215,17 +1237,24 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
         switchDraft();
         if (selected == request.session) followLatestAfterSend();
       } else {
-        setState(
-          () => unsent = attempt.resolve(
-            outcome.isConfirmed
-                ? const MutationOutcome<bool>.unknown()
-                : outcome,
-          ),
+        final retained = attempt.resolve(
+          outcome.isConfirmed ? const MutationOutcome<bool>.unknown() : outcome,
         );
-        if (unsent == null) switchDraft();
+        if (retained == null) {
+          setState(() => _composerReadOnly = false);
+          await WidgetsBinding.instance.endOfFrame;
+          if (!mounted) return;
+        }
+        setState(() => unsent = retained);
+        if (retained == null) switchDraft();
       }
     } finally {
-      if (mounted) setState(() => localBusy = false);
+      if (mounted) {
+        setState(() {
+          localBusy = false;
+          _composerSendActive = false;
+        });
+      }
     }
   }
 
@@ -2510,7 +2539,8 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
                             key: const ValueKey('composer'),
                             controller: composer,
                             focusNode: composerFocus,
-                            readOnly: unsent != null,
+                            readOnly: _composerReadOnly,
+                            canRequestFocus: !_composerSendActive,
                             minLines: 1,
                             maxLines: compact
                                 ? 1

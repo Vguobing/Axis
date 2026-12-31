@@ -21,6 +21,69 @@ Future<void> chord(
 }
 
 void main() {
+  testWidgets('composer unfocuses before locking and unlocks before clearing', (
+    tester,
+  ) async {
+    final requests = <String>[];
+    final replies = <Completer<MutationOutcome<bool>>>[];
+    await fixture(
+      tester,
+      const Size(1250, 850),
+      integratedMacChrome: true,
+      send: (sid, body, key) {
+        requests.add('$sid/$body/$key');
+        final reply = Completer<MutationOutcome<bool>>();
+        replies.add(reply);
+        return reply.future;
+      },
+    );
+    TextField field() => tester.widget<TextField>(composer);
+    final controller = field().controller!;
+    await tester.enterText(composer, '保留原始文本');
+    await tester.pump();
+    expect(field().focusNode!.hasFocus, isTrue);
+    // A controller mutation during read-only semantics is never allowed.
+    var clearedEditable = false;
+    void onChange() {
+      if (controller.text.isEmpty) {
+        expect(field().readOnly, isFalse);
+        expect(field().focusNode!.hasFocus, isFalse);
+        expect(field().canRequestFocus, isFalse);
+        clearedEditable = true;
+      }
+    }
+
+    controller.addListener(onChange);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.enter);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.enter);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.pump();
+    expect(field().focusNode!.hasFocus, isFalse);
+    expect(field().readOnly, isFalse);
+    expect(field().canRequestFocus, isFalse);
+    await tester.pump();
+    expect(field().readOnly, isTrue);
+    expect(requests, hasLength(1));
+    expect(controller.text, '保留原始文本');
+    replies[0].complete(const MutationOutcome.unknown());
+    await tester.pumpAndSettle();
+    expect(field().readOnly, isTrue);
+    expect(field().canRequestFocus, isTrue);
+    await tester.tap(composer);
+    await tester.pump();
+    await chord(tester, LogicalKeyboardKey.shiftLeft);
+    expect(requests, hasLength(2));
+    expect(requests[1], requests[0]);
+    replies[1].complete(const MutationOutcome.confirmed(true));
+    await tester.pumpAndSettle();
+    expect(clearedEditable, isTrue);
+    expect(controller.text, isEmpty);
+    expect(field().readOnly, isFalse);
+    expect(field().canRequestFocus, isTrue);
+    controller.removeListener(onChange);
+    expect(tester.takeException(), isNull);
+  });
   testWidgets(
     'Mac focused Shift+Return and keypad Enter send once; Cmd+Return still works; bare Return newline',
     (tester) async {
