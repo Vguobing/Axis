@@ -397,3 +397,6 @@
 - 固定6eb0f51 Node375/3跳过、原Flutter389/5失败（测试mock缺失），独立续跑31 native全通过；补2份测试及超时/销毁两用例后根完整归档+单独待审齿轮源398/398、analyze无问题。当前实装仍07bf90a，真实原生齿轮及本机真实聊天helper研发进行中。
 
 - 23:27 本机聊天helper第三阶段源码与专属wire已静态/合成9/9通过；实际受信receiver、签名manifest、opaque v6 bridge 未接，默认硬拒，尚不能用户真实聊天。见 docs/LOCAL_CHAT_PREVIEW.md。
+
+## 2026-12-31 08:58 · 真实聊天接收端与可信边界
+- 固定公开efdd2ac Node377/3已知SKIP；新增接收端真实Node/CryptoKit Ed25519跨语言/原子合成v6回执阶段机，根15/15。真实签名/原生权威未启用。独立安全审查否决普通同UID文件证明真实生成，最短真实验收路径为独立签名App+内嵌XPC+唯一原生SQLite，见 docs/LOCAL_CHAT_NATIVE_TRUST.md。

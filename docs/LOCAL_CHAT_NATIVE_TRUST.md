@@ -1,0 +1,22 @@
+# 本机真实聊天的原生可信边界（2026-12-31）
+
+本轮独立审查结论：现有 Node v6 journal / signed-control 文件协议只能验证合成适配、真实密码学和事务，不具备真实推理 provenance。即使所有 nonce、SHA256、私有目录权限与 Ed25519 控制签名正确，反向 helper 回执未受 OS 对端身份认证；同 UID 进程可伪造文件中的 RESULT。不能把检测到完整文件或可验签控制命令当作模型生成的证明。现开发机外部 Node 也不是已签名、固定依赖闭包的可信执行主体，不允许将 v6 工厂由字符串改成 real、双写、以 Renderer/argv/普通 PID/文件证明授权或回执。
+
+## 决策：最短第一条独立真实聊天闭环
+
+1. 独立 AppKit 本机预览（固定 LIGHT 权重、本人明确非私密短 prompt、无远端/工具/账号），内含独立原生签名 XPC receiver service。该服务持有本机唯一私有 SQLite 权威日志，不接正式 AxisStore/用户历史/远端；不与合成 Node v6 双写。预览的只读 History 获取同一 ledger。
+2. 两端精确实际代码签名要求在连接 resume 前设置；固定 Team、完整 bundle identifier、可信 manifest / 精确包摘要、禁止 ad-hoc/debug 和任意配置来源。已签名 helper 的可变 UUID 必须来自精确受信一次启动的完整标识，不允许以任意前缀或全 Team 放行。无真实已配置签名能力时默认关闭。对端身份应绑定具体 XPC 连接上的每一消息，普通静态 bundle/PID/路径或同 UID 不是证据。
+3. 受信 UI 显式 approve → receiver 创建同一 scope/request/approval/input digest，原子记录正文与事件；经一条已验 XPC 连接 challenge、冻结 prompt 及一次性持久 launch/dispatch gate；只读 PowerBox 确认固定模型哈希/资源、独立五项隔离探测与正对照；同一连接一次性 Run lease、完整 EOG/length 输出，receiver 独立检查 UTF8/UTF16/摘要及 exact scope 后一次原子记录 terminal/assistant/event/link。关闭、身份变化、错误、断线、重启时未派发记 not_dispatched、执行不确定记 unknown；不重连自动派发、不重播、无部分正文。Ed25519 临时公钥若用来证明附加协议，则只能通过已认证 XPC challenge 固定在内存（不能从 argv/环境/普通文件读取）。结果优先直接走 XPC；旧文件协议留作合成测试。
+4. 优先 App 内嵌私有 XPC service（Contents/XPCServices），不增通用 mach/global-name、宽文件、网络权限或公开服务。是否能在实际沙盒合规获取服务、保存私有 ledger、完成双向代码签名检查，必须以独立签名的实际合成 APP 验证；若权限不成立保持关闭，不绕行。五项网络隔离正对照需要受审独立签名 harness 的固定回环监听；网络 entitlement 本身不证明仅回环，不加给模型 helper。
+5. 未来若将现有 Node v6 变为真实权威，先独立决定受信打包 Node runtime 与固定只读、封包验证的 JS 依赖闭包、由受信原生进程绑定独占子进程通信/FD与真实 opaque capability，或明确迁移原生 journal；未证明这一边界不接正式工作台，不双写。
+
+## SDK 已核对的事实与未验证边界
+
+- 本机 MacOSX27.3 SDK 的 usr/include/xpc/connection.h 中公开 xpc_connection_set_peer_code_signing_requirement（macOS 12.0），逐消息校验并拒绝对端条件错误；每个 connection 仅设置一次，启动前配置。返回 XPC_ERROR_PEER_CODE_SIGNING_REQUIREMENT 必须中止。xpc_connection_create_mach_service 的 listener 需要 launchd 注册，不能任意动态注册。Foundation NSXPCConnection.h 的 setCodeSigningRequirement 为 macOS 13；项目最低 macOS12，优先 libxpc API，不能无声提高最低版本。
+- Security SecCode.h 提供 kSecGuestAttributeAudit；仅在有受支持 API 真实得到 audit token 时可核对，不使用私有 API 或普通 PID fallback。Apple 已有开发者 Team / 签名角色、独立 signed app bundle/user input/服务注册尚未确认。上述是 SDK 命令接口证据和工程设计，并非实际 XPC 沙盒权限、peer 签名或模型运行验收。
+
+## 下一阶段明确关卡
+
+- 单独 native SQLite ledger 源文件、合成临时库及实际崩溃重启回归，真实入口默认禁用；审批→用户消息+event，持久一回 launch/dispatch burn，终态+助手+event+唯一链接，同一权威；拒错 scope、late、重放、失败回滚。
+- 独立 native XPC receiver/self-check 与受限 typed wire、静态 SDK 检查；另经本人批准生成独立签名合成 app，无模型、实际双向 identity、同 Team 错 ID、未签名/错 manifest、同 UID 伪造文件、重连/中断等验收。未通过不得启用模型。
+- 最后另取得用户实际单次非私密短 prompt 与固定模型只读权限，实机五项隔离、零外部连接、真实完整响应+唯一权威记录；失败保持未知，不称正式产品已打通。当前无需用户执行或分享密码/密钥；真实签名、测试主体、账户、安装和正式分发仍另门。
