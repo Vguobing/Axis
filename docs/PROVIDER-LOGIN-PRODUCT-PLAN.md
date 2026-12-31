@@ -36,3 +36,7 @@
 - 先独立正式签名候选（已有 Apple 账号/团队、无需先购买会员；所有者操作只集中在需要时），验证专属 Keychain dummy add/reopen/delete，无真实账户；之后 DeepSeek 安全 Key 登记、查询真实余额，再区分实际推理确认。相关已有 `AxisNativeLocalProviderLedger`、`AxisNativeLocalProviderController`、`AxisDeepSeekCredentialVault`、`AxisDeepSeekPrivateBalance`、`AxisNativeLocalProviderFlutterBridge`。
 - OpenAI 本机官方授权纯协议与签名回调设计并行。其实际登录等安全门满足后再通知用户。Claude/Gemini 先做正式授权/额度类型与状态契约，不编造账号数据。
 - 统一显示：未配置/已保存未测试/真实认证通过/实际可用/错误/已撤销/未知；余额、窗口限额、历史费用、套餐和本机计数分别建模，明确源与更新时间，绝不用 0/免费/无限替代未知。账户切换不篡改过去消息的模型来源；一次请求绑定 account generation/actor/project/session/model/requestId，未知原意图保持不重发。UI 使用设置“模型与服务”和底栏已有组件，实际能力开通前不显示假交互。
+
+### 19:54 SIWC 身份真实性核验新增证据
+
+官方公开 [discovery](https://auth.openai.com/.well-known/openid-configuration) 宣告 issuer `https://auth.openai.com`、JWKS `https://auth.openai.com/.well-known/jwks.json`、RS256。按 [官网集成验签示例](https://developers.openai.com/siwc/website) 实现独立 `AxisOpenAIPlanIDTokenVerifier.swift`，80项临时合成Security签名严格验签、claims/返回subject边界检查 PASS；无可信实际 native HTTPS JWKS loader 时 production_verify 硬拒。合成签名永不授权身份或推理，未请求真实JWKS、token、账号、计费；下一步受信加载器、持久一次attempt、原生签名与Keychain、由用户本人明确登录。

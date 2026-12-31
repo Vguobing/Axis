@@ -96,3 +96,5 @@
 - 19:39 9b6f756全量verify exit0（875普通PASS、3已知SKIP、38原生专项）；官方签名Node24.24.0验签副本真实SQLite与私有host生命周期2/2过，已清理。正式封包/实际安装未验。
 
 - 19:46 固定官方Node原件、来源签名/21项Git blob和版本闭包实际生成只读开发暂存，root独立核验25文件与5项离线测试通过，productionAllowed=false。正式签名和安装门仍待验。
+
+- 19:54 9709c46全量880普通PASS、38原生专项、3已知SKIP；OpenAI官方RS256 ID token严格签名/claims合成80项独立通过，真实trust/Keychain/登录未启用；不耗账号额度。
