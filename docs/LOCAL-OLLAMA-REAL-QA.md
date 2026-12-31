@@ -72,3 +72,11 @@ python3 -B scripts/ollama-real-once-qa.py --model-file "$APPROVED_GGUF" --execut
 - **实际跨独立 Node 进程新本机问答+只读恢复 PASS**：用户授权固定本机 Qwen，新私有候选先提交一条新的非私密「海水通常是什么颜色？请用一个词回答。」完成，真实 modelCalls=1，旧 owned host 正常关闭；另一全新 Node 进程重新启动官方签名禁云 runtime、同 profile/token hash/journal/project/session、不同 instance，已存 message/provenance 摘要与历史分页一致、同旧回执。实际只读恢复后 modelCalls 仍1、没有新推理，两个 owned host 均正常关闭，整个 QA exit0；用户原有 Ollama listener PID1423 保留。脚本 `scripts/local-workbench-candidate-resume-qa.mjs` 手动明确 create/resume，不在 verify 自动运行。
 - 独立模型描述合同新增精确权重 SHA+字节数/opaque reference/支持的签名 engine/资源约束；registry/catalog manifest digest 不等同权重身份，不授执行权/读取授权/额度。无路径、命令、URL、凭据、外部地址、生产旗标；目录仅观察；未添加实际文件选择/多模型/启停。生产网络出口、同UID无限制访问和子 runner 隔离仍待解决。
 - UI 专责新增普通设置「模型与服务」：复用现有模型目录只读缓存、中文/英文、窄窗、键盘可达；真实候选明确 verified/pending/unknown 及来源；所连接身份不可核实则撤回 Qwen 名称，未测试不可选、未知额度不显示为0或免费；无虚假启停/添加按钮。26项候选/设置/widget回归、4文件 analyze 通过（专责证据）；未启动正式 UI、未连账号/模型，不代表原生 AX 新验收。后续根全量复验、可信原生文件选择/统一模型管理、正式用户数据备份迁移与真实账号登录仍独立门。
+
+## 2026-12-31 19:11 CST：已登记真实 GGUF 到可信候选 runtime（无推理），下一步原生选择和账户
+
+- 固定 ae721a6 独立完整 `scripts/verify.sh` 退出0：Node 443 total /440 PASS/3已知SKIP/0 FAIL；Flutter 414 PASS，analyze0，34个原生专项通过。此后未修改正式应用/用户数据。
+- 独立 candidate registry 新源码：source regular owner、无符号/硬链接、GGUF magic/minimum header、8GiB上限/空间reserve、前后文件身份/大小/mtime/ctime、流式SHA256、私有0600/0700、无覆盖发布+SQLite index与OS锁、相同SHA去重/重开/防伪造；仅 owner in-process，非 HTTP/文件选择授权、非完整模型解析或执行。根九项合成/路由防伪测试 PASS；真实磁盘耗尽/变更竞争与硬链接发布中断恢复等仍未独立过。
+- **实际用户已批准固定 Qwen 文件**流式复制/注册 SHA、491400064B 正确，registry 正常关闭重开，同 descriptor；通过内部可信 registry brand+profile ID/descriptorDigest 解析固定已核验权重，实际官方签名独立禁云运行时 ready，modelCalls=0、messages 0；整体脚本 exit0，随后自有runtime和registry关闭，源文件未修改。仅固定已测权重及资源界限可启动，其它导入资料保持 prepared_candidate、不授执行权限。手动脚本 `scripts/local-model-registry-ready-qa.mjs`，未开放真实 UI 选择/启动入口。
+- 原生用户选文件的 app-scoped bookmark 不能授 Node 主机访问；下一关是用户明确 NSOpenPanel 只读选择、短租约、身份验证 broker/FD 受信传递（不把 path、bookmark、token 暴露给 Flutter/HTTP）；当前 XPC sealed loader 未接，功能入口继续不提供假按钮。
+- [各家真实账户/额度实现路线](PROVIDER-LOGIN-PRODUCT-PLAN.md)：官方 SIWC 开源本地路径、DeepSeek余额、Claude身份登录与计费的区别、Gemini项目级限额，账号登录仍由用户本人，开发不使用其 Work/Codex/付费额度。正式前独立签名/Keychain与OAuth loopback gate，根 LICENSE及合规待本人必要时集中决策；不把仓库公开等同于已授权。

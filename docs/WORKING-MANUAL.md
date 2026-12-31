@@ -76,3 +76,5 @@
 - 18:59 普通工作台实际独立 Release 数据闭环通过，两条真实本机问题的UI原文、失回执恢复、刷新/重连与SQLite重开证明；模型语义两问未命中且AX gate失败，尚未安装。详 HANDOFF 18:59、LOCAL-OLLAMA-REAL-QA、当日日志。下一步产品化，不重复已核验问答。
 
 - 19:06 实际候选本机模型跨独立进程正常关闭/重启的同身份、会话、历史及旧回执只读恢复通过，无额外推理；合成SIGKILL未知不重发。设置模型与服务为真实只读切片，26项回归过，未配置的操作不提供假按钮。正式发布门未通过、实装0128不变。详 HANDOFF。
+
+- 19:11 固定源码 ae721a6 全量 verify exit0（854普通+34原生专项、3已知skip）；真实固定Qwen经registry准备、重开、启动ready，零推理。原生真实选文件/签名IPC门未接。各家真实账号/额度官方路线见 [PROVIDER-LOGIN-PRODUCT-PLAN](PROVIDER-LOGIN-PRODUCT-PLAN.md)。

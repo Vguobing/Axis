@@ -7,6 +7,7 @@ import {makeHostIdentity,challenge} from './lifecycle.mjs';
 import {strictOwnedQaJSON,validOwnedQaText} from './local_ollama_owned_qa_protocol.mjs';
 import {openLocalOllamaCandidateRuntime,isLocalOllamaCandidateRuntime} from './local_ollama_candidate_runtime.mjs';
 import {createWorkbenchLocalCandidateJournal,reopenWorkbenchLocalCandidateJournal} from './workbench_local_candidate_journal.mjs';
+import {isLocalModelArtifactRegistry} from './local_model_artifact_registry.mjs';
 
 const modelId='axis-qa-qwen:0.5b';
 const modelDigest='1d9614638d18024d0fbb36575a15f1302a3adf044df10345688ec4f6e1c4ff32';
@@ -129,4 +130,22 @@ export async function openLocalWorkbenchCandidateHost(options={}){
         return closed;
       }});
   }catch(e){try{server?.close();await j?.close();}finally{await runtime.close();}throw e;}
+}
+
+// Owner-only registered artifact launch. No HTTP endpoint or UI path/key.
+// Current actual engine supports only the rigorously tested fixed weight and
+// bounds, not arbitrary imported GGUFs. Import is preparation, not permission.
+// The underlying runtime independently reopens/rehashes all bytes.
+export async function openRegisteredLocalWorkbenchCandidateHost(options={}){
+  const hasProfile=exact(options,['registry','profileId','descriptorDigest','profile']);
+  if((!hasProfile&&!exact(options,['registry','profileId','descriptorDigest']))||
+     !isLocalModelArtifactRegistry(options.registry)||!safeHex(options.profileId)||!safeHex(options.descriptorDigest))
+    throw Error('explicit prepared model profile required');
+  const prepared=await options.registry.resolvePreparedProfile({profileId:options.profileId,descriptorDigest:options.descriptorDigest});
+  const d=prepared.profile.descriptor;
+  if(!isLocalModelArtifactRegistry(options.registry)||d.artifact.weightSha256!==modelDigest||d.artifact.sizeBytes!==491400064||
+     d.engine.kind!=='ollama-macos-signed'||d.engine.version!=='0.40.26'||d.limits.contextTokens!==1024||
+     d.limits.maxOutputTokens!==128||d.limits.requestTimeoutMs!==120000)
+    throw Error('prepared model is not the currently verified candidate');
+  return openLocalWorkbenchCandidateHost(hasProfile?{modelFile:prepared.artifactPath,profile:options.profile}:{modelFile:prepared.artifactPath});
 }

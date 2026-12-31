@@ -1,6 +1,20 @@
 # 天枢 Axis · 接手入口（持续更新）
 
-**最近补充独立验收快照：2026-12-31 19:06 CST。** 当前分支 main；以下最新补充优先于后面的历史状态表（用 `git log -1` 确认实际版本）。公开开发预览标签为 `v0.0.0001`，并非正式产品发行。本文只是快照和阅读索引，不替代 Git、测试或真实设备证据；后续更新本页时用最新确认事实替换状态表，历史只追加到工作日志。
+**最近补充独立验收快照：2026-12-31 19:11 CST。** 当前分支 main；以下最新补充优先于后面的历史状态表（用 `git log -1` 确认实际版本）。公开开发预览标签为 `v0.0.0001`，并非正式产品发行。本文只是快照和阅读索引，不替代 Git、测试或真实设备证据；后续更新本页时用最新确认事实替换状态表，历史只追加到工作日志。
+
+## 接手先看：当前可操作状态（2026-12-31 19:11 CST）
+
+| 事项 | 当前事实与下一关 |
+|---|---|
+| 安装和源码 | 实装 **0128** / ac19566；开发 0129，已通过的普通候选真实数据路径不在默认安装入口，不能称已升级。公开 main 仍是已批准的 2b483fc；本地更新用 Git 检查，后续明确确认同步范围，不将私有 profile/模型/安装包一并推送。 |
+| 模型真实执行 | 独立 Qwen 0.5B 多轮（蓝星）实测上下文正确；普通 macOS Release 候选 UI（秋叶）两轮真实原文、回执、失回执恢复、刷新、断开重连及 SQLite 重开均通过，但轻量模型语义测试两问未命中。 |
+| 跨进程恢复 | 新私有 v9 profile 实际两个独立 Node 进程，原会话、历史、旧回执、token/journal身份不变，新 instance，modelCalls仍1；正常退出恢复 PASS。SIGKILL 未知不重复为独立合成通过，非真实推理崩溃；暂不承诺临时目录跨 reboot 保存。 |
+| UI/UX 与设置 | 普通工作台候选可见真实 Qwen 来源，正常 demo 不受影响；新增模型与服务设置，只读真实目录/候选状态；未测试不可选、额度未知、未启用的操作不造假按钮。专责26/widget及根后端15项通过。 |
+| 正式发布阻塞 | AX root=false / 原生树门 FAIL，不声称 VoiceOver 或崩溃已修。OS 出口、同UID peer/runner隔离、稳定的真实模型文件注册与管理、正式 DB 备份迁移/跨进程真实异常、实际用户安装、供应商账号/额度、iPhone真实远程等尚未完成。 |
+| 下一步 | 固定已批准权重真实注册/重开registry/启动ready已通过、零推理；下一步原生安全文件选择/受信FD桥（不可借HTTP传路径）→统一 managed host/runtime →普通设置真实启停/选定模型→正式实例/数据库迁移和用户验收。先做纵向真实闭环，不重复旧测试问题、不增加无关演练。 |
+| 用户配合 | 常规本机模型测试已获授权，可自行完成；云模型账号用户亲自登录，不使用 Work/Codex 或付费兜底。手机今日已拔线，明天仅已准备好再集中请连接；各家账户路线见 [官方授权与额度](docs/PROVIDER-LOGIN-PRODUCT-PLAN.md)。 |
+
+最近具体证据见 [真实本机 QA](docs/LOCAL-OLLAMA-REAL-QA.md)、[交付路线](docs/NEXT-DELIVERY-PLAN.md)、[今日工作日志](docs/work-log/2026-12-31.md)；下方日期段落与旧表为历史证据，冲突以当前快照/最新实际测试为准。
 
 ## 2026-12-31 18:25 CST：本机问答预览真实执行，但原生显示验收失败
 
@@ -52,6 +66,15 @@
 - **实际跨独立 Node 进程新本机问答+只读恢复 PASS**：用户授权固定本机 Qwen，新私有候选先提交一条新的非私密「海水通常是什么颜色？请用一个词回答。」完成，真实 modelCalls=1，旧 owned host 正常关闭；另一全新 Node 进程重新启动官方签名禁云 runtime、同 profile/token hash/journal/project/session、不同 instance，已存 message/provenance 摘要与历史分页一致、同旧回执。实际只读恢复后 modelCalls 仍1、没有新推理，两个 owned host 均正常关闭，整个 QA exit0；用户原有 Ollama listener PID1423 保留。脚本 `scripts/local-workbench-candidate-resume-qa.mjs` 手动明确 create/resume，不在 verify 自动运行。
 - 独立模型描述合同新增精确权重 SHA+字节数/opaque reference/支持的签名 engine/资源约束；registry/catalog manifest digest 不等同权重身份，不授执行权/读取授权/额度。无路径、命令、URL、凭据、外部地址、生产旗标；目录仅观察；未添加实际文件选择/多模型/启停。生产网络出口、同UID无限制访问和子 runner 隔离仍待解决。
 - UI 专责新增普通设置「模型与服务」：复用现有模型目录只读缓存、中文/英文、窄窗、键盘可达；真实候选明确 verified/pending/unknown 及来源；所连接身份不可核实则撤回 Qwen 名称，未测试不可选、未知额度不显示为0或免费；无虚假启停/添加按钮。26项候选/设置/widget回归、4文件 analyze 通过（专责证据）；未启动正式 UI、未连账号/模型，不代表原生 AX 新验收。后续根全量复验、可信原生文件选择/统一模型管理、正式用户数据备份迁移与真实账号登录仍独立门。
+
+
+## 2026-12-31 19:11 CST：已登记真实 GGUF 到可信候选 runtime（无推理），下一步原生选择和账户
+
+- 固定 ae721a6 独立完整 `scripts/verify.sh` 退出0：Node 443 total /440 PASS/3已知SKIP/0 FAIL；Flutter 414 PASS，analyze0，34个原生专项通过。此后未修改正式应用/用户数据。
+- 独立 candidate registry 新源码：source regular owner、无符号/硬链接、GGUF magic/minimum header、8GiB上限/空间reserve、前后文件身份/大小/mtime/ctime、流式SHA256、私有0600/0700、无覆盖发布+SQLite index与OS锁、相同SHA去重/重开/防伪造；仅 owner in-process，非 HTTP/文件选择授权、非完整模型解析或执行。根九项合成/路由防伪测试 PASS；真实磁盘耗尽/变更竞争与硬链接发布中断恢复等仍未独立过。
+- **实际用户已批准固定 Qwen 文件**流式复制/注册 SHA、491400064B 正确，registry 正常关闭重开，同 descriptor；通过内部可信 registry brand+profile ID/descriptorDigest 解析固定已核验权重，实际官方签名独立禁云运行时 ready，modelCalls=0、messages 0；整体脚本 exit0，随后自有runtime和registry关闭，源文件未修改。仅固定已测权重及资源界限可启动，其它导入资料保持 prepared_candidate、不授执行权限。手动脚本 `scripts/local-model-registry-ready-qa.mjs`，未开放真实 UI 选择/启动入口。
+- 原生用户选文件的 app-scoped bookmark 不能授 Node 主机访问；下一关是用户明确 NSOpenPanel 只读选择、短租约、身份验证 broker/FD 受信传递（不把 path、bookmark、token 暴露给 Flutter/HTTP）；当前 XPC sealed loader 未接，功能入口继续不提供假按钮。
+- [各家真实账户/额度实现路线](PROVIDER-LOGIN-PRODUCT-PLAN.md)：官方 SIWC 开源本地路径、DeepSeek余额、Claude身份登录与计费的区别、Gemini项目级限额，账号登录仍由用户本人，开发不使用其 Work/Codex/付费额度。正式前独立签名/Keychain与OAuth loopback gate，根 LICENSE及合规待本人必要时集中决策；不把仓库公开等同于已授权。
 
 ## 1. 产品是什么、做到什么才算完成
 

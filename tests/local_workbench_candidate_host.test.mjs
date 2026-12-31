@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {candidateRoute,openLocalWorkbenchCandidateHost} from '../services/host/local_workbench_candidate_host.mjs';
+import {candidateRoute,openLocalWorkbenchCandidateHost,openRegisteredLocalWorkbenchCandidateHost} from '../services/host/local_workbench_candidate_host.mjs';
 const session='candidate-session-1';
 test('candidate raw route table accepts only one exact session, readback and explicit message',()=>{
   assert.deepEqual(candidateRoute('GET','/api/state',session),{kind:'state'});
@@ -23,4 +23,9 @@ test('candidate raw route table accepts only one exact session, readback and exp
 test('candidate cannot be forged using a caller runtime or alternate host option',async()=>{
   await assert.rejects(openLocalWorkbenchCandidateHost({modelFile:'relative',productionAllowed:true}),/explicit candidate model file required/);
   await assert.rejects(openLocalWorkbenchCandidateHost({modelFile:'relative',runtime:{}}),/explicit candidate model file required/);
+});
+
+test('registered candidate rejects forged registry authority before local runtime startup',async()=>{
+  const hex='a'.repeat(64);
+  await assert.rejects(openRegisteredLocalWorkbenchCandidateHost({registry:{resolvePreparedProfile:()=>{throw new Error('must not call');}},profileId:hex,descriptorDigest:hex}),/explicit prepared model profile required/);
 });
