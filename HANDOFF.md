@@ -91,3 +91,5 @@
 - 23:27 [本机聊天第三阶段](docs/LOCAL_CHAT_PREVIEW.md)：独立原生AppKit/严格签名控制与候选回执源码，9/9（含前阶段）；receiver/真实签名/bridge仍缺，实际推理/权重/用户库未访问。当前下一步独立receiver与统一权威日志，不启生产。
 
 - 12-31 08:58 [实际本机聊天可信边界](docs/LOCAL_CHAT_NATIVE_TRUST.md)：源已完成跨语言真实Ed25519和合成阶段机(15/15); 原Node v6和文件回执仅测试，不可宣称真实。先独立原生签名预览、内嵌可信XPC及单一SQLite ledger；正式主机/设备/模型不启。固定efdd2ac Node377/3SKIP。
+
+- 09:01 原生本机聊天唯一SQLite权威源码已落地、5组根复验及真实3子进程中断恢复、纳入verify。只允许合成test宏，openProduction硬拒；下一步原生XPC peer身份及单独签名原生QA，见 docs/LOCAL_CHAT_NATIVE_TRUST.md。

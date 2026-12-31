@@ -400,3 +400,5 @@
 
 ## 2026-12-31 08:58 · 真实聊天接收端与可信边界
 - 固定公开efdd2ac Node377/3已知SKIP；新增接收端真实Node/CryptoKit Ed25519跨语言/原子合成v6回执阶段机，根15/15。真实签名/原生权威未启用。独立安全审查否决普通同UID文件证明真实生成，最短真实验收路径为独立签名App+内嵌XPC+唯一原生SQLite，见 docs/LOCAL_CHAT_NATIVE_TRUST.md。
+
+- 09:01 原生唯一SQLite ledger源码5组合成根复验通过，包括3真实测试子进程中断/reopen、原子rollback/不重放；生产入口关闭，下一步XPC peer trust与独立签名合成实机，才可实际本机非私密聊天。

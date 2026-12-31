@@ -20,3 +20,10 @@
 - 单独 native SQLite ledger 源文件、合成临时库及实际崩溃重启回归，真实入口默认禁用；审批→用户消息+event，持久一回 launch/dispatch burn，终态+助手+event+唯一链接，同一权威；拒错 scope、late、重放、失败回滚。
 - 独立 native XPC receiver/self-check 与受限 typed wire、静态 SDK 检查；另经本人批准生成独立签名合成 app，无模型、实际双向 identity、同 Team 错 ID、未签名/错 manifest、同 UID 伪造文件、重连/中断等验收。未通过不得启用模型。
 - 最后另取得用户实际单次非私密短 prompt 与固定模型只读权限，实机五项隔离、零外部连接、真实完整响应+唯一权威记录；失败保持未知，不称正式产品已打通。当前无需用户执行或分享密码/密钥；真实签名、测试主体、账户、安装和正式分发仍另门。
+
+
+## 09:01 已完成的原生 ledger 源切片
+
+- 新 services/host/native/AxisLocalChatReceiverLedger.swift、tests/native-local-chat-receiver-ledger-test.swift 和 scripts/native-local-chat-receiver-ledger-test.sh，编译无测试宏的真实SDK Werror 类型检查通过；openProduction() 恒拒，只有编译明确 AXIS_LOCAL_CHAT_RECEIVER_LEDGER_TEST 宏的 syntheticFixture 可用。源 label 为 synthetic_native_chat_receiver、独立 v6 合成 Node 之外的原生库。
+- 固定合成私有临时目录、0700/0600、普通链接/FD/path/manifest身份、防并行 flock，实际 SQLite FULL / DELETE 事务。新唯一请求与审批；批准原子正文及事件，拒绝不保存prompt；独立 claim/burnRun 与一次不透明 ticket，审查固定模型/input/nonce/scope；仅完整合法 EOG/length/UTF8/16/hash synthetic result 一次原子 assistant/terminal/event/receipt。任何失败不重派；事务回滚不产幽灵正文。三个真实独立测试子进程 _exit / reopen 的 prepared/claimed/dispatch 各恢复 not_dispatched/not_dispatched/unknown；成功终态真实重开可读。根5组全部通过，纳入 verify.sh。目录检查非抗恶意同UID的真实身份。
+- 当前仍未建立 XPC service、自身/对端签名/授权 capability、实际 model helper 执行入口或预览 UI 寻址；不得标记真实AI。下一关仍是最小原生XPC source wire + 真实签名隔离合成验证（须独立授权），再进行明确实际本机短文本单次验收。不向现有用户正式库迁移、不双写。
