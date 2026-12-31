@@ -615,14 +615,12 @@ class _AxisPreferencesState extends State<AxisPreferences> {
 
   Widget _modelStatusChip(String text, {bool warning = false}) {
     final colors = Theme.of(context).colorScheme;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-      decoration: BoxDecoration(
-        color: colors.surfaceContainerHigh,
-        borderRadius: BorderRadius.circular(6),
-      ),
+    // Read-only status values must not resemble a selectable control.
+    return Align(
+      alignment: AlignmentDirectional.centerEnd,
       child: Text(
         text,
+        textAlign: TextAlign.end,
         style: Theme.of(context).textTheme.labelMedium?.copyWith(
           color: warning ? colors.onSurfaceVariant : colors.onSurface,
         ),
@@ -1214,7 +1212,12 @@ class _AxisPreferencesState extends State<AxisPreferences> {
     final size = MediaQuery.sizeOf(context);
     final availableHeight =
         (size.height - MediaQuery.viewInsetsOf(context).bottom - 36)
-            .clamp(100.0, size.width < 630 ? 760.0 : 540.0)
+            .clamp(
+              100.0,
+              size.width < 630
+                  ? 760.0
+                  : (size.height * 0.84).clamp(540.0, 700.0),
+            )
             .toDouble();
     final type = Theme.of(context).textTheme;
     final colors = Theme.of(context).colorScheme;

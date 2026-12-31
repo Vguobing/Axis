@@ -2584,9 +2584,19 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
                     child: Padding(
                       padding: EdgeInsets.fromLTRB(
                         12,
-                        compact ? 5 : 8,
+                        compact ||
+                                (desktop &&
+                                    widget.integratedMacChrome &&
+                                    !widget.candidateMode)
+                            ? 5
+                            : 8,
                         12,
-                        compact ? 5 : 8,
+                        compact ||
+                                (desktop &&
+                                    widget.integratedMacChrome &&
+                                    !widget.candidateMode)
+                            ? 5
+                            : 8,
                       ),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -2662,9 +2672,14 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
                               border: InputBorder.none,
                               enabledBorder: InputBorder.none,
                               focusedBorder: InputBorder.none,
-                              contentPadding: const EdgeInsets.symmetric(
+                              contentPadding: EdgeInsets.symmetric(
                                 horizontal: 3,
-                                vertical: 9,
+                                vertical:
+                                    desktop &&
+                                        widget.integratedMacChrome &&
+                                        !widget.candidateMode
+                                    ? 6
+                                    : 9,
                               ),
                               counterText: '',
                             ),
@@ -2701,6 +2716,13 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
     required bool desktop,
     required bool composerRoute,
   }) {
+    // The normal native desktop conversation uses a quieter utility row.
+    // Candidate and compact/mobile routes retain their original disclosures.
+    final quietDesktop =
+        desktop &&
+        widget.integratedMacChrome &&
+        !widget.candidateMode &&
+        !compact;
     final hintText = widget.candidateMode
         ? tr(
             'Cmd/Shift+Enter 发送 · Enter 换行 · 最多 512 字符',
@@ -2717,7 +2739,7 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
     final hint = Tooltip(
       message: hintText,
       child: Text(
-        hintText,
+        quietDesktop ? tr('勿输入密钥', 'No secrets') : hintText,
         maxLines: 2,
         overflow: TextOverflow.ellipsis,
         style: type.labelSmall?.copyWith(color: colors.onSurfaceVariant),
@@ -2747,6 +2769,21 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
       final fullLabel = pendingApproval != null
           ? tr('重试原审批请求', 'Retry approval request')
           : tr('创建审批', 'Create approval');
+      final canCreateApproval =
+          canMutate &&
+          sessionBindingMatches &&
+          unsent == null &&
+          pendingCreate == null;
+      if (quietDesktop && pendingApproval == null) {
+        return compactIcon(
+          key: const ValueKey('axis-composer-create-approval'),
+          icon: Icons.rule,
+          tooltip: fullLabel,
+          action: canCreateApproval ? createApproval : null,
+          desktop: true,
+          color: colors.onSurfaceVariant,
+        );
+      }
       final button = TextButton.icon(
         style: compactTextStyle(desktop: desktop).merge(
           TextButton.styleFrom(
@@ -2755,13 +2792,7 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
                 : colors.onSurfaceVariant,
           ),
         ),
-        onPressed:
-            canMutate &&
-                sessionBindingMatches &&
-                unsent == null &&
-                pendingCreate == null
-            ? createApproval
-            : null,
+        onPressed: canCreateApproval ? createApproval : null,
         icon: const Icon(Icons.rule, size: 16),
         label: Text(
           short && pendingApproval == null ? tr('审批', 'Approval') : fullLabel,
@@ -2795,6 +2826,16 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
                 : tr('发送', 'Send'),
             child: FilledButton.icon(
               key: const ValueKey('send'),
+              style: quietDesktop && unsent == null
+                  ? FilledButton.styleFrom(
+                      minimumSize: const Size(0, 32),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 5,
+                      ),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    )
+                  : null,
               onPressed:
                   canSendMessage &&
                       sessionBindingMatches &&
@@ -2821,7 +2862,12 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
     return LayoutBuilder(
       builder: (context, constraints) {
         final buttons = actionButtons(constraints.maxWidth < 280);
-        if (!compact && constraints.maxWidth >= 520) {
+        if (!compact &&
+            constraints.maxWidth >=
+                (quietDesktop && unsent == null && pendingApproval == null
+                    ? 360
+                    : 520) &&
+            MediaQuery.textScalerOf(context).scale(14) <= 18) {
           return Row(
             children: [
               Expanded(child: routeHint),

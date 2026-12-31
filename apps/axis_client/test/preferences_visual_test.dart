@@ -2,11 +2,16 @@ import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:axis_client/axis_theme.dart';
+import 'package:axis_client/local_model_settings_presentation.dart';
+import 'package:axis_client/local_model_status.dart';
 import 'package:axis_client/preferences.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+
+import 'local_model_inventory_test.dart' show fixtureScope;
+import 'local_model_status_test.dart' as inventory_fixture show Fake;
 
 const qaDir = String.fromEnvironment('AXIS_SETTINGS_QA_DIR');
 
@@ -14,6 +19,7 @@ void main() {
   for (final (size, en, dark, mac) in [
     (const Size(1250, 850), false, true, true),
     (const Size(1050, 760), true, false, true),
+    (const Size(760, 690), false, false, true),
     (const Size(390, 844), false, false, false),
     (const Size(320, 620), true, true, false),
   ]) {
@@ -41,6 +47,11 @@ void main() {
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
+      final inventory = LocalModelStatusController();
+      final api = inventory_fixture.Fake(initialFresh: true);
+      inventory.bind(api, fixtureScope(), () => true);
+      final candidate = ValueNotifier(CandidateModelSettingsState.ready);
+      await tester.pump();
       final root = GlobalKey();
       var theme = AxisTheme.create(dark ? Brightness.dark : Brightness.light);
       if (qaDir.isNotEmpty) {
@@ -82,6 +93,8 @@ void main() {
                         onLanguage: (_) {},
                         onTheme: (_) {},
                         isMac: mac,
+                        localModelStatus: inventory,
+                        candidateModelStatus: candidate,
                       ),
                     ),
                     child: Text(en ? 'Synthetic settings preview' : '合成设置预览'),
@@ -117,7 +130,7 @@ void main() {
       }
 
       await shot('appearance');
-      for (final page in ['keyboard', 'guide']) {
+      for (final page in [if (mac) 'models', 'keyboard', 'guide']) {
         await tester.tap(find.byKey(ValueKey('axis-settings-section-$page')));
         await tester.pumpAndSettle();
         if (page == 'guide') {
@@ -130,6 +143,16 @@ void main() {
           }
         }
         await shot(page);
+        if (page == 'models') {
+          expect(find.text('Qwen · 0.5B'), findsOneWidget);
+          expect(find.text(en ? 'Unknown' : '未知'), findsOneWidget);
+          final last = find.text('tiny:2b');
+          expect(last, findsOneWidget);
+          await tester.ensureVisible(last);
+          await tester.pumpAndSettle();
+          expect(last.hitTestable(), findsOneWidget);
+          await shot('models-scroll');
+        }
       }
       final done = find.widgetWithText(FilledButton, en ? 'Done' : '完成');
       expect(done.hitTestable(), findsOneWidget);
@@ -137,6 +160,10 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('axis-preferences')), findsNothing);
       expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+      inventory.dispose();
+      api.close();
+      candidate.dispose();
     });
   }
 }

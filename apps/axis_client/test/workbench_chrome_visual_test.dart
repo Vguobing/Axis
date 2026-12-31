@@ -249,7 +249,29 @@ void main() {
         expect(preferenceActions, 1);
         if (size.width >= 720) {
           final input = find.byKey(const ValueKey('composer'));
+          final composerFrame = find.byKey(
+            const ValueKey('axis-composer-frame'),
+          );
+          final emptyHeight = tester.getSize(composerFrame).height;
+          expect(emptyHeight, lessThan(110));
+          expect(
+            find
+                .byKey(const ValueKey('axis-composer-create-approval'))
+                .hitTestable(),
+            findsOneWidget,
+          );
+          expect(find.byTooltip(tr('创建审批', 'Create approval')), findsOneWidget);
           await tester.tap(input);
+          await tester.enterText(input, 'first line\nsecond line\nthird line');
+          await tester.pumpAndSettle();
+          expect(
+            tester.getSize(composerFrame).height,
+            greaterThan(emptyHeight),
+          );
+          expect(
+            tester.widget<TextField>(input).controller!.text,
+            'first line\nsecond line\nthird line',
+          );
           await tester.enterText(input, 'draft preserved');
           await tester.pumpAndSettle();
           final frame =
