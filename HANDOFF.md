@@ -107,3 +107,5 @@
 - 16:03 固定 ac19566 Release 的测试 staging 内嵌 Host 父子版本/修订一致且严格验签；另独立 ebbbe74 Release 普通 QA 真实窗口/AX tree 已打开，手动合成连接输入不一致，窗口不可用而进程仍在，不定性崩溃，两次 fixture 零业务并清理。还未实际 Release 发送与审批验收，旧安装不变。下一步独立测试专用一次连接简化，不调整生产认证/权限。
 
 - 16:12 重要：实际用户 Dock **已安装 v0.0.0128 / ac19566 local-development Release**，内嵌 Host 同版号；旧 app 保存于 dist/Axis.previous.20261231-1611-pre0128.app。用户真实合成 QA 发信和设置无闪退，实际包替换前正常停经验证 host（待审批0）且 GUI/host 空闲两次，严格验签及新 hash 281c9b405cba36c91a9c6492fadfa1bda80d6cf8f6d2259f9d7f0b6719668e2d。未自动启动/迁移/正式发行，旧 AX 全路径与真实 AI 未通过。下一实际交付编号0129，用户回来正常打开体验。版本台账为权威。
+
+- 16:13 下一开发源码 0129，实际安装仍0128。优先缩短真实模型等待：本机 Ollama 已监听 127.0.0.1:11434，仅新增独立合成回环聊天 adapter（根11/11），生产保持硬拒；实际本机/云路由隔离、固定模型信任和持久 journal/UI 尚未接。不能把 model catalogue 当作本机真实推理证据。见 docs/LOCAL-OLLAMA-CHAT.md。

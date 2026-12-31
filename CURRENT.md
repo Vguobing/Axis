@@ -414,3 +414,5 @@
 - 2026-12-31 14:43 CST：固定 ac19566 真实独立 Mac Release 编译完成、实际版号/源码元数据及 strict/deep ad-hoc 已核验（未运行/安装）。独立普通 Debug 客户端经实际真实合成 host 连接、发信一次/固定回执、草稿恢复、当前设置、A0/B1 与收尾全通过，实际 DB 验证 modelCalls=0。Release 崩溃回归尚无证据，不替换原安装、不对外发布。详 work-log。
 
 - 2026-12-31 16:12 CST：用户本人在独立真实 Release 合成 QA 发送一次、固定回执及设置正常无闪退；实际临时 DB modelCalls=0。用户授权本机开发版升级，精确原主机正常停止且空闲完成后，已备份并替换 Dock 安装包为 v0.0.0128 / ac19566 local-development Release，父子版本一致，strict/deep及主文件hash核验。未启动或改数据，正式公开发布与真实模型仍待验；下一新交付版本0129。真实现状见 VERSION-LEDGER、HANDOFF、work-log。
+
+- 2026-12-31 16:13 CST：本地开发源从已实际交付用户的0128递增下一候选0129。响应用户真实模型需求，新增 Ollama 隔离合成本机对话 adapter、11项实际回环 fixture PASS，production硬拒；未真实运行模型、未读权重/账户。仍需独立可信 daemon/持久 journal/UI/真实明确测试。用户 Dock 实装仍0128。
