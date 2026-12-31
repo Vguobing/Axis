@@ -80,3 +80,5 @@
 - 19:11 固定源码 ae721a6 全量 verify exit0（854普通+34原生专项、3已知skip）；真实固定Qwen经registry准备、重开、启动ready，零推理。原生真实选文件/签名IPC门未接。各家真实账号/额度官方路线见 [PROVIDER-LOGIN-PRODUCT-PLAN](PROVIDER-LOGIN-PRODUCT-PLAN.md)。
 
 - 19:18 已登记固定本机模型真实启动、空闲停止、重启原profile与重复intent幂等实测退出0（零调用）；OpenAI纯授权与原生只读GGUF grant合成通过，尚无真实账号/签名IPC/正式入口。见 HANDOFF，新增原生合成自动回归。
+
+- 19:25 ec7628a 全量 verify exit0（869普通+36原生专项、3已知SKIP）。受信文件桥低层离线复验通过，实际签名peer/原生OS传递仍硬拒；见 [Native 文件桥](NATIVE-MODEL-IMPORT-SECURE-BRIDGE.md)。UI独立合成截图审查进行精简，真实运行与原生验收分开。

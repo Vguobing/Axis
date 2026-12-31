@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import {createHash} from 'node:crypto';
-import {createLocalModelArtifactRegistry,reopenLocalModelArtifactRegistry,hasLocalArtifactStorageCapacity} from '../services/host/local_model_artifact_registry.mjs';
+import {createLocalModelArtifactRegistry,reopenLocalModelArtifactRegistry,hasLocalArtifactStorageCapacity,isLocalModelArtifactRegistry,createSyntheticLocalModelArtifactRegistry,reopenSyntheticLocalModelArtifactRegistry,createSyntheticLocalArtifactDescriptorTransfer} from '../services/host/local_model_artifact_registry.mjs';
 
 const limits={contextTokens:1024,maxOutputTokens:128,requestTimeoutMs:120000};
 const selected=(filePath,displayName='Synthetic GGUF fixture')=>({filePath,displayName,limits});
@@ -123,4 +123,70 @@ test('close racing an explicit import prevents new index write and rejects resol
     assert.deepEqual(await reopened.list(),[]);
     assert.deepEqual(await fs.readdir(path.join(reg.registryPath,'artifacts')),[]);
   }finally{await reopened?.close();await cleanup();}
+});
+
+const descriptorSelected=transfer=>({transfer,displayName:'Synthetic descriptor fixture',limits});
+test('descriptor fixture imports exact owned read-only handle once, indexes and reopens in separate namespace',async()=>{
+  const reg=await createSyntheticLocalModelArtifactRegistry();let reopened,fixtureTransfer;
+  try{
+    const bytes=fixture(9);
+    fixtureTransfer=await createSyntheticLocalArtifactDescriptorTransfer({fixtureBytes:bytes});
+    const first=await reg.importSelectedDescriptor(descriptorSelected(fixtureTransfer.transfer));
+    assert.equal(first.artifactStatus,'synthetic_fixture_only');
+    assert.equal(first.profile.descriptor.artifact.weightSha256,createHash('sha256').update(bytes).digest('hex'));
+    assert.equal(first.profile.productionAllowed,false);
+    assert.equal(fixtureTransfer.statusForTest().state,'closed');
+    assert.equal(fixtureTransfer.statusForTest().closeCount,1);
+    await assert.rejects(reg.importSelectedDescriptor(descriptorSelected(fixtureTransfer.transfer)),/unissued or consumed/);
+    await fixtureTransfer.cancel();assert.equal(fixtureTransfer.statusForTest().closeCount,1);
+    assert.equal(isLocalModelArtifactRegistry(reg),false);
+    assert.equal(reg.mode,'synthetic-fixture');
+    await assert.rejects(reg.resolvePreparedProfile({profileId:first.profile.profileId,descriptorDigest:first.profile.descriptorDigest}),/cannot resolve execution/);
+    assert.deepEqual(await reg.list(),[first.profile]);
+    const ref={registryPath:reg.registryPath,registryId:reg.registryId};
+    await reg.close();
+    await assert.rejects(reopenLocalModelArtifactRegistry(ref),/invalid private registry path/);
+    reopened=await reopenSyntheticLocalModelArtifactRegistry(ref);
+    assert.deepEqual(await reopened.list(),[first.profile]);
+    const duplicate=await createSyntheticLocalArtifactDescriptorTransfer({fixtureBytes:bytes});
+    try{
+      const second=await reopened.importSelectedDescriptor(descriptorSelected(duplicate.transfer));
+      assert.equal(second.deduplicated,true);assert.equal(second.artifactStatus,'synthetic_fixture_only');
+      assert.equal(duplicate.statusForTest().closeCount,1);
+    }finally{await duplicate.cancel();}
+  }finally{await fixtureTransfer?.cancel();await reopened?.close();await reg.close();await fs.rm(reg.registryPath,{recursive:true,force:true});}
+});
+test('actual registry rejects synthetic transfer and bare FD without adopting or closing it',async()=>{
+  const reg=await createLocalModelArtifactRegistry(),t=await createSyntheticLocalArtifactDescriptorTransfer({fixtureBytes:fixture()});
+  try{
+    assert.equal(isLocalModelArtifactRegistry(reg),true);
+    await assert.rejects(reg.importSelectedDescriptor(descriptorSelected(t.transfer)),/native descriptor broker unavailable/);
+    await assert.rejects(reg.importSelectedDescriptor({fd:0,displayName:'bad',limits}),/invalid registry fields/);
+    assert.equal(t.statusForTest().closeCount,0);assert.equal(t.statusForTest().state,'prepared');
+    assert.deepEqual(await reg.list(),[]);
+  }finally{await t.cancel();assert.equal(t.statusForTest().closeCount,1);await reg.close();await fs.rm(reg.registryPath,{recursive:true,force:true});}
+});
+test('fixture descriptor mutation, invalid magic, cancellation, and invalid metadata close exact owned handle once',async()=>{
+  const reg=await createSyntheticLocalModelArtifactRegistry();
+  const changed=await createSyntheticLocalArtifactDescriptorTransfer({fixtureBytes:fixture()});
+  const bad=await createSyntheticLocalArtifactDescriptorTransfer({fixtureBytes:Buffer.alloc(64,1)});
+  const cancelled=await createSyntheticLocalArtifactDescriptorTransfer({fixtureBytes:fixture()});
+  const during=await createSyntheticLocalArtifactDescriptorTransfer({fixtureBytes:fixture()});
+  const metadata=await createSyntheticLocalArtifactDescriptorTransfer({fixtureBytes:fixture()});
+  try{
+    await changed.mutateFixtureForTest(fixture(2));
+    await assert.rejects(reg.importSelectedDescriptor(descriptorSelected(changed.transfer)),/source changed before reading/);
+    await assert.rejects(reg.importSelectedDescriptor(descriptorSelected(bad.transfer)),/invalid GGUF magic/);
+    await cancelled.cancel();
+    await assert.rejects(reg.importSelectedDescriptor(descriptorSelected(cancelled.transfer)),/unissued or consumed/);
+    const copying=reg.importSelectedDescriptor(descriptorSelected(during.transfer));
+    const reject=assert.rejects(copying,/descriptor transfer cancelled/);
+    await during.cancel();await reject;
+    await assert.rejects(reg.importSelectedDescriptor({...descriptorSelected(metadata.transfer),displayName:'--invalid'}),/profile schema or label/);
+    for(const t of [changed,bad,cancelled,during,metadata])assert.equal(t.statusForTest().closeCount,1);
+    assert.deepEqual(await reg.list(),[]);
+  }finally{
+    for(const t of [changed,bad,cancelled,during,metadata])await t.cancel();
+    await reg.close();await fs.rm(reg.registryPath,{recursive:true,force:true});
+  }
 });

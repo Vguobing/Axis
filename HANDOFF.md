@@ -1,8 +1,8 @@
 # 天枢 Axis · 接手入口（持续更新）
 
-**最近补充独立验收快照：2026-12-31 19:18 CST。** 当前分支 main；以下最新补充优先于后面的历史状态表（用 `git log -1` 确认实际版本）。公开开发预览标签为 `v0.0.0001`，并非正式产品发行。本文只是快照和阅读索引，不替代 Git、测试或真实设备证据；后续更新本页时用最新确认事实替换状态表，历史只追加到工作日志。
+**最近补充独立验收快照：2026-12-31 19:25 CST。** 当前分支 main；以下最新补充优先于后面的历史状态表（用 `git log -1` 确认实际版本）。公开开发预览标签为 `v0.0.0001`，并非正式产品发行。本文只是快照和阅读索引，不替代 Git、测试或真实设备证据；后续更新本页时用最新确认事实替换状态表，历史只追加到工作日志。
 
-## 接手先看：当前可操作状态（2026-12-31 19:18 CST）
+## 接手先看：当前可操作状态（2026-12-31 19:25 CST）
 
 | 事项 | 当前事实与下一关 |
 |---|---|
@@ -11,7 +11,7 @@
 | 跨进程恢复 | 新私有 v9 profile 实际两个独立 Node 进程，原会话、历史、旧回执、token/journal身份不变，新 instance，modelCalls仍1；正常退出恢复 PASS。SIGKILL 未知不重复为独立合成通过，非真实推理崩溃；暂不承诺临时目录跨 reboot 保存。 |
 | UI/UX 与设置 | 普通工作台候选可见真实 Qwen 来源，正常 demo 不受影响；新增模型与服务设置，只读真实目录/候选状态；未测试不可选、额度未知、未启用的操作不造假按钮。专责26/widget及根后端15项通过。 |
 | 正式发布阻塞 | AX root=false / 原生树门 FAIL，不声称 VoiceOver 或崩溃已修。OS 出口、同UID peer/runner隔离、稳定的真实模型文件注册与管理、正式 DB 备份迁移/跨进程真实异常、实际用户安装、供应商账号/额度、iPhone真实远程等尚未完成。 |
-| 下一步 | 固定权重实际注册、独立服务启动/空闲停止/重启同profile已通过、零推理；原生低层只读grant已合成验证，下一步受信FD桥与统一 managed host/runtime（不可借HTTP传路径） →普通设置真实启停/选定模型→正式实例/数据库迁移和用户验收。先做纵向真实闭环，不重复旧测试问题、不增加无关演练。 |
+| 下一步 | 固定权重实际注册、独立服务启动/空闲停止/重启同profile已通过、零推理；原生只读grant、wire、peer seal、合成FD已验证；下一步真实签名受信FD桥与统一 managed host/runtime（不可借HTTP传路径） →普通设置真实启停/选定模型→正式实例/数据库迁移和用户验收。先做纵向真实闭环，不重复旧测试问题、不增加无关演练。 |
 | 用户配合 | 常规本机模型测试已获授权，可自行完成；云模型账号用户亲自登录，不使用 Work/Codex 或付费兜底。手机今日已拔线，明天仅已准备好再集中请连接；各家账户路线见 [官方授权与额度](docs/PROVIDER-LOGIN-PRODUCT-PLAN.md)。 |
 
 最近具体证据见 [真实本机 QA](docs/LOCAL-OLLAMA-REAL-QA.md)、[交付路线](docs/NEXT-DELIVERY-PLAN.md)、[今日工作日志](docs/work-log/2026-12-31.md)；下方日期段落与旧表为历史证据，冲突以当前快照/最新实际测试为准。
@@ -84,6 +84,14 @@
 - `AxisLocalModelFileGrant.swift` 独立 native source-only：安全 scope/只读 FD nofollow/nonblock、owner regular单链接、大小/GGUF v2/3 header、文件身份变化复查、opaque 一次intent、墙钟/单调时限、闲置到期释放、取消与失败清理、固定安全显示，不返回路径/token/bookmark。macOS12目标编译/合成fixture通过；未弹 NSOpenPanel 或实际 PowerBox、未接 peer-authenticated XPC/FD handoff/registry，无法据此声明用户UI已能安全导入模型。
 - `AxisOpenAIPlanSignInContract.swift` 官方本机 OAuth 纯协议：合法初始动态注册/返回账户绑定/PKCE、固定loopback、一次callback/state/nonce、时限取消与安全scope，pass只到 requiresVerifiedIDTokenAndIdentity，不授权真实账户。六组合成检查通过；无浏览器/监听/token exchange/JWT/JWKS/Keychain/实际账号或任何调用。签名/keychain与官方适用/根许可证门不变，provider路线另见 PROVIDER-LOGIN-PRODUCT-PLAN。所有者账号本人以后按明确能力集中登录。
 - 两个新 native 合成脚本纳入自动verify做回归，手动实际QA不加入；根下一轮固定源码全量复验。新增根许可证决策备忘推荐MIT（未采用或授予，用户需以后明确选择）。仍未正式安装、发布、请求用户配合手机/外部登录。
+
+
+## 2026-12-31 19:25 CST：原生受信文件桥的离线低层、仍待真实签名
+
+- 固定 ec7628a 独立完整 `verify.sh` exit0：Node 458 total /455 PASS /3已知SKIP /0 FAIL；Flutter414 PASS，静态0；36个原生专项脚本通过。尚不是实际 AX/手机/账号验收。
+- 新安全低层三项根独立复验：registry/owner supervisor 17 项普通离线PASS（含新增 descriptor fixture 3），Native import wire 72 checks，detached peer seal 六组合成Ed25519验证通过。wire 是完整性绑定而非签名授权，需真实OS同行验签；合成 registry/transfer与实际 registry分开命名和品牌，实际 FD lane硬拒。真实生产 peer manifest 无可信发布者key入口而默认拒绝；不允许 test key 或私有凭据降级。无新真实模型调用。
+- [Native 文件/受信桥路线](NATIVE-MODEL-IMPORT-SECURE-BRIDGE.md) 说明实际文件选择→可信FD传递→注册→启动/停止四个验证级别、如实开放设置入口以及下一步签名配合。新 native 合成测试纳入verify，真实用户数据、实际App、账户、手机仍未启。明日已有集中联调准备任务，按候选实际可验条件再邀请所有者。
+- UI 独立视觉审查用 ec7628a 合成图1250/1050/760/600和 Gravitas真发布图；不宣称 Orca 同尺寸已证。默认空审批栏策略已存在，保留被保存的人工布局和待审批可达性；普通输入区/模型设置状态行的减法打磨由独立UI专责进行，待截图/回归及最终源码验收，不改核心模型/审批逻辑。
 
 ## 1. 产品是什么、做到什么才算完成
 
