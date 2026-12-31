@@ -6,7 +6,7 @@ import {timingSafeEqual} from 'node:crypto';
 import {makeHostIdentity,challenge} from './lifecycle.mjs';
 import {strictOwnedQaJSON,validOwnedQaText} from './local_ollama_owned_qa_protocol.mjs';
 import {openLocalOllamaCandidateRuntime,isLocalOllamaCandidateRuntime} from './local_ollama_candidate_runtime.mjs';
-import {createWorkbenchLocalCandidateJournal} from './workbench_local_candidate_journal.mjs';
+import {createWorkbenchLocalCandidateJournal,reopenWorkbenchLocalCandidateJournal} from './workbench_local_candidate_journal.mjs';
 
 const modelId='axis-qa-qwen:0.5b';
 const modelDigest='1d9614638d18024d0fbb36575a15f1302a3adf044df10345688ec4f6e1c4ff32';
@@ -63,7 +63,10 @@ function receiptStatus(receipt){
   return receipt.state==='pending'?202:200;
 }
 export async function openLocalWorkbenchCandidateHost(options={}){
-  if(!exact(options,['modelFile'])||typeof options.modelFile!=='string')throw Error('explicit candidate model file required');
+  const hasProfile=exact(options,['modelFile','profile']);
+  if((!exact(options,['modelFile'])&&!hasProfile)||typeof options.modelFile!=='string'||
+    (hasProfile&&(!exact(options.profile,['directory','profileId'])||typeof options.profile.directory!=='string'||!safeHex(options.profile.profileId))))
+    throw Error('explicit candidate model file required');
   const runtime=await openLocalOllamaCandidateRuntime({modelFile:options.modelFile});
   let j,server,identity,scope,port,closing=false,closed;
   try{
@@ -72,7 +75,7 @@ export async function openLocalWorkbenchCandidateHost(options={}){
     if(proof.mode!==mode||proof.model!==modelId||proof.weightSha256!==modelDigest||
       proof.productionAllowed!==false||proof.localOnlyFlagObserved!==true||proof.ownedLoopbackObserved!==true||proof.importedBlobVerified!==true)
       throw Error('candidate runtime proof');
-    j=createWorkbenchLocalCandidateJournal({runtime});
+    j=hasProfile?reopenWorkbenchLocalCandidateJournal({runtime,profile:options.profile}):createWorkbenchLocalCandidateJournal({runtime});
     scope=Object.freeze({actorId:'host-admin',projectId:j.projectId,sessionId:j.sessionId,modelId,modelDigest,journalId:j.journalId});
     const handler=async(req,res)=>{
       try{
@@ -117,7 +120,7 @@ export async function openLocalWorkbenchCandidateHost(options={}){
     await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',()=>{port=server.address().port;resolve();});});
     if(port===11434||port===8788)throw Error('candidate port forbidden');
     identity=makeHostIdentity(j.token,port,challenge(),j.journalId);
-    return Object.freeze({origin:'http://127.0.0.1:'+port,token:j.token,journalId:j.journalId,instanceId:identity.instanceId,projectId:j.projectId,sessionId:j.sessionId,databasePath:j.databasePath,
+    return Object.freeze({origin:'http://127.0.0.1:'+port,token:j.token,journalId:j.journalId,instanceId:identity.instanceId,projectId:j.projectId,sessionId:j.sessionId,databasePath:j.databasePath,profile:j.profile,
       snapshotForQa:()=>j.snapshot(scope),
       async reopenForQa(){await j.whenIdle();j.reopen();return j.snapshot(scope);},
       close(){

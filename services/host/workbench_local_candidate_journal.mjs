@@ -1,16 +1,18 @@
-// Candidate-only real local Workbench journal. Fresh private directory only;
+// Candidate-only real local Workbench journal. Fresh self-created private
+// profiles or explicitly reopened authenticated candidate profiles only;
 // no installed user's DB, no migration, no demo or remote authorization.
 // The actual factory owns a branded local candidate runtime and is the sole
 // dispatch/publication authority. Synthetic test factory never claims real AI.
-import {createHash,createHmac,randomBytes} from 'node:crypto';
-import {mkdtempSync,chmodSync,lstatSync,realpathSync,rmSync} from 'node:fs';
+import {createHash,createHmac,randomBytes,timingSafeEqual} from 'node:crypto';
+import {mkdtempSync,chmodSync,lstatSync,realpathSync,rmSync,openSync,closeSync,fstatSync,readFileSync,writeFileSync,fsyncSync,readdirSync,constants as F} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {join,dirname,basename} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {AxisStore} from './store.mjs';
 import {WorkbenchStore} from './workbench.mjs';
 import {isLocalOllamaCandidateRuntime,isLocalOllamaCandidateResult,snapshotCandidateMessages} from './local_ollama_candidate_runtime.mjs';
-import {validOwnedQaText} from './local_ollama_owned_qa_protocol.mjs';
+import {validOwnedQaText,strictOwnedQaJSON} from './local_ollama_owned_qa_protocol.mjs';
+import {acquireRuntimeLock} from './lifecycle.mjs';
 
 const model='axis-qa-qwen:0.5b', weight='1d9614638d18024d0fbb36575a15f1302a3adf044df10345688ec4f6e1c4ff32';
 const mode='real-local-candidate', mark='axis_workbench_local_candidate_v1', maxTurns=8;
@@ -30,26 +32,105 @@ function fields(v,keys){
 }
 const scopeKeys=['actorId','projectId','sessionId','modelId','modelDigest','journalId'];
 
-function openJournal({runtime=null,synthetic=false}={}){
-  const root=realpathSync(mkdtempSync(join(tmpdir(),'axis-workbench-local-candidate-')));
-  chmodSync(root,0o700);
-  const original=lstatSync(root), path=join(root,'axis.sqlite'),token=randomBytes(32).toString('base64url');
-  const sign=s=>createHmac('sha256',token).update(s,'utf8').digest('hex');
-  const runtimeId=sign('axis/runtime-identity/v1');
+// Profile descriptors are bound to canonical location + owner-held file
+// identities, a fresh persistent profile ID, and a token HMAC. They are not a
+// defense against hostile same-user filesystem writers/rollback of the same
+// inode; ordinary callers cannot select arbitrary DB paths or copy profiles.
+const profilePrefix='axis-workbench-local-candidate-';
+const profileMark='axis_workbench_local_candidate_profile_v1';
+const ownerEpochMark='axis_workbench_local_candidate_owner_epoch_v1';
+const descriptorKeys=['version','profileId','source','directory','rootIdentity','dbIdentity','tokenIdentity','lockIdentity','descriptorIdentity','journalId','runtimeId','projectId','sessionId','modelId','modelDigest'];
+const profileFields=['directory','profileId'];
+function privateStat(path,{directory=false,optional=false}={}){
+  try{
+    const s=lstatSync(path,{bigint:true});
+    assert(!s.isSymbolicLink()&&(directory?s.isDirectory():s.isFile())&&s.uid===BigInt(process.getuid())&&
+      (s.mode&0o777n)===(directory?0o700n:0o600n)&&(directory||s.nlink===1n),'candidate_profile_private');
+    return s;
+  }catch(e){if(optional&&e.code==='ENOENT')return null;throw e;}
+}
+const fileIdentity=s=>Object.freeze({dev:String(s.dev),ino:String(s.ino)});
+const sameIdentity=(s,i)=>fields(i,['dev','ino'])&&String(s.dev)===i.dev&&String(s.ino)===i.ino;
+function profileDir(directory){
+  assert(typeof directory==='string'&&directory.length<4096&&dirname(directory)===realpathSync(tmpdir())&&
+    new RegExp('^'+profilePrefix+'[A-Za-z0-9]{6}$').test(basename(directory)),'candidate_profile_location');
+  privateStat(directory,{directory:true});
+  assert(realpathSync(directory)===directory,'candidate_profile_location');
+  return directory;
+}
+function checkedRead(path,max){
+  const before=privateStat(path),fd=openSync(path,F.O_RDONLY|F.O_NOFOLLOW);
+  try{
+    const actual=fstatSync(fd,{bigint:true});
+    assert(sameIdentity(actual,fileIdentity(before))&&actual.size<=BigInt(max)&&actual.size>0n,'candidate_profile_file');
+    const bytes=readFileSync(fd);assert(bytes.length===Number(actual.size),'candidate_profile_file');
+    assert(sameIdentity(privateStat(path),fileIdentity(actual)),'candidate_profile_changed');
+    return {bytes,identity:fileIdentity(actual)};
+  }finally{closeSync(fd);}
+}
+function writeOwned(path,content){
+  const fd=openSync(path,F.O_WRONLY|F.O_CREAT|F.O_EXCL|F.O_NOFOLLOW,0o600);
+  try{const identity=fileIdentity(fstatSync(fd,{bigint:true}));writeFileSync(fd,content(identity));fsyncSync(fd);return identity;}
+  finally{closeSync(fd);}
+}
+function syncDir(root){const fd=openSync(root,F.O_RDONLY);try{fsyncSync(fd);}finally{closeSync(fd);}}
+function mac(token,text){return createHmac('sha256',token).update(text,'utf8').digest('hex');}
+function sameMac(a,b){return hex(a)&&hex(b)&&timingSafeEqual(Buffer.from(a,'hex'),Buffer.from(b,'hex'));}
+function profileFiles(root){
+  const names=['admin-token','candidate-profile.json','axis.sqlite','axis.sqlite-wal','axis.sqlite-shm','axis.sqlite-journal','.host-lock.sqlite','.host-lock.sqlite-journal','.host-lock.sqlite-wal','.host-lock.sqlite-shm'];
+  // Never sweep unexpected user files/symlinks in a candidate directory.
+  assert(readdirSync(root).every(name=>names.includes(name)),'candidate_profile_unexpected_file');
+  for(const name of names)privateStat(join(root,name),{optional:true});
+}
+function readDescriptor(root,profileId,synthetic){
+  profileFiles(root);
+  const tokenRead=checkedRead(join(root,'admin-token'),44);
+  const token=new TextDecoder('utf-8',{fatal:true}).decode(tokenRead.bytes);
+  assert(/^[A-Za-z0-9_-]{43}\n$/.exec(token)?.[0]===token,'candidate_profile_token');
+  const key=token.slice(0,-1), descRead=checkedRead(join(root,'candidate-profile.json'),8192);
+  const envelope=strictOwnedQaJSON(descRead.bytes,{maxNodes:80,maxDepth:5});
+  assert(fields(envelope,['payload','mac'])&&fields(envelope.payload,descriptorKeys)&&
+    descRead.bytes.toString('utf8')===JSON.stringify(envelope)+'\n'&&sameMac(envelope.mac,mac(key,JSON.stringify(envelope.payload))),'candidate_profile_descriptor');
+  const d=envelope.payload;
+  assert(d.version===1&&d.profileId===profileId&&d.source===(synthetic?'synthetic_test':'local_ollama')&&d.directory===root&&
+    d.modelId===model&&d.modelDigest===weight&&hex(d.journalId)&&id(d.projectId)&&id(d.sessionId)&&
+    d.runtimeId===mac(key,'axis/runtime-identity/v1'),'candidate_profile_binding');
+  assert(sameIdentity(privateStat(root,{directory:true}),d.rootIdentity)&&sameIdentity(privateStat(join(root,'axis.sqlite')),d.dbIdentity)&&
+    sameIdentity(privateStat(join(root,'admin-token')),d.tokenIdentity)&&sameIdentity(privateStat(join(root,'.host-lock.sqlite')),d.lockIdentity)&&
+    sameIdentity(privateStat(join(root,'candidate-profile.json')),d.descriptorIdentity)&&
+    tokenRead.identity.dev===d.tokenIdentity.dev&&tokenRead.identity.ino===d.tokenIdentity.ino&&
+    descRead.identity.dev===d.descriptorIdentity.dev&&descRead.identity.ino===d.descriptorIdentity.ino,'candidate_profile_identity');
+  return {token:key,descriptor:d};
+}
+
+function openJournal({runtime=null,synthetic=false,profile=null}={}){
+  const fresh=profile===null;
+  if(!fresh&&(!fields(profile,profileFields)||!hex(profile.profileId)))fail(400,'candidate_profile_reference');
+  const root=fresh?realpathSync(mkdtempSync(join(tmpdir(),profilePrefix))):profileDir(profile.directory);
+  if(fresh)chmodSync(root,0o700);
+  const original=privateStat(root,{directory:true}),path=join(root,'axis.sqlite');
+  const profileId=fresh?random():profile.profileId;
+  let token,descriptor,lock,lockIdentity;
+  let runtimeId;
+  const profileReference=Object.freeze({directory:root,profileId});
+  const sign=s=>mac(token,s);
   let db,core,workbench,sessionId,projectId,journalId,file,scope,closed=false,closing=false,active=null,closingPromise,runtimeUnavailable=false;
-  let epoch=random(), plans=new WeakMap();
+  let epoch=random(), plans=new WeakMap(), ownerEpoch=null;
   function rootOK(){
-    try{const r=lstatSync(root);return r.isDirectory()&&!r.isSymbolicLink()&&r.dev===original.dev&&r.ino===original.ino&&
-      (r.mode&0o777)===0o700&&r.uid===process.getuid();}catch{return false;}
+    try{return sameIdentity(privateStat(root,{directory:true}),fileIdentity(original));}catch{return false;}
   }
   function fileOK(){
-    try{const f=lstatSync(path);return rootOK()&&f.isFile()&&!f.isSymbolicLink()&&f.dev===file.dev&&f.ino===file.ino&&
-      f.nlink===1&&(f.mode&0o777)===0o600&&f.uid===process.getuid();}catch{return false;}
+    try{return rootOK()&&sameIdentity(privateStat(path),fileIdentity(file))&&
+      sameIdentity(privateStat(join(root,'.host-lock.sqlite')),lockIdentity)&&
+      (!descriptor||sameIdentity(privateStat(join(root,'admin-token')),descriptor.tokenIdentity)&&
+        sameIdentity(privateStat(join(root,'candidate-profile.json')),descriptor.descriptorIdentity));}catch{return false;}
   }
   function current(){
     return !closed&&fileOK()&&db.prepare('PRAGMA user_version').get().user_version===9&&
       db.prepare('SELECT value FROM axis_metadata WHERE key=?').get(mark)?.value===journalId&&
-      db.prepare("SELECT value FROM axis_metadata WHERE key='journal_id'").get()?.value===journalId;
+      db.prepare("SELECT value FROM axis_metadata WHERE key='journal_id'").get()?.value===journalId&&
+      db.prepare('SELECT value FROM axis_metadata WHERE key=?').get(profileMark)?.value===profileId&&
+      (ownerEpoch===null||db.prepare('SELECT value FROM axis_metadata WHERE key=?').get(ownerEpochMark)?.value===ownerEpoch);
   }
   function tx(fn){
     assert(current(),'candidate_journal_unavailable');db.exec('BEGIN IMMEDIATE');
@@ -62,7 +143,7 @@ function openJournal({runtime=null,synthetic=false}={}){
   function seed(){
     const st=new AxisStore(path,token);
     try{
-      chmodSync(path,0o600);file=lstatSync(path);db=st.db;journalId=st.journalId;
+      chmodSync(path,0o600);file=privateStat(path);db=st.db;journalId=st.journalId;
       const w=st.workbench.snapshot(null,()=>{}), demoSession=w.selectedSessionId,demoProject=w.sessions[0].projectId;
       projectId=st.workbench.createProject(actor,{requestId:random(),name:'Axis · 本地模型候选'}).projectId;
       sessionId=st.workbench.createSession(actor,projectId,{requestId:random(),title:'本地模型对话'}).sessionId;
@@ -100,12 +181,13 @@ function openJournal({runtime=null,synthetic=false}={}){
         db.prepare('UPDATE sessions SET title=? WHERE id=?').run('本地模型对话',sessionId);
         db.prepare('INSERT INTO axis_local_candidate_scope VALUES(1,?,?,?,?,?,?,?,?)').run(journalId,runtimeId,actor.id,projectId,sessionId,model,weight,synthetic?'synthetic_test':'local_ollama');
         db.prepare('INSERT INTO axis_metadata(key,value) VALUES(?,?)').run(mark,journalId);
+        db.prepare('INSERT INTO axis_metadata(key,value) VALUES(?,?)').run(profileMark,profileId);
         db.exec('PRAGMA user_version=9');
       });
     }finally{st.close();}
   }
   function open(){
-    assert(fileOK(),'candidate_journal_file');db=new DatabaseSync(path);
+    assert(fileOK(),'candidate_journal_file');ownerEpoch=null;db=new DatabaseSync(path);
     db.exec('PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=2000;');
     assert(current(),'candidate_journal_marker');
     const r=db.prepare('SELECT * FROM axis_local_candidate_scope WHERE singleton=1').get();
@@ -114,12 +196,63 @@ function openJournal({runtime=null,synthetic=false}={}){
     assert(db.prepare('SELECT project_id FROM workspace_sessions WHERE session_id=?').get(sessionId)?.project_id===projectId,'candidate_session_scope');
     core={db,clock:Date.now,transaction:tx,event(kind,a,actionId,detail){db.prepare('INSERT INTO events(kind,actor,action_id,at,detail) VALUES(?,?,?,?,?)').run(kind,a,actionId,Date.now(),detail);}};
     workbench=new WorkbenchStore(core,path,9);
+    const acquiredEpoch=random();
     tx(()=>{
       for(const r of db.prepare("SELECT request_id FROM axis_local_candidate_requests WHERE state='burned'").all())markUnknown(r.request_id,'journal_reopened');
       allRows();
+      db.prepare('INSERT INTO axis_metadata(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(ownerEpochMark,acquiredEpoch);
     });
+    ownerEpoch=acquiredEpoch;
   }
-  try{seed();open();}catch(e){try{db?.close();}catch{}if(rootOK())rmSync(root,{recursive:true,force:true});throw e;}
+  function validateExistingReadOnly(){
+    // Inspect candidate marker/scope on a read-only connection before
+    // executing writable pragmas. In particular, never open v2/v3 as writer.
+    const ro=new DatabaseSync(path,{readOnly:true});
+    try{
+      assert(ro.prepare('PRAGMA user_version').get().user_version===9&&
+        ro.prepare('SELECT value FROM axis_metadata WHERE key=?').get(mark)?.value===journalId&&
+        ro.prepare('SELECT value FROM axis_metadata WHERE key=?').get(profileMark)?.value===profileId&&
+        ro.prepare("SELECT value FROM axis_metadata WHERE key='journal_id'").get()?.value===journalId,'candidate_profile_marker');
+      const r=ro.prepare('SELECT * FROM axis_local_candidate_scope WHERE singleton=1').get();
+      assert(r?.journal_id===journalId&&r.runtime_id===runtimeId&&r.actor===actor.id&&r.project_id===projectId&&r.session_id===sessionId&&r.model_id===model&&r.weight_sha===weight&&
+        r.source===(synthetic?'synthetic_test':'local_ollama'),'candidate_profile_scope');
+      const counts=ro.prepare('SELECT (SELECT count(*) FROM workspace_projects) p,(SELECT count(*) FROM workspace_sessions) s,(SELECT count(*) FROM sessions) n,(SELECT count(*) FROM actions) a,(SELECT count(*) FROM devices) d').get();
+      assert(counts.p===1&&counts.s===1&&counts.n===1&&counts.a===0&&counts.d===0,'candidate_profile_scope');
+    }finally{ro.close();}
+  }
+  try{
+    if(!fresh){
+      // Check location/descriptor/private files before lock (including lock
+      // identity), and revalidate everything after acquiring the OS lock.
+      readDescriptor(root,profileId,synthetic);
+    }else profileFiles(root);
+    lock=acquireRuntimeLock(root);
+    lockIdentity=fileIdentity(privateStat(join(root,'.host-lock.sqlite')));
+    if(fresh){
+      token=randomBytes(32).toString('base64url');runtimeId=sign('axis/runtime-identity/v1');
+      const tokenIdentity=writeOwned(join(root,'admin-token'),()=>token+'\n');
+      seed();
+      writeOwned(join(root,'candidate-profile.json'),descriptorIdentity=>{
+        descriptor={version:1,profileId,source:synthetic?'synthetic_test':'local_ollama',directory:root,
+          rootIdentity:fileIdentity(original),dbIdentity:fileIdentity(file),tokenIdentity,lockIdentity,descriptorIdentity,journalId,runtimeId,projectId,sessionId,modelId:model,modelDigest:weight};
+        return JSON.stringify({payload:descriptor,mac:sign(JSON.stringify(descriptor))})+'\n';
+      });
+      syncDir(root);readDescriptor(root,profileId,synthetic);
+    }else{
+      const data=readDescriptor(root,profileId,synthetic);token=data.token;descriptor=data.descriptor;
+      runtimeId=descriptor.runtimeId;journalId=descriptor.journalId;projectId=descriptor.projectId;sessionId=descriptor.sessionId;
+      file=privateStat(path);assert(sameIdentity(file,descriptor.dbIdentity)&&sameIdentity(privateStat(join(root,'.host-lock.sqlite')),lockIdentity),'candidate_profile_identity');
+      scope=Object.freeze({actorId:actor.id,projectId,sessionId,modelId:model,modelDigest:weight,journalId});
+      validateExistingReadOnly();
+    }
+    open();
+  }catch(e){
+    try{db?.close();}catch{}
+    // Never delete a profile that failed to reopen; only clean an owned
+    // newly-created directory on initialization failure.
+    try{if(fresh&&rootOK())rmSync(root,{recursive:true,force:true});}finally{lock?.release();}
+    throw e;
+  }
   function row(key){return db.prepare('SELECT * FROM axis_local_candidate_requests WHERE request_id=?').get(key);}
   function rows(){return db.prepare('SELECT * FROM axis_local_candidate_requests ORDER BY seq').all();}
   function message(mid){return db.prepare('SELECT * FROM workspace_messages WHERE id=?').get(mid);}
@@ -287,24 +420,48 @@ function openJournal({runtime=null,synthetic=false}={}){
       try{
         try{tx(()=>{for(const r of rows())if(r.state==='burned')markUnknown(r.request_id,'candidate_closed');});}
         finally{try{if(runtime)await runtime.close();}finally{if(active)await active;}}
-      }finally{closed=true;db.close();}
+      }finally{closed=true;try{db.close();}finally{lock.release();}}
     })();
     return closingPromise;
   }
-  async function cleanup(){await close();if(rootOK())rmSync(root,{recursive:true,force:true});}
-  const common={scope,modelId:model,modelDigest:weight,token,sign,journalId,runtimeId,projectId,sessionId,databasePath:path,ready,prepare,begin,lookup,snapshot,history,reopen,whenIdle,close,cleanup};
+  async function cleanup(){
+    await close();
+    if(!rootOK())return;
+    // Another host may already have reopened after close; never delete its
+    // active profile. Validate descriptor then acquire the same OS lock.
+    readDescriptor(root,profileId,synthetic);
+    const cleanupLock=acquireRuntimeLock(root);
+    try{
+      readDescriptor(root,profileId,synthetic);
+      assert(rootOK(),'candidate_profile_identity');
+      validateExistingReadOnly();
+      const ro=new DatabaseSync(path,{readOnly:true});
+      try{assert(ro.prepare('SELECT value FROM axis_metadata WHERE key=?').get(ownerEpochMark)?.value===ownerEpoch,'candidate_cleanup_stale_owner');}finally{ro.close();}
+      rmSync(root,{recursive:true,force:true});
+    }finally{cleanupLock.release();}
+  }
+  const common={scope,modelId:model,modelDigest:weight,token,sign,journalId,runtimeId,projectId,sessionId,databasePath:path,profile:profileReference,ready,prepare,begin,lookup,snapshot,history,reopen,whenIdle,close,cleanup};
   if(synthetic)return Object.freeze({...common,finish(s,params){authorize(s);if(!fields(params,['requestId','inputDigest','reply','generatedTokens','doneReason']))fail(400,'candidate_synthetic_input');
       const {requestId,inputDigest,...result}=params;return finish(requestId,inputDigest,result,epoch);},
     unknown(s,params){authorize(s);if(!fields(params,['requestId','inputDigest'])||!id(params.requestId)||!hex(params.inputDigest))fail(400,'candidate_synthetic_input');
       return tx(()=>{const r=row(params.requestId);if(!r||r.input_digest!==params.inputDigest)fail(409,'candidate_conflict');return markUnknown(params.requestId,'synthetic_unknown');});}});
   return Object.freeze(common);
 }
-export function createWorkbenchLocalCandidateJournal({runtime}={}){
+function actualCandidate({runtime,profile=null}){
   if(!isLocalOllamaCandidateRuntime(runtime)||claimedRuntimes.has(runtime))fail(403,'candidate_runtime_authority');
   const proof=runtime.inspect();
   if(proof.mode!=='local-workbench-candidate'||proof.model!==model||proof.weightSha256!==weight||proof.productionAllowed!==false||
     proof.localOnlyFlagObserved!==true||proof.ownedLoopbackObserved!==true||proof.importedBlobVerified!==true||
     proof.maxTurns!==maxTurns||proof.maxMessages!==7||proof.maxContextUnits!==2048||proof.maxContextBytes!==4096)fail(403,'candidate_runtime_identity');
-  const journal=openJournal({runtime});claimedRuntimes.add(runtime);return journal;
+  const journal=openJournal({runtime,profile});claimedRuntimes.add(runtime);return journal;
+}
+export function createWorkbenchLocalCandidateJournal({runtime}={}){return actualCandidate({runtime});}
+export function reopenWorkbenchLocalCandidateJournal({runtime,profile}={}){
+  if(!fields(profile,profileFields)||!hex(profile.profileId))fail(400,'candidate_profile_reference');
+  return actualCandidate({runtime,profile});
 }
 export function createSyntheticWorkbenchLocalCandidateJournalForTest(){return openJournal({synthetic:true});}
+export function reopenSyntheticWorkbenchLocalCandidateJournalForTest({profile}={}){
+  if(!fields(profile,profileFields)||!hex(profile.profileId))fail(400,'candidate_profile_reference');
+  return openJournal({synthetic:true,profile});
+}
