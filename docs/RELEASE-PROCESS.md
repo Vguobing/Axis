@@ -73,3 +73,5 @@ Mac 生成包的嵌入式 AxisHost helper 不再使用独立硬编码版本。�
 `python3 -B scripts/audit-release-artifact.py --app <规范绝对.app路径> --platform macos|ios --version 0.0.N --revision <完整源SHA> --channel preview|stable [--team <已经所有者明确确认的Apple Team ID>]`。仅审计现成包，结构化JSON拒绝码，不执行/安装/签名、不解归档或查询钥匙串；未知 Team 拒绝。不接受任何自证替代实际签名公证/信任、完整SBOM及真实安装验收，当前永远 `ready:false`。根MIT精确文本要求，第三方和模型权利不由根MIT替代。实际df120 Mac/iOS、旧0128按期待0129预检分别13/11/27阻断码，均拒绝发布。10项fixture通过；正式发布前仍需完成真正可移植签名包等全部硬门。
 
 20:31 共享 `AxisPortableHostResolver.swift` 已严控编译固定发布者/Team、真实OS及父子签名、detached `AxisPortableHost.manifest.sig` Ed25519、最终签后Node哈希/完整21模块closure、固定private runtime位置。生产trust=nil第一步拒绝（未取得可信配置），17项拒绝与合成签名测试通过，尚未接GUI/helper、启动或迁移。实际发行预检与真实签名、runtime、安装升级仍独立gate。
+
+20:40 共享原生运行目录守卫仅安全元数据分类，28项私有fixture；生产先resolver trust拒绝，无实际runtime access/自动迁移。`boundMetadataOnly`不是授权，后续同一host-manager HMAC/唯一SQLite锁下精确身份与schema复验才可启动，prepared中断须明确处理，不自动重试。

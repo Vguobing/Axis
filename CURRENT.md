@@ -610,3 +610,9 @@
 - 20:34 所有者明确同意此前展示的26次源码/测试/文档提交 `f197756c4bf67bf0fe4ca4b90f4c37c963f9e942` → `2b323273f6e914105853fb2517209e61cf3a6c42`。完整历史新增敏感模式/本机路径/生成文件匹配0，diff check过，非强推精确目标、独立ls-remote确认公开 main `2b323273f6e914105853fb2517209e61cf3a6c42`，GitHub repo view实际识别 MIT License。新版README、根LICENSE及手册已到位，不含后续本地提交/私有草稿/安装包/模型。
 - 固定 cfb3ba7 独立全量 `verify.sh` exit0，Node471 PASS/6已知或显式手动SKIP，Flutter418 PASS/analyze0，Python10 PASS，41项原生专项通过；其中新增便携resolver17拒绝证据与生产hard closed正常。合计899普通（889 Node+Dart＋10 Python）；当前实装0128、开发0129，公开仅源码。
 - 另隐私/使用协议内部草稿保存在项目Git忽略目录，仅供未来真实数据流、运营主体与专业法律审核；不发到公开仓库/商店、不签署任何协议。当前owner条件性正式发包授权在案，但实际3包预检拒发，真实Apple Team/publisher信任、native GUI/helper接线、正式自包含签名/迁移/AX/手机/账号仍需逐门。
+
+## 2026-12-31 20:40 CST：便携正式运行目录只读分类、不可自动接管旧库
+
+- 独立 `AxisPortableRuntimeGuard.swift` 首先调用真实 `AxisPortableHostResolver.openProduction()`（当前固定trust=nil，在访问任何真实home/runtime之前拒绝）；只返回安全状态，不接caller path/uid/flag，不创建/修改/读取现有用户runtime任何内容。未来已验签后，仅固定真实uid home+Library/Application Support/com.axis.local.hostHelper/runtime，祖先owner/no symlink/同设备、0700 app parent/runtime、0600 canonical marker及dev/ino/owner/app/helper绑定；仅查元数据token/DB/lock成对存在、明确allowlist、remote子目录、已有精确命名备份。迁移必须另做，不依目录名猜测。
+- 分为 `newInstallationConsentRequired`（新且未建）、`unknownExisting`、`preparedNeedsRecovery`、`unsafeExisting`、`boundMetadataOnly`；无任何授权使用、自动恢复、变更或重发。marker不是安全边界，同UID并发/同目录替换仍需后续真实 Node 在现有唯一 `.host-lock.sqlite`/HMAC 下复核精确token derived runtimeId/journalId/schema/目标身份，拒旧库/未知绑定或新库未明确owner同意，prepared落半不自动重试。
+- 专责及根独立严格正常Swift typecheck与28/28自建私有fixture测试PASS、每个fixture清理确认；异常目录、权限、link、marker重放/duplicate/格式、缺配对文件、remote不全拒绝。未读用户token/DB、未打开生产/启动服务/签名、未修改现有安装。新增独立原生专项，下一步只在真实已签名authority、明确创建独立新库并同锁验证后才接正式主机。

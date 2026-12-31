@@ -128,3 +128,5 @@
 - 20:34 隐私/使用条款本地内部草案已放 `.axis-private/PRIVACY-TERMS-DRAFT.md`（Git忽略，未经法律审核，不公开/不生效）。后续Owner运营主体、地区、收费与数据流实际事实验收后集中审阅。
 
 - 20:35 所有者26次源码公开同步已核远端2b32327，GitHub识别MIT；新版README与工作手册均在。cfb3ba7全量899普通PASS（889 Node+Dart+10 Python）、41原生专项、6明示skip；后续本地提交不属于本次同步，不发布安装包。
+
+- 20:40 便携新运行目录元数据分类28/28合成独立过，正式trust absent拒绝，不能自动创建/领用旧库；未来同一Node HMAC/SQLite锁复查和明确owner consent为实际启动门。
