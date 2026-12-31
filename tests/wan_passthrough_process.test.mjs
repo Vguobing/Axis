@@ -14,6 +14,31 @@ import {fixtureRegister} from '../services/host/wan_outbound_service.mjs';
 const id=()=>randomBytes(32).toString('hex'),pin=cert=>createHash('sha256').update(new X509Certificate(cert).raw).digest('hex');
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
 async function until(check,timeout=3000){const stop=Date.now()+timeout;while(Date.now()<stop){if(await check())return;await wait(20);}assert.fail('fixture deadline');}
+// Relay status IPC can report deletion of the control before a separate
+// process/front TCP hop delivers the local TLS close. Require both observed
+// facts within the original single 2s heartbeat-revocation budget.
+async function untilSilentClosed(relay,socket,singlePort){
+  const stop=performance.now()+2000;
+  let closeObserved=socket.closed===true,last=null,timer=null;
+  const onClose=()=>{closeObserved=true;};
+  socket.once('close',onClose);
+  try{
+    while(performance.now()<stop){
+      const remaining=Math.max(1,Math.ceil(stop-performance.now()));
+      try{
+        last=await Promise.race([relay.ask('status'),new Promise((_,reject)=>{
+          timer=setTimeout(()=>reject(Error('heartbeat revocation deadline')),remaining);
+        })]);
+      }finally{clearTimeout(timer);timer=null;}
+      if(performance.now()>=stop)break;
+      if(closeObserved&&socket.destroyed&&last.controls===0&&last.pending===0&&last.active===0&&
+          (!singlePort||last.frontClients===0))return;
+      await wait(Math.min(20,Math.max(0,stop-performance.now())));
+    }
+    assert.fail('heartbeat revocation deadline: clientClosed='+closeObserved+', relay='+JSON.stringify({
+      controls:last?.controls,pending:last?.pending,active:last?.active,frontClients:last?.frontClients}));
+  }finally{clearTimeout(timer);socket.removeListener('close',onClose);}
+}
 function role(t,name){
   const child=spawn(process.execPath,[resolve('tests/wan_passthrough_process_fixture.mjs'),name],{env:{PATH:'/usr/bin:/bin',TMPDIR:tmpdir()},stdio:['pipe','pipe','pipe']});
   child.stderr.resume();const reader=createInterface({input:child.stdout});let counter=0,waiter=null,exited=false;
@@ -63,7 +88,7 @@ for(const singlePort of [false,true])test(`three actual processes ${singlePort?'
   await second.ask('close');await second.exit;await until(async()=>((await relay.ask('status')).controls===0));
   // Explicit synthetic registration which withholds heartbeat cannot survive.
   const silent=await fixtureRegister({relay:ports,policy,certificate:outer.certificate,registration,respondHeartbeat:false});t.after(()=>silent.close());
-  await until(async()=>((await relay.ask('status')).controls===0),2000);assert.ok(silent.socket.destroyed);
+  await untilSilentClosed(relay,silent.socket,singlePort);
   if(singlePort){const s=await relay.ask('status');assert.ok(s.controlHints>0&&s.routeHints>0);assert.equal(s.active,0);}
   await relay.ask('close');await relay.exit;
 });
