@@ -420,3 +420,11 @@
 - 2026-12-31 17:02 CST：开发0129，Ollama 实机签名与官方版本核验；根合成 runtime、adapter、journal及版本25项，UI14项通过/analyze0。真实模型服务和账户未启，production拒绝，签名不代表网络隔离。明确下一实际端到端验收及需集中用户确认的信任范围，详 LOCAL-OLLAMA-CHAT、工作日志和 HANDOFF。实际 Dock 0128保持，今天不测试实体手机。
 
 - 2026-12-31 18:15 CST：真实本机 Ollama Qwen2.5-Coder 0.5B 单次非私密 Git 问答独立通过，模型精确 SHA、official local-only、own loopback、临时 SQLite 完成记录重开均核验；73 token/stop，内容质量部分通过。未进正式工作台，OS级出口隔离未证，旧 daemon/实装0128未动。用户允许本机模型正常测试，外部各家账号本人登录；手册、执行清单与 QA 复盘同步，详 LOCAL-OLLAMA-REAL-QA。
+
+## 2026-12-31 18:25 CST：本机问答预览真实执行，但原生显示验收失败
+
+- 公开主线：用户在 18:23 明确同意 15 次源码、测试、文档提交；已非强制推送并核验远端 main 为 `2b483fcad191359d148b07309694ebd27a193eef`。独立该快照全量 verify 退出 0：Node 408 PASS / 3 已知 SKIP / 0 FAIL，Flutter 399 PASS，静态分析 0，34 原生专项 PASS。未发布安装包。实际本机安装仍为 0128 / ac19566。
+- 私有 0129 预览新源（尚未归入上述公开快照）：独立 owned Ollama runtime、严格回环响应协议、v8 隔离权威 SQLite preview host、独立 Flutter QA 页面。离线 host/runtime 10 项通过；Flutter 专项 3 项通过。普通正式 host 不打开该私有 v8 数据库。
+- 独立 native Debug QA 只发送一次非隐私测试问题「用一句话解释什么是版本控制。」。真实模型 Qwen 0.5B 输出 32 tokens、stop；关闭并重开实际 SQLite 后，persisted=true，state=completed，userCount=1，assistantCount=1，dispatchCommits=1，completions=1，modelCalls=1，来源 local_ollama；owned host/runtime 已关闭。真实调用与记录通过。
+- **原生 UI 验收失败，不能声称完整工作台已接通**：集成测试进程 exit 79，未完成；build 成功，但 Flutter run 报 foreground warning。独立 QA 崩溃记录确认主线程 SIGABRT，NSObject doesNotRecognizeSelector / AccessibilityBridgeMac::MacOSEventsFromAXEvent，未证实回复显示和刷新。不得重复上述已实际执行的逻辑请求。先以离线 fixture 或独立只读回执路径定位 AX 崩溃、验证原生显示，再进行新的受控测试，保留可访问性；不修改生产数据、安装或手机，也不声称 SDK 问题已全面修复。
+- 下一步：专责 UI Agent 查明 crash 的最小复现与修复，根独立审查新源码与测试，继续接正式会话和可见模型选择。现有授权仅普通本机模型测试；真实云供应商登录由所有者本人集中处理。手机 1 月 1 日再调试。

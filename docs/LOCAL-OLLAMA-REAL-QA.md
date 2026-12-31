@@ -26,3 +26,11 @@ python3 -B scripts/ollama-real-once-qa.py --model-file "$APPROVED_GGUF" --execut
 ```
 
 官方 [本机模式/禁云](https://docs.ollama.com/faq)、[GGUF 导入](https://docs.ollama.com/import)、[chat](https://docs.ollama.com/api/chat)。实际有意义的下一步是把受控 Ollama 路径和一次性权威记录接到正常 Axis 工作台及 capability→模型选择→实际问答→重开历史，整个用户场景实测。正式生产 sandbox egress、模型访问许可与错误恢复依旧需要验收；不能用该手动 QA 回执、synthetic journal 或布尔参数伪造真实生产能力，不能双写同一会话。
+
+## 2026-12-31 18:25 CST：本机问答预览真实执行，但原生显示验收失败
+
+- 公开主线：用户在 18:23 明确同意 15 次源码、测试、文档提交；已非强制推送并核验远端 main 为 `2b483fcad191359d148b07309694ebd27a193eef`。独立该快照全量 verify 退出 0：Node 408 PASS / 3 已知 SKIP / 0 FAIL，Flutter 399 PASS，静态分析 0，34 原生专项 PASS。未发布安装包。实际本机安装仍为 0128 / ac19566。
+- 私有 0129 预览新源（尚未归入上述公开快照）：独立 owned Ollama runtime、严格回环响应协议、v8 隔离权威 SQLite preview host、独立 Flutter QA 页面。离线 host/runtime 10 项通过；Flutter 专项 3 项通过。普通正式 host 不打开该私有 v8 数据库。
+- 独立 native Debug QA 只发送一次非隐私测试问题「用一句话解释什么是版本控制。」。真实模型 Qwen 0.5B 输出 32 tokens、stop；关闭并重开实际 SQLite 后，persisted=true，state=completed，userCount=1，assistantCount=1，dispatchCommits=1，completions=1，modelCalls=1，来源 local_ollama；owned host/runtime 已关闭。真实调用与记录通过。
+- **原生 UI 验收失败，不能声称完整工作台已接通**：集成测试进程 exit 79，未完成；build 成功，但 Flutter run 报 foreground warning。独立 QA 崩溃记录确认主线程 SIGABRT，NSObject doesNotRecognizeSelector / AccessibilityBridgeMac::MacOSEventsFromAXEvent，未证实回复显示和刷新。不得重复上述已实际执行的逻辑请求。先以离线 fixture 或独立只读回执路径定位 AX 崩溃、验证原生显示，再进行新的受控测试，保留可访问性；不修改生产数据、安装或手机，也不声称 SDK 问题已全面修复。
+- 下一步：专责 UI Agent 查明 crash 的最小复现与修复，根独立审查新源码与测试，继续接正式会话和可见模型选择。现有授权仅普通本机模型测试；真实云供应商登录由所有者本人集中处理。手机 1 月 1 日再调试。

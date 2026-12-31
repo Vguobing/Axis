@@ -1,6 +1,14 @@
 # 天枢 Axis · 接手入口（持续更新）
 
-**最后独立验收快照：2026-12-30 18:29 CST。** 当前分支 main；已验证源码基线包含本次UI提交（用 `git log -1` 确认实际版本）。公开开发预览标签为 `v0.0.0001`，并非正式产品发行。本文只是快照和阅读索引，不替代 Git、测试或真实设备证据；后续更新本页时用最新确认事实替换状态表，历史只追加到工作日志。
+**最近补充独立验收快照：2026-12-31 18:25 CST。** 当前分支 main；以下最新补充优先于后面的历史状态表（用 `git log -1` 确认实际版本）。公开开发预览标签为 `v0.0.0001`，并非正式产品发行。本文只是快照和阅读索引，不替代 Git、测试或真实设备证据；后续更新本页时用最新确认事实替换状态表，历史只追加到工作日志。
+
+## 2026-12-31 18:25 CST：本机问答预览真实执行，但原生显示验收失败
+
+- 公开主线：用户在 18:23 明确同意 15 次源码、测试、文档提交；已非强制推送并核验远端 main 为 `2b483fcad191359d148b07309694ebd27a193eef`。独立该快照全量 verify 退出 0：Node 408 PASS / 3 已知 SKIP / 0 FAIL，Flutter 399 PASS，静态分析 0，34 原生专项 PASS。未发布安装包。实际本机安装仍为 0128 / ac19566。
+- 私有 0129 预览新源（尚未归入上述公开快照）：独立 owned Ollama runtime、严格回环响应协议、v8 隔离权威 SQLite preview host、独立 Flutter QA 页面。离线 host/runtime 10 项通过；Flutter 专项 3 项通过。普通正式 host 不打开该私有 v8 数据库。
+- 独立 native Debug QA 只发送一次非隐私测试问题「用一句话解释什么是版本控制。」。真实模型 Qwen 0.5B 输出 32 tokens、stop；关闭并重开实际 SQLite 后，persisted=true，state=completed，userCount=1，assistantCount=1，dispatchCommits=1，completions=1，modelCalls=1，来源 local_ollama；owned host/runtime 已关闭。真实调用与记录通过。
+- **原生 UI 验收失败，不能声称完整工作台已接通**：集成测试进程 exit 79，未完成；build 成功，但 Flutter run 报 foreground warning。独立 QA 崩溃记录确认主线程 SIGABRT，NSObject doesNotRecognizeSelector / AccessibilityBridgeMac::MacOSEventsFromAXEvent，未证实回复显示和刷新。不得重复上述已实际执行的逻辑请求。先以离线 fixture 或独立只读回执路径定位 AX 崩溃、验证原生显示，再进行新的受控测试，保留可访问性；不修改生产数据、安装或手机，也不声称 SDK 问题已全面修复。
+- 下一步：专责 UI Agent 查明 crash 的最小复现与修复，根独立审查新源码与测试，继续接正式会话和可见模型选择。现有授权仅普通本机模型测试；真实云供应商登录由所有者本人集中处理。手机 1 月 1 日再调试。
 
 ## 1. 产品是什么、做到什么才算完成
 
@@ -12,7 +20,7 @@
 
 1. 在正确仓库根目录检查 `git status --short`、`git log -5 --oneline`。如有其他 Agent 未提交文件，先确认责任边界，不清理/覆盖/重置。
 2. 阅读本页、[AGENTS](AGENTS.md)、[工作手册](docs/WORKING-MANUAL.md)、[验收矩阵](docs/PRODUCT-ACCEPTANCE.md)；需要做架构才读 [ARCHITECTURE](docs/ARCHITECTURE.md)、[PROTOCOL](docs/PROTOCOL.md)、[ADR](docs/adr/)；涉及界面必读 [DESIGN](DESIGN.md)。
-3. [CURRENT](CURRENT.md) 与 [最新工作日志](docs/work-log/2026-12-30.md) 不是计划表，是追加的证据、失败与变更。**本页的快照若与新提交/实测冲突，以更具体的新证据为准，先矫正本页。**
+3. [CURRENT](CURRENT.md) 与 [最新工作日志](docs/work-log/2026-12-31.md) 不是计划表，是追加的证据、失败与变更。**本页的快照若与新提交/实测冲突，以更具体的新证据为准，先矫正本页。**
 4. 依 [TEST-PLAN](docs/TEST-PLAN.md) 和具体模块说明，运行针对改动的合成或临时真实环境验证；没有当期许可，不启动真实模型、账户、外部服务或现有主机。
 5. 汇报事实/未知/下一步、改动范围及回归结果；经验证的源码及交接文档可按所有者此前授权推送已确认的 Axis origin/main；不扩大为 tag、安装包、部署、收费或其他仓库授权。
 
