@@ -6,10 +6,13 @@
 // every request. The runtime never mints durable approvals or completion records.
 import fs from 'node:fs/promises';
 import { constants as F } from 'node:fs';
-import { spawn } from 'node:child_process';
+import { spawn, execFile } from 'node:child_process';
+import {promisify} from 'node:util';
 import { createHash } from 'node:crypto';
 import { createServer, createConnection } from 'node:net';
 import {strictOwnedQaJSON,ownedQaHeadersOK,ownedQaChatEnvelope,validOwnedQaText} from './local_ollama_owned_qa_protocol.mjs';
+import {isLocalModelArtifactRegistry} from './local_model_artifact_registry.mjs';
+import {LIGHT_CANDIDATE,REGISTERED_7B_CANDIDATE,matchRegistered7BCandidateProfile,parseMacCandidateMemory,hasRegistered7BMemory,hasRegistered7BDisk,validRegistered7BGGUFHeader} from './local_ollama_candidate_model_policy.mjs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
@@ -17,9 +20,6 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 const EXE = '/Applications/Ollama.app/Contents/Resources/ollama';
 const VERSION = '0.40.26';
-const SHA = '1d9614638d18024d0fbb36575a15f1302a3adf044df10345688ec4f6e1c4ff32';
-const SIZE = 491400064;
-const MODEL = 'axis-qa-qwen:0.5b';
 const REQUIREMENT = 'anchor apple generic and identifier "ai.ollama.ollama" and certificate leaf[subject.OU] = "3MU9H2V9Y9"';
 const verified = new WeakSet();
 const resultEvidence = new WeakMap();
@@ -83,7 +83,52 @@ export function isLocalOllamaCandidateResult(runtime,result,messages) {
   catch{return false;}
 }
 
-async function checkFile(file, copy = null) {
+const readUsage=promisify(execFile);
+// Real sampler is hard-coded and never accepts adapter/caller overrides.
+// Without reliable resident proof, require the *full* conservative memory
+// threshold before every 7B call. Even keep_alive=0 is not proof of unloading;
+// later turns can be denied and no interactive throughput is promised.
+async function checkRegistered7BMemory(){
+  const {stdout,stderr}=await readUsage('/usr/bin/vm_stat',[],{env:{PATH:'/usr/bin:/bin',LANG:'C',LC_ALL:'C'},encoding:'utf8',timeout:2000,maxBuffer:16384});
+  assert(!stderr?.trim(),'candidate memory observation unavailable');
+  assert(hasRegistered7BMemory(parseMacCandidateMemory(stdout,os.totalmem())),'7B candidate memory insufficient');
+}
+async function checkRegistered7BDisk(directory,stage){
+  const info=await fs.statfs(directory,{bigint:true});
+  assert(hasRegistered7BDisk(info.bavail,info.bsize,stage),'7B candidate disk insufficient');
+}
+const same7BStat=(a,b)=>a.isFile()&&b.isFile()&&!a.isSymbolicLink()&&!b.isSymbolicLink()&&
+  a.dev===b.dev&&a.ino===b.ino&&a.uid===b.uid&&a.nlink===b.nlink&&a.size===b.size&&a.mode===b.mode&&
+  a.mtimeNs===b.mtimeNs&&a.ctimeNs===b.ctimeNs;
+async function strictRegistered7BFile(file,copy=null){
+  // Source is a branded registry's private artifact, not an arbitrary path.
+  // Imported blob later comes from our own private runtime. Reject hard
+  // links even there rather than silently widening this candidate boundary.
+  const before=await fs.lstat(file,{bigint:true}), input=await fs.open(file,F.O_RDONLY|F.O_NOFOLLOW|F.O_NONBLOCK);
+  let output;
+  try{
+    const start=await input.stat({bigint:true}), p=REGISTERED_7B_CANDIDATE;
+    assert(same7BStat(before,start)&&start.uid===BigInt(process.getuid())&&start.nlink===1n&&start.size===BigInt(p.weightBytes),'unexpected 7B model identity');
+    const header=Buffer.alloc(24), read=await input.read(header,0,header.length,0);
+    assert(read.bytesRead===header.length&&validRegistered7BGGUFHeader(header),'invalid 7B GGUF header');
+    if(copy)output=await fs.open(copy,'wx',0o400);
+    const hash=createHash('sha256');let count=0;
+    for await(const chunk of input.createReadStream({autoClose:false,start:0})){
+      count+=chunk.length;assert(count<=p.weightBytes,'7B artifact grew');
+      hash.update(chunk);
+      if(output)for(let offset=0;offset<chunk.length;){
+        const n=await output.write(chunk,offset,chunk.length-offset);assert(n.bytesWritten>0,'copy failed');offset+=n.bytesWritten;
+      }
+    }
+    if(output)await output.sync();
+    const end=await input.stat({bigint:true}),latest=await fs.lstat(file,{bigint:true});
+    assert(same7BStat(start,end)&&same7BStat(end,latest)&&count===p.weightBytes&&hash.digest('hex')===p.weightSha256,'7B artifact digest or identity changed');
+  }finally{try{if(output)await output.close();}finally{await input.close();}}
+}
+async function checkFile(file, copy = null, profile=LIGHT_CANDIDATE) {
+  if(profile===REGISTERED_7B_CANDIDATE)return strictRegistered7BFile(file,copy);
+  assert(profile===LIGHT_CANDIDATE,'unsupported candidate pin');
+  const {weightSha256:SHA,weightBytes:SIZE}=profile;
   const input = await fs.open(file, F.O_RDONLY | F.O_NOFOLLOW);
   let output;
   try {
@@ -190,8 +235,38 @@ const noRemote = value => value && typeof value === 'object' && !('remote_model'
 export async function openLocalOllamaCandidateRuntime(options={}) {
   assert(options&&Object.getPrototypeOf(options)===Object.prototype&&Reflect.ownKeys(options).length===1&&Object.hasOwn(options,'modelFile')&&Object.hasOwn(Object.getOwnPropertyDescriptor(options,'modelFile'),'value'),'explicit absolute local GGUF required');
   const {modelFile}=options;
+  // Preserve the exact existing fixed 0.5B entry. No profile, arbitrary
+  // endpoint, fallback choice or renderer-controlled override is accepted.
+  return openPinnedLocalOllamaRuntime(modelFile,LIGHT_CANDIDATE);
+}
+
+// Separate trusted owner-only manual candidate entry. Deliberately unlinked
+// from Workbench host/journal/Dart/product capability. Runtime brand cannot
+// by itself confer journal or UI authority; existing 0.5B pins reject this.
+// Operator must separately authorize real local test before calling this.
+export async function openRegisteredLocalOllama7BCandidateRuntime(options={}){
+  const keys=['registry','profileId','descriptorDigest'];
+  assert(options&&Object.getPrototypeOf(options)===Object.prototype&&Reflect.ownKeys(options).length===keys.length&&
+    keys.every(k=>Object.hasOwn(Object.getOwnPropertyDescriptor(options,k)??{},'value')),'explicit registered 7B owner candidate required');
+  const {registry,profileId,descriptorDigest}=options;
+  assert(isLocalModelArtifactRegistry(registry),'explicit registered 7B owner candidate required');
+  assert(typeof profileId==='string'&&/^[0-9a-f]{64}$/.exec(profileId)?.[0]===profileId&&
+    typeof descriptorDigest==='string'&&/^[0-9a-f]{64}$/.exec(descriptorDigest)?.[0]===descriptorDigest,'invalid 7B prepared profile identity');
+  const prepared=await registry.resolvePreparedProfile({profileId,descriptorDigest});
+  assert(isLocalModelArtifactRegistry(registry),'registered candidate ownership lost');
+  const profile=matchRegistered7BCandidateProfile(prepared.profile,profileId,descriptorDigest);
+  return openPinnedLocalOllamaRuntime(prepared.artifactPath,profile);
+}
+
+async function openPinnedLocalOllamaRuntime(modelFile,profile){
   assert(process.platform==='darwin' && typeof process.getuid==='function','Mac QA only');
   assert(typeof modelFile==='string' && path.isAbsolute(modelFile),'explicit absolute local GGUF required');
+  assert(profile===LIGHT_CANDIDATE||profile===REGISTERED_7B_CANDIDATE,'unsupported candidate pin');
+  const {weightSha256:SHA,weightBytes:SIZE,model:MODEL}=profile;
+  const is7B=profile===REGISTERED_7B_CANDIDATE;
+  // 7B resource gate before directories, copying or starting owned runtime.
+  // Existing default 0.5B behavior and selection remain unchanged.
+  if(is7B){await checkRegistered7BMemory();await checkRegistered7BDisk(os.tmpdir(),'before_copy');}
   const root=await fs.mkdtemp(path.join(os.tmpdir(),'axis-ollama-workbench-candidate-'));
   await fs.chmod(root,0o700);
   const base=await fs.realpath(root);
@@ -238,7 +313,8 @@ export async function openLocalOllamaCandidateRuntime(options={}) {
   }
   try {
     for (const folder of ['home','models','tmp']) await fs.mkdir(path.join(base,folder),{mode:0o700});
-    await checkFile(modelFile,modelCopy);
+    await checkFile(modelFile,modelCopy,profile);
+    if(is7B)await checkRegistered7BMemory();
     assert(await fs.realpath(EXE)===EXE,'unexpected Ollama executable path');
     await execution('/usr/bin/codesign',['--verify','--strict','-R='+REQUIREMENT,EXE],{
       cwd:base,env:{PATH:'/usr/bin:/bin',LANG:'C'},stdio:'ignore'},10000);
@@ -259,6 +335,7 @@ export async function openLocalOllamaCandidateRuntime(options={}) {
     assert((await statusRequest('GET','/api/version')).version===VERSION,'unexpected Ollama version');
     const before=await statusRequest('GET','/api/tags');
     assert(Array.isArray(before.models)&&before.models.length===0,'isolated catalog not empty');
+    if(is7B){await checkRegistered7BMemory();await checkRegistered7BDisk(base,'before_import');}
     const imp=await fs.open(importLog,'wx',0o600);
     try {
       importTask=ownedChild(EXE,['create',MODEL,'-f',modelfile],{cwd:base,env,stdio:['ignore',imp.fd,imp.fd]});
@@ -270,14 +347,15 @@ export async function openLocalOllamaCandidateRuntime(options={}) {
       tags.models[0].details?.format==='gguf'&&noRemote(tags.models[0]),'imported catalog identity');
     const detail=await statusRequest('POST','/api/show',{model:MODEL});
     assert(noRemote(detail)&&detail.details?.format==='gguf'&&Array.isArray(detail.capabilities)&&detail.capabilities.includes('completion')&&
-      !detail.capabilities.includes('thinking'),'unapproved model capability');
+      !detail.capabilities.includes('thinking')&&(!is7B||(detail.details.family==='qwen2'&&detail.details.quantization_level==='Q4_K_M')),'unapproved model capability');
     const blob=path.join(base,'models','blobs','sha256-'+SHA);
     assert(await fs.realpath(blob)===blob,'unexpected imported blob path');
-    await checkFile(blob);
+    await checkFile(blob,null,profile);
     assert(typeof detail.modelfile==='string'&&detail.modelfile.length<32768&&detail.modelfile.split('\n').some(x=>x.trim()==='FROM '+blob),'show FROM does not bind pinned blob');
     verifiedDetail=Object.freeze({mode:'local-workbench-candidate',version:VERSION,model:MODEL,weightSha256:SHA,
       weightBytes:SIZE,localOnlyFlagObserved:true,ownedLoopbackObserved:true,importedBlobVerified:true,
-      osEgressIsolationVerified:false,productionAllowed:false,localPeerIsolationVerified:false,maxTurns:8,maxMessages:7,maxContextUnits:2048,maxContextBytes:4096});
+      osEgressIsolationVerified:false,productionAllowed:false,localPeerIsolationVerified:false,maxTurns:8,maxMessages:7,maxContextUnits:2048,maxContextBytes:4096,
+      ...(is7B?{candidateProfile:'registered-7b',qualityNotTested:true,resourceSafety:'full-weight-per-dispatch'}:{})});
     ready=true;
     runtime=Object.freeze({
       inspect:()=>{assert(ready&&!closed,'runtime not ready');return verifiedDetail;},
@@ -301,10 +379,11 @@ export async function openLocalOllamaCandidateRuntime(options={}) {
               currentTags.models[0].details?.format==='gguf'&&noRemote(currentTags.models[0]),'candidate catalog changed');
             const currentDetail=await statusRequest('POST','/api/show',{model:MODEL});
             assert(noRemote(currentDetail)&&currentDetail.details?.format==='gguf'&&Array.isArray(currentDetail.capabilities)&&currentDetail.capabilities.includes('completion')&&
-              !currentDetail.capabilities.includes('thinking')&&typeof currentDetail.modelfile==='string'&&currentDetail.modelfile.length<32768&&
+              !currentDetail.capabilities.includes('thinking')&&(!is7B||(currentDetail.details.family==='qwen2'&&currentDetail.details.quantization_level==='Q4_K_M'))&&typeof currentDetail.modelfile==='string'&&currentDetail.modelfile.length<32768&&
               currentDetail.modelfile.split('\n').some(x=>x.trim()==='FROM '+blob),'candidate model changed');
-            assert(await fs.realpath(blob)===blob,'candidate blob path changed');await checkFile(blob);
+            assert(await fs.realpath(blob)===blob,'candidate blob path changed');await checkFile(blob,null,profile);
             await checkOwned();
+            if(is7B){await checkRegistered7BMemory();await checkOwned();}
             const response=await request(port,'POST','/api/chat',{model:MODEL,messages,stream:false,think:false,keep_alive:0,
               options:{num_ctx:1024,num_predict:128}},120000,16384,cancellation.signal);
             const completion=ownedQaChatEnvelope(response,MODEL);

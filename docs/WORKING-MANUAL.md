@@ -98,3 +98,5 @@
 - 19:46 固定官方Node原件、来源签名/21项Git blob和版本闭包实际生成只读开发暂存，root独立核验25文件与5项离线测试通过，productionAllowed=false。正式签名和安装门仍待验。
 
 - 19:54 9709c46全量880普通PASS、38原生专项、3已知SKIP；OpenAI官方RS256 ID token严格签名/claims合成80项独立通过，真实trust/Keychain/登录未启用；不耗账号额度。
+
+- 19:56 既有Qwen2.5-Coder7B候选非需下载；明确内存/磁盘与真实登记/固定权重安全门，11项离线PASS。当前资源不足，未运行/不可选；原0.5B和正式入口不改，见 HANDOFF。
