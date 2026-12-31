@@ -640,3 +640,9 @@
 ## 2026-12-31 21:00 CST：MCP目录与独立更新页固定全量通过
 
 - 固定 edc9aa1 完整独立 `verify.sh` exit0，Node488总计/479 PASS/9明示SKIP/0 FAIL（历史3+本机真实Git opt-in3+MCP opt-in3，后两组专责与根各实际5/5）；Flutter423 PASS/analyze0，Python10 PASS，42原生专项。合计912普通PASS（902 Node+Dart +10 Python）。版本页真实安全检查逻辑与MCP目录安全边界均纳入回归；关于与更新的合成截图已给用户查看并说明未安装。正式AX、账户、手机、包签名与安装验收仍独立未过。
+
+## 2026-12-31 21:04 CST：包含最新导航与About页的双端实编译
+
+- 固定 `2e18c71ed35d929c79939fea83d79f38572a6578`（edc9aa1全量PASS后的文档提交）独立Git archive，来源SHA `d4b86b6878f011e051af051ea0d3a8107808cee6eadc3dd6f0a3adfce4a6bda4`，离线pubget及锁哈希核对，先macOS Release再iOS --no-codesign Release均实际exit0。根独立再读真实产物plist、lipo及codesign状态：两者0.0.129/129、exact revision、local-development、com.axis.local.axisClient；Mac48.8MB universal x86_64/arm64/minOS12.0/ad-hoc strict/deep0，无嵌入host；iOS18.6MB arm64/minOS15.0/iPhoneOS/unsigned/no embedded mobile provisioning。
+- 专责actual bundle内容清单摘要（相对path/type/mode/普通文件长度与SHA256或内部link目标，非发布包archive hash）：Mac55 entries/48,840,978 bytes SHA `00aff92015a80dddf36bec8bcbe5c8345e5a2d84ace821f802d35086646504cc`，iOS73 entries/18,593,088 B SHA `011429755701e7ce07e507b2ec6f38e5fbec1345c9b5415cbbfaee9f3233523b`。源码及私有构建日志留Git外。
+- 新发行预检根独立实际二包按期望preview均 `ready:false`（Mac13、iOS11阻断码），因为正式签名/完整可移植主机/最终许可notice/SBOM/AX/真实安装及真机未验；不发布安装包、不覆盖本机0128、不启动实际应用或连接iPhone/账号。真实源码编译可继续，不混同可安装发行。

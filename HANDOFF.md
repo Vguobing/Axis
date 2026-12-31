@@ -1,15 +1,15 @@
 # 天枢 Axis · 接手入口（持续更新）
 
-**最近补充独立验收快照：2026-12-31 21:00 CST。** 当前分支 main；以下最新补充优先于后面的历史状态表（用 `git log -1` 确认实际版本）。公开开发预览标签为 `v0.0.0001`，并非正式产品发行。本文只是快照和阅读索引，不替代 Git、测试或真实设备证据；后续更新本页时用最新确认事实替换状态表，历史只追加到工作日志。
+**最近补充独立验收快照：2026-12-31 21:04 CST。** 当前分支 main；以下最新补充优先于后面的历史状态表（用 `git log -1` 确认实际版本）。公开开发预览标签为 `v0.0.0001`，并非正式产品发行。本文只是快照和阅读索引，不替代 Git、测试或真实设备证据；后续更新本页时用最新确认事实替换状态表，历史只追加到工作日志。
 
-## 接手先看：当前可操作状态（2026-12-31 21:00 CST）
+## 接手先看：当前可操作状态（2026-12-31 21:04 CST）
 
 | 事项 | 当前事实与下一关 |
 |---|---|
 | 安装和源码 | 实装 **0128** / ac19566；开发 0129，已通过的普通候选真实数据路径不在默认安装入口，不能称已升级。公开 main 已批准再同步26次为 2b32327，MIT已在GitHub识别；本地更新用 Git 检查，后续明确确认同步范围，不将私有 profile/模型/安装包一并推送。 |
 | 模型真实执行 | 独立 Qwen 0.5B 多轮（蓝星）实测上下文正确；普通 macOS Release 候选 UI（秋叶）两轮真实原文、回执、失回执恢复、刷新、断开重连及 SQLite 重开均通过，但轻量模型语义测试两问未命中。 |
 | 跨进程恢复 | 新私有 v9 profile 实际两个独立 Node 进程，原会话、历史、旧回执、token/journal身份不变，新 instance，modelCalls仍1；正常退出恢复 PASS。SIGKILL 未知不重复为独立合成通过，非真实推理崩溃；暂不承诺临时目录跨 reboot 保存。 |
-| UI/UX 与设置 | 普通工作台候选可见真实 Qwen 来源，正常 demo 不受影响；新增模型与服务设置，只读真实目录/候选状态；未测试不可选、额度未知、未启用的操作不造假按钮。专责26/widget及根后端15项通过；独立实看合成截图后的普通输入区与设置进一步精简，79专项pass。固定 df120f6 全量873普通PASS、3已知SKIP、38原生专项，exit0；固定候选双端实编译均exit0；Mac未嵌主机、iOS无签名，非安装。edc9aa1全量902 Node+Dart PASS、Python10、42原生专项；官方便携Node24.24.0实际独立host生命周期和只读固定21模块暂存输入均通过，正式包未制作。 |
+| UI/UX 与设置 | 普通工作台候选可见真实 Qwen 来源，正常 demo 不受影响；新增模型与服务设置，只读真实目录/候选状态；未测试不可选、额度未知、未启用的操作不造假按钮。专责26/widget及根后端15项通过；独立实看合成截图后的普通输入区与设置进一步精简，79专项pass。固定 df120f6 全量873普通PASS、3已知SKIP、38原生专项，exit0；最新固定2e18c71候选双端实编译均exit0；Mac未嵌主机、iOS无签名，非安装。edc9aa1全量902 Node+Dart PASS、Python10、42原生专项；官方便携Node24.24.0实际独立host生命周期和只读固定21模块暂存输入均通过，正式包未制作。 |
 | 正式发布阻塞 | AX root=false / 原生树门 FAIL，不声称 VoiceOver 或崩溃已修。OS 出口、同UID peer/runner隔离、稳定的真实模型文件注册与管理、正式 DB 备份迁移/跨进程真实异常、实际用户安装、供应商账号/额度、iPhone真实远程等尚未完成。 |
 | 下一步 | 固定0.5B已实际注册、启停/重启同profile通过；已发现本机7B更强候选，独立源代码资源门、真实未运行；原生只读grant、wire、peer seal、合成FD已验证；下一步真实签名受信FD桥与统一 managed host/runtime（不可借HTTP传路径） →普通设置真实启停/选定模型→正式实例/数据库迁移和用户验收。先做纵向真实闭环，不重复旧测试问题、不增加无关演练。 |
 | 用户配合 | 常规本机模型测试已获授权，可自行完成；云模型账号用户亲自登录，不使用 Work/Codex 或付费兜底。手机今日已拔线，明天仅已准备好再集中请连接；各家账户路线见 [官方授权与额度](docs/PROVIDER-LOGIN-PRODUCT-PLAN.md)。 |
@@ -359,3 +359,9 @@
 ## 2026-12-31 21:00 CST：MCP目录与独立更新页固定全量通过
 
 - 固定 edc9aa1 完整独立 `verify.sh` exit0，Node488总计/479 PASS/9明示SKIP/0 FAIL（历史3+本机真实Git opt-in3+MCP opt-in3，后两组专责与根各实际5/5）；Flutter423 PASS/analyze0，Python10 PASS，42原生专项。合计912普通PASS（902 Node+Dart +10 Python）。版本页真实安全检查逻辑与MCP目录安全边界均纳入回归；关于与更新的合成截图已给用户查看并说明未安装。正式AX、账户、手机、包签名与安装验收仍独立未过。
+
+## 2026-12-31 21:04 CST：包含最新导航与About页的双端实编译
+
+- 固定 `2e18c71ed35d929c79939fea83d79f38572a6578`（edc9aa1全量PASS后的文档提交）独立Git archive，来源SHA `d4b86b6878f011e051af051ea0d3a8107808cee6eadc3dd6f0a3adfce4a6bda4`，离线pubget及锁哈希核对，先macOS Release再iOS --no-codesign Release均实际exit0。根独立再读真实产物plist、lipo及codesign状态：两者0.0.129/129、exact revision、local-development、com.axis.local.axisClient；Mac48.8MB universal x86_64/arm64/minOS12.0/ad-hoc strict/deep0，无嵌入host；iOS18.6MB arm64/minOS15.0/iPhoneOS/unsigned/no embedded mobile provisioning。
+- 专责actual bundle内容清单摘要（相对path/type/mode/普通文件长度与SHA256或内部link目标，非发布包archive hash）：Mac55 entries/48,840,978 bytes SHA `00aff92015a80dddf36bec8bcbe5c8345e5a2d84ace821f802d35086646504cc`，iOS73 entries/18,593,088 B SHA `011429755701e7ce07e507b2ec6f38e5fbec1345c9b5415cbbfaee9f3233523b`。源码及私有构建日志留Git外。
+- 新发行预检根独立实际二包按期望preview均 `ready:false`（Mac13、iOS11阻断码），因为正式签名/完整可移植主机/最终许可notice/SBOM/AX/真实安装及真机未验；不发布安装包、不覆盖本机0128、不启动实际应用或连接iPhone/账号。真实源码编译可继续，不混同可安装发行。
