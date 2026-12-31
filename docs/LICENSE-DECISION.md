@@ -1,6 +1,6 @@
-# Axis 根许可证决策备忘（待所有者选择）
+# Axis 根许可证决策备忘（所有者已选择 MIT）
 
-2026-12-31，工程准备，**未选择或发布根许可证，也不代表法律意见**。当前公开仓源代码不等于已授予开源再利用权；已明示 Orca MIT 第三方归属，其他来源与分发文件仍受各自条款约束。参见 [发布合规清单](RELEASE-COMPLIANCE-TODO.md)、[第三方声明](../THIRD_PARTY_NOTICES.md)。
+2026-12-31 20:15 CST，所有者确认采用 MIT，版权署名 Vguobing（2026）。已在本地创建根 LICENSE，待审查明确的公开同步范围；其下保留历史决策记录，不代表法律意见。当前公开仓源代码不等于已授予开源再利用权；已明示 Orca MIT 第三方归属，其他来源与分发文件仍受各自条款约束。参见 [发布合规清单](RELEASE-COMPLIANCE-TODO.md)、[第三方声明](../THIRD_PARTY_NOTICES.md)。
 
 ## 推荐
 
@@ -24,3 +24,8 @@
 - [OSI：MIT License](https://opensource.org/license/mit)
 - [Apache Software Foundation：Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0)
 - [OpenAI：Sign in with ChatGPT Quickstart](https://developers.openai.com/siwc/quickstart)（开源/本地客户端适用须核验，商务合作另有门槛）
+
+
+## 2026-12-31 20:15 CST 所有者决定
+
+明确同意根自有代码 MIT，署名 Vguobing (2026)，允许修改、再分发、商用并保留版权及许可声明；第三方内容、模型权重、品牌和外部资料独立。仅采用标准 MIT 文本，不变更 Orca 等第三方许可。README 说明适用范围；完整实际发布产物版权/SBOM/隐私和使用协议、签名与供应商条款仍需核验。本地根文件不等于已同步 GitHub。

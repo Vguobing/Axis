@@ -1,5 +1,7 @@
 # Third-party notices
 
+Axis original source is licensed under the repository [MIT License](LICENSE) (2026 Vguobing). This does not replace any third-party license, grant rights to branding, private data or external model weights/services, or waive required upstream notices.
+
 ## Orca — MIT
 
 Source: [stablyai/orca](https://github.com/stablyai/orca), local upstream revision `392dfc48ba07cee8aadec3bd084bc99389529d92`.

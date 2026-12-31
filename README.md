@@ -1,78 +1,78 @@
 # 天枢 Axis
 
-个人 AI 指挥台：统一 AI 编程会话、多端同步、安全审批、模型与用量管理。
+**本地优先的个人 AI 工作台** · Local-first personal AI workbench
 
-**公开开发预览标签：v0.0.0001（M2.3a）**。截至 2026-12-30 16:47 CST，实体 Mac 与 iPhone 已通过局域网 V1 原授权恢复、双向演练、拒绝0/批准1及手动重连。独立实际本机 Qwen 已生成文本，但严格答案未达标且未接入真实同一权威会话；用户项目目录/ACL、长期 V2、异网、真实工具与多 Agent 尚未开放。演练执行仍是无害 SQLite marker。最终目标为完整可公开交付的产品，而非演练版；参见 [产品发布标准](docs/PRODUCT-RELEASE-CRITERIA.md)、[产品验收矩阵与最短真实旅程](docs/PRODUCT-ACCEPTANCE.md) 及 [当前进度](CURRENT.md)。
+把项目、会话、模型、工具和审批放在统一的工作空间里。Mac 与手机协同，个人主机保有同一份权威记录，不让跨设备断线、重试或 AI 自动执行造成重复操作。
 
-## 60 秒了解项目
+> **开发预览 · Development preview.** 当前源码开发候选为 `v0.0.0129`，尚未作为正式安装包发布。历史公开 [v0.0.0001](https://github.com/Vguobing/Axis/releases/tag/v0.0.0001) 为早期预览、无安装包资源。不要将开发候选当作已经具备全部模型、远程或工具能力的稳定产品。
 
-- 一台主机持有真实会话、请求、审批决定与审计日志；客户端只展示与提交决定。
-- 真实效果必须被明确批准，且绑定动作 ID、版本和摘要。批准、拒绝、重发与恢复结果不能由客户端猜测。
-- M1 内核把审批、决定、演练标记和日志写入同一个 SQLite 事务。真实外部操作的恢复语义另有设计，不能把演练的原子性直接套到 shell 或外部 API。
-- 中文/English 双语入口。Flutter 同一源码支持桌面及移动，工程脚手架只有 macOS/iOS；现在新增三栏工作台及手机项目/会话/审批导航。
+## 为什么做天枢
 
-## 项目入口
+- **统一工作空间**：管理项目和会话，可调节窗口与布局，支持中文/English、深浅色与熟悉的快捷键。
+- **先保留控制权**：主机是权威记录源，危险操作必须明确绑定并审批；结果未知时读取原回执，不盲目重复执行。
+- **模型及工具透明**：优先本机可验证模型，外部模型账户由用户自己授权；未验证的模型、额度和能力不会假称可用。
+- **多设备目标**：在手机上查看同一工作进度、历史及审批；异网安全中继是开发目标，不依赖 Mac 对公网开放入站端口。
+- **可接手、可维护**：完整工程手册、设计规范、变更与测试记录均在仓库中，不依赖某个 AI 的聊天窗口。
 
-| 路径 | 用途 |
-|---|---|
-| [HANDOFF.md](HANDOFF.md) | **接手先读**：当前事实、运行状态、下一步、关键路径与权限边界 |
-| CURRENT.md | 追加式交接和最新证据（每次收工必更新） |
-| DESIGN.md | 统一的 GUI/UI/UX、平台习惯与设计系统 |
-| docs/ENGINEERING-REVIEW.md | 当前架构、前后端协同、风险及下一步 |
-| docs/USER-GUIDE.md | 零基础产品体验：连接、会话、审批与令牌说明 |
-| AGENTS.md | 给任何接手 AI 的稳定工作约定 |
-| docs/ROADMAP.md | 后续里程碑与每阶段验收关卡 |
-| docs/MVP-STATUS.md | 最新全项目板块盘点及集中配合清单 |
-| docs/PRODUCT.md | 当前已批准范围、非目标与后续路线 |
-| docs/PRODUCT-RELEASE-CRITERIA.md | 完整产品范围、公开交付标准 |
-| docs/PRODUCT-ACCEPTANCE.md | 14 个系统的事实证据、真实发布门槛、依赖与集中配合清单 |
-| docs/WORKING-MANUAL.md | 开发、测试、交接、记录的完整手册 |
-| docs/ARCHITECTURE.md | 结构、状态、信任边界 |
-| docs/PROTOCOL.md | HTTP 接口与错误语义 |
-| docs/TEST-PLAN.md | 验收步骤以及真实设备尚未完成的条件 |
-| docs/adr/ | 决策记录；保留原因及替代方案 |
-| docs/work-log/ | 日期化记录、验收凭证和下一步 |
-| docs/RELEASE-PROCESS.md | 公开发布规则、版本映射、安全检查及回滚 |
-| services/host/ | Node 原生 HTTP + SQLite 主机 |
-| apps/axis_client/ | Flutter/Dart 客户端 |
-| tests/ | 主机、Dart 到 Node 实际通信测试 |
-| scripts/ | 运行、验证、构建辅助 |
-| 品牌/ | 现有原始品牌资产，不改不覆盖 |
-| 工具试用/（若存在） | 独立参考工程，不是 Axis 代码；排除在 Git 之外，保留原状 |
+## 当前开发状态
 
-## 本机运行
+| 板块 | 已有真实或明确隔离证据 | 尚未开放或仍须验收 |
+| --- | --- | --- |
+| 桌面工作台 | 项目/会话/审批、双语主题、快捷键、可变布局；普通候选 UI 真实本机多轮数据路径及独立持久恢复 | 正式入口、原生可访问性/VoiceOver 与完整安装后体验 |
+| 本机模型 | 轻量 Qwen 独立真实推理、来源/历史/丢回执恢复；固定模型登记启停；更强候选资源门 | 正式可选模型、稳定语义质量与实际安全的原生文件授权 |
+| 外部账号与额度 | 官方登录协议与公开 HTTPS 信任元数据核验、合成签名与授权边界 | 本人实际登录、真正可选模型、推理与真实剩余额度 |
+| 手机与异网 | 旧版物理手机局域网配对、隔离 TLS 中继与合成只读身份验证 | 新版真实 iPhone、蜂窝/不同网络访问、正式中继与跨网审批 |
+| 项目与工具 | 项目元数据、权限设计、独立合成仓库实际受限 Git 只读 | 真实用户目录及 ACL、MCP/CLI/连接器和多 Agent 的生产执行 |
+| 分发与更新 | Mac/iOS 固定候选实际编译；官方便携 Node 原件、独立主机及暂存闭包验收 | 完整自包含正式包、开发者签名/公证、干净设备安装/更新/回滚、iOS 签名 |
 
-已检查到本机 Node 26、Dart 3.14、Flutter 3.50.1。另一个开发者需自行安装兼容 Node >=24 与 Flutter/Dart SDK；查看锁文件和具体验收记录。首次离线依赖获取依赖已有缓存；没有缓存时由用户确认允许下载，严禁擅自安装工具或使用付费模型。
+详细证据、固定提交编号及未完成条件：[最新事实](CURRENT.md) · [产品验收矩阵](docs/PRODUCT-ACCEPTANCE.md) · [交付清单](docs/NEXT-DELIVERY-PLAN.md)。测试通过不等于正式发行；当前仓库可供开发者阅读与验证，普通用户暂时不要下载历史预览当正式产品使用。
 
-新版已安装时优先点击程序坞 Axis 图标，操作见下方 M2.3a。兼容方式：在 Finder 打开 ~/Projects/Axis/scripts/，双击 launch-local-demo.command（需已构建 debug 应用）。它只启动或复用已验证的本机主机，不接管其他进程。或在终端打开项目根目录（macOS 当前是 ~/Projects/Axis）：
+## 架构一览
 
-1. 启动本地主机：`./scripts/start-host.sh`。保持该终端打开。
-2. 另开一个终端，验证：`./scripts/verify.sh`。
-3. 启动客户端：`./scripts/run-macos.sh`（或双击已构建的本地 debug 应用）。地址保持为 http://127.0.0.1:8788。
-4. **只有本机所有者**：正常安装的客户端点击「连接」后才核验主机，再由 macOS 系统授权窗口提供本机令牌。若窗口提供「选择本机令牌文件…」，选择本安装的 `admin-token`，明确选仅本次使用或记住（只读授权记录，不存令牌文本）；已有保存记录仍须重新核验。启动请求不代表连接成功。开发兼容方式如需手动粘贴，才显式运行 `./scripts/copy-admin-token.sh`，在原生安全输入框使用后清理剪贴板；切勿在聊天、截图中显示令牌。
-5. 连接后进入工作台。在左边选择或新建项目、会话；在中间发送文字，会看到本机程序返回的系统回执（未调用 AI）。点击「创建审批」，在右边或手机「审批」页批准或拒绝，观察日志与执行次数。
-6. 打开左下「设置」→「连接与设备」，已具备资格的本机管理员可进入「手机与设备」管理授权，或进入「连接与开发者工具」查看主机、复测独立 A/B 审批。生成邀请码与撤销仍需本人明确操作，邀请码勿发给别人；工具视当前能力和状态提供。
-7. 默认保持本机回环；真实手机 LAN V1 演练闭环已验证，长期身份、异网及真实模型同会话仍未通过。新版与旧版运行库兼容，但首次迁移 v1 会自动先生成 axis.sqlite.v1-backup-*.sqlite。一致备份在私有运行目录内，不提交 Git。不能同时开两个主机指向同一运行库。
-8. **更新提示**：如果旧版主机仍在终端里运行，先在那个旧终端输入 q 回车停止旧版（不要强制结束不相关进程），退出旧 Axis 应用，再运行新版启动脚本。不需要下载 ZIP。迁移由用户主动启动新版主机触发，本轮开发未修改用户真实运行数据库。
+```text
+macOS / iOS     Flutter + Dart 客户端（UI、会话、审批）
+       │       本地回环 / 经验证、受限的加密传输
+       ▼
+本地主机       Node.js / SQLite（唯一权威记录、授权、审计、恢复）
+       │       精确模型/工具身份、一次授权、只读确认及安全边界
+       ▼
+模型与工具     逐个接入本机模型、官方模型服务、CLI、MCP 与连接器
+```
 
-运行目录默认 .axis-runtime/，只在本机使用且不纳入 Git。它保存演练数据库和私密管理员令牌；不要删除以“修复”错误，也不要拷到公开仓库。如果采用独立管理启动，明确停止主机使用 host-manager.mjs stop 或 GUI 停止确认；若通过 start-host.sh 前台直接启动，回到该终端 Ctrl+C。不要打开公网端口。
+异网中继独立开发，公网服务未启用；不以云转发替代端到端的身份和数据保护。详见 [架构](docs/ARCHITECTURE.md) 与 [协议](docs/PROTOCOL.md)。
 
-## 版本与交接
+## 开发与测试（不是公开安装说明）
 
-接手 Agent 优先读 [HANDOFF.md](HANDOFF.md)。每个里程碑在本地 Git 提交，稳定版本才打标签。真正的状态以代码、测试输出、CURRENT 和工作日志为准；不是以聊天口头承诺为准。恢复后先跑测试、读未通过事项、检查 Git 状态。公开历史从脱敏首版开始；原始本地里程碑单独保留。当前 M2-demo 具体验收以最新 CURRENT 与工作日志为准。独立真实模型生成和物理手机 LAN 演练已各自验证，真实工作台模型/手机同一会话与异网验收尚未通过。禁止未经用户同意执行 git push、发布、删除、付费、调用真实模型或改动外部工程。
+当前针对 macOS 与 iOS 开发。开发环境需 Node.js 24+（内置 SQLite）、与锁文件兼容的 Flutter/Dart SDK、macOS Xcode 开发工具；正式便携主机以已核验的官方 Node 24 ARM64 候选为基础，最低主机 OS 13.5，不要求最终用户自行配置 Homebrew。
 
-## Mac 程序坞快捷入口
-当前 AX-01 星轨已分别制作 macOS / iOS 应用资源。Mac 的稳定本地安装入口是 `dist/Axis.app`（已固定程序坞，不进 Git）。更新图标或代码后，在正常退出 Axis 的情况下从 `apps/axis_client` 运行 `flutter --no-version-check build macos --debug --no-pub`，再从根目录运行 `./scripts/install-macos.sh`；旧生成版会保留为备份，程序坞位置不变。原稿保持不动；重新生成资源：`swift scripts/generate-app-icons.swift`。
-M2.1 时程序坞仅打开客户端；此旧流程已被下方 M2.3a 的独立主机启动替代。新版打开会请求启动本机主机，首次需要时一致备份并迁移旧库；开发 QA 从未打开正式库。
+```bash
+git clone https://github.com/Vguobing/Axis.git
+cd Axis
+# 固定开发环境下的独立测试；需要缓存中已有 Flutter 依赖。
+bash scripts/verify.sh
+```
 
+有授权的开发者可在阅读 [用户体验指南](docs/USER-GUIDE.md) / [工作手册](docs/WORKING-MANUAL.md) 后运行本地开发预览：一终端 `./scripts/start-host.sh`，另一终端 `./scripts/run-macos.sh`。默认为本机回环，不打开公网端口；不要将本机令牌、配对码、API Key 或 `.axis-runtime/` 上传到 GitHub。普通默认工作台的演练回执不是 AI 答案，真实模型独立 QA 只在明确授权时进行，不自动调用付费服务。
 
-## M2.3a 推荐入口（替代旧版两终端方式）
-已安装的程序坞 Axis.app 请求启动独立固定 Host.app，复用经随机挑战认证的本地主机。退出客户端不会自动停主机。首次使用新版时之前运行库若需迁移，会在正式启动时一致备份，然后升级，开发 QA 未触碰该库。若旧版本/未知服务占用回环端口，正常退出旧主机，不强制接管。点击「连接」，用已有本机管理员令牌；也可通过原生对话框选择本安装目录的 `admin-token` 文件（用户主动选定的一次只读访问，不保存、不自动读取）。新版可由用户明确记住本机授权并验证恢复；真实 V1 手机 LAN 演练配对已恢复；实际 AI 尚未接入工作台。
-- `./scripts/install-macos.sh` 重建稳定 dist/Axis.app，包括固定资源 helper，本机 Node 已安装且支持 SQLite。安装脚本不启动 App、不迁移用户数据。
-- 回退入口 `scripts/launch-local-demo.command` 调用同一管理器，q 关启动器但不中断主机；s 确认后停止当前已验证主机；c 只在主机身份确认后复制令牌（随后自行清理剪贴板）。
-- 明确管理命令（开发者）：`node services/host/host-manager.mjs status` / `ensure` / `stop`。仅 status 是只读；ensure 在正式目录启动/必要备份迁移，stop 终止当前经 HMAC 验证的本机实例，不能用 health 或 PID 猜测。测试用随机临时目录/端口。
-- 本轮核心决策见 `docs/adr/0005-managed-local-host.md`。
+## 开发文档与贡献
 
-## 公开版本
+| 文档 | 用途 |
+| --- | --- |
+| [HANDOFF](HANDOFF.md) | 人或 Agent 接手先读：实际状态、阻塞和下一步 |
+| [WORKING-MANUAL](docs/WORKING-MANUAL.md) | 工程约定、验证和交接流程 |
+| [DESIGN](DESIGN.md) | 界面设计、视觉系统、交互规范 |
+| [PRODUCT-RELEASE-CRITERIA](docs/PRODUCT-RELEASE-CRITERIA.md) | 完整产品及发行标准 |
+| [RELEASE-PROCESS](docs/RELEASE-PROCESS.md) | 版本、发布、安全检查、迁移与回滚 |
+| [PROVIDER-LOGIN-PRODUCT-PLAN](docs/PROVIDER-LOGIN-PRODUCT-PLAN.md) | 各家官方模型认证与额度路线 |
+| [WAN-PUBLIC-PILOT-RUNBOOK](docs/WAN-PUBLIC-PILOT-RUNBOOK.md) | 异网访问试运行安全与运维门槛 |
+| [工作日志](docs/work-log/) | 日期化的验证记录与变更 |
 
-历史公开开发预览标签保留 `v0.0.0001`；根据历史128次公开 main 提交，当前开发候选号为 `v0.0.0128`（尚未发行或安装）。后续每次验证交付递增1，下一号 `v0.0.0129`；内部 Flutter 与 Host 使用对应合法数字版本，详见 [版本台账](docs/VERSION-LEDGER.md)。仅发布通过本阶段验收的源码；参见 [发布规则](docs/RELEASE-PROCESS.md)。公开可查看源码不等于自动授予开源许可证；许可证另行确定。Flutter 等第三方组件遵循各自许可证。初版没有签名发行安装包，它不包含当前 main 的独立本地模型实验和真实 V1 LAN 演练开发成果。
+可通过 [Issues](https://github.com/Vguobing/Axis/issues) 提交可复现的问题。请注明源码提交、平台、预期、实际现象；不要提交个人账号、令牌、私有项目或日志中的敏感信息。形式化的支持与发行渠道以正式发布时的说明为准。
+
+## License / 许可
+
+Axis 自有源代码与随代码的自有工程文档按 [MIT](LICENSE) 许可，Copyright (c) 2026 Vguobing。第三方代码和相关资源继续遵循其原始许可及通知（如 Orca），详见 [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES.md)。Axis 名称、商标、品牌图形及非自有资料不因根代码许可自动授予独立使用权。私有数据、访问凭据、第三方模型权重和外部模型服务使用权均不包含在该许可内。正式发行还需完整依赖与素材合规核验。
+
+---
+
+**English summary:** Axis is a local-first AI workbench for projects, conversations, human approvals and coordinated devices. This repository is a development preview: independent local model and secure protocol paths have been tested, while production model login, cross-network mobile access and signed installable packages remain under development. See [HANDOFF](HANDOFF.md) and the release criteria before testing or distributing a build.
