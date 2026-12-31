@@ -566,3 +566,9 @@
 
 - 20:03 CST 所有者明确选择「同意同步7次提交」，只允许此前提出的 `2b483fcad191359d148b07309694ebd27a193eef` → `f197756c4bf67bf0fe4ca4b90f4c37c963f9e942`。根核验7次、origin确为 Vguobing/Axis、diff check及敏感匹配统计0，非强制精确提交推送，独立 ls-remote 验证公网 main `f197756c4bf67bf0fe4ca4b90f4c37c963f9e942`。只源码、测试、手册，不发布安装包、权重、私有数据、令牌或较新本地提交。
 - 后续本地开发提交与更新交接继续累积，不视为本次公开批准范围。实装0128、开发0129不变。
+
+## 2026-12-31 20:06 CST：首条实际只读 Git CLI 工具候选
+
+- A04/A12 已有目录登记/engine-read仍仅metadata/synthetic权限，不能当用户真实 cwd/文件授权。新增 `git_status_readonly_candidate.mjs` 独立显式fixture-only、只由模块自建0700合成repo，无caller path/command/tool/env。固定开发Xcode Apple Git实际严格codesign anchor+identifier、Team/CDHash、whole SHA及canonical root-owned lineage验证。固定argv/env/无shell、关闭hooks/filters/外部helper/网络协议、无配置fallback/optional locks；真实 [Git status](https://git-scm.com/docs/git/status) porcelain NUL只接受三固定合成文件，返回 staged/modified/untracked各1，不返回路径或原始stdout。
+- 专责和根各实际 opt-in `AXIS_RUN_REAL_GIT_FIXTURE=1 node --test tests/git_status_readonly_candidate.test.mjs` 5/5 PASS，根exit0约3.05s；默认纯offline 2PASS/3explicit skip（新的机器固定身份真实专项，区别原3已知skip）。真实 status 前后完整私有root/.git index/config/文件摘要和身份校验不变；复制scope、过期、撤销before/active、重放、恶意config、symlink/hardlink、alternate、submodule与修改内容均拒，失败也检查不变。清理仅自建根及正确identity。
+- 该证据是实际CLI读合成仓库、不是用户目录、未证明同UID路径竞态/OS沙盒与出网隔离。固定Xcode身份只为开发验证，不是分发依赖。无模型/账号/网络、真实项目数据、正式UI或任意命令；下一关原生用户选择目录→可信签名 broker/只读scope/真正OS限制和用户批准的Git status→工具面板真实可用状态。
