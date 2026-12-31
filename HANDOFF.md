@@ -223,3 +223,9 @@
 
 - 以独立 git archive 固定 df120f65a8f3b55b909521592d0a60e7a2751e60 验证，`scripts/verify.sh` 退出0；Node461总计、458 PASS、3已知SKIP、0 FAIL；Flutter415 PASS，analyze0；38项原生专项脚本通过（含78项 wire 检查、六组 peer seal）。合计873项普通PASS。
 - 专责已获准按该固定提交顺序编译 macOS Release客户端、iOS Release无签名候选，不覆盖安装、不访问手机或账号、不打包为正式发布。实际 AX gate、签名、可移植主机及真实设备验收仍独立未通过。实装0128、源码0129；不将候选编译等同于升级。
+
+## 2026-12-31 19:33 CST：异网只读候选真实临时TLS联通，仍未公网启用
+
+- 独立新 V3 试验桥只自建全新合成问答 journal 和0700/0600临时 SQLite nonce账本；不接受外部DB、身份、路径、旧LAN bearer或任何写操作。单入口 relay/outbound 实际双层TLS与固定内层pin、P-256安装身份、actor/route/runtime/journal/session/path scope、一次nonce事务与撤销均实测；相同合成会话state/history两次读取内容一致。
+- 专责及根分别实际 `node --test tests/wan_readonly_candidate_bridge.test.mjs` 2/2，根exit0约2.49s。错误签名、scope/actor/journal/host/重复header、非规范原始query、nonce过期与重放、跨session、撤销及断线不自动重发均拒。临时账本路径身份校验≠同UID抗并发替换；无跨重启授权连续性，已知身份元数据可占有限挑战槽，公网前必须解决已认证或无状态挑战/限流；未执行模型、访问用户数据、部署公网或操作实际手机。
+- [异网试运行操作与待决策](docs/WAN-PUBLIC-PILOT-RUNBOOK.md)：运营/域名、证书轮换、限额预算、真实蜂窝/独立Wi-Fi、退避、睡眠/唤醒以及iOS原生签名为待过门；不需要要求同一网络或开放Mac公网端口，不代表已可异网使用。LAN v1/v2未改。
