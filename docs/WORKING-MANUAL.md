@@ -90,3 +90,5 @@
 - 19:33 异网 V3 合成只读真实临时TLS两项聚焦测试独立PASS；非公网/手机/真实用户数据，待原生签名、设备授权与独立公网运营决策。见 [异网路线](WAN-PUBLIC-PILOT-RUNBOOK.md)。
 
 - 19:35 固定 df120f6 的Mac Release universal和iOS无签名Release实编译均exit0，根复查元数据及签名状态，未安装。正式便携 Node24 最低OS13.5硬门修订，详 [发行流程](RELEASE-PROCESS.md)；现有绝对PATH Homebrew不能用于公开发行。
+
+- 19:37 Node24.24.0 arm64 官方原件 PGP/原档及实际文件SHA/Apple Team签名、13.5最低系统和系统only依赖实际验收；未执行/安装，正式签名权限/迁移仍待独立真实门。见 [发行流程](RELEASE-PROCESS.md)。

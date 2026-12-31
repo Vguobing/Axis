@@ -48,3 +48,14 @@ Mac 生成包的嵌入式 AxisHost helper 不再使用独立硬编码版本。�
 - 官方 Node 24.x [BUILDING](https://github.com/nodejs/node/blob/v24.x/BUILDING.md#platform-list) 的 macOS arm64 官方包支持13.5以上。纯 portable-release 清单保守修正为最低 **13.5**（拒12.0/13.4），不把 GUI 源码 macOS12.0 的独立编译门当作完整主机门。正式包必须明确整包最低要求；若以后保留旧 GUI floor，主机功能低于13.5显示未支持、无启动/无凭据解析/无建库及替代Node。生产 factory 继续拒绝。
 - 固定候选 Node 24.24.0 LTS 安全修订：[官方发布说明](https://nodejs.org/en/blog/release/v24.24.0)、[archive](https://nodejs.org/dist/v24.24.0/node-v24.24.0-darwin-arm64.tar.gz)、官方列包 SHA-256 `a729e07b7a04780eaf657544ab0a6d6c25a64a06f835cbc4caf50d9fe4126e14`，仅文本核查，还没有独立验签下载或运行证据。须基于独立固定可信发布者全指纹及隔离 keyring 核验官方 `SHASUMS256.txt.asc` 签名，再与原包 SHA 比对；参照 [官方验证流程](https://github.com/nodejs/node/blob/v24.x/README.md#verifying-binaries)，拒未知签名者/不匹配、不可仅信任同站裸哈希。随后独立检查实际 Mach-O minOS/arm64/系统动态库闭包、完整 [Node LICENSE](https://github.com/nodejs/node/blob/v24.24.0/LICENSE) 与包内 notices、生产 host 精确21项静态闭包（测试 fixture dynamic import 明确排除）。签名前原件及签后实际二进制各有独立 SHA/长度来源记录。
 - 下一实装门为同一个已签名 native resolver 同时控制 launcher、GUI managedTokenURL、启动/停止，先验确切 parent/helper Team/ID/源/签名封包、OS/arch/清单和实际文件，再允许独占私有 Application Support runtime。ABI/签名不合格或未配置只报告不可用，禁止退回 PATH 或默默建立新日志库。开发机绝对路径脚本仍仅限旧调试版，portable-release 不是它的别名。
+
+### 19:37：官方原件来源实证（非安装、非签名分发）
+
+专责通过独立临时 keyring 和官方 release-keys，仅固定发布者主指纹 `5BE8A3F6C8A5C01D106C0AD820B1A390B168D356`。实际官方 `SHASUMS256.txt.asc` 单一 VALIDSIG 对应该主指纹、2026-12-09，gpgv exit0。签名正文唯一目标和原始53,188,409 B档案 SHA-256 均为上一段的 a729e07...；根独立重算、重验原件签名通过（受限只读 sandbox 内 codesign 曾提示 invalid，独立正常权限只读验签 exit0）。严格扫描5889成员，拒绝危险/重复路径，只解出固定两个普通文件，3链接不解。
+
+| 原件 | 实际大小 | SHA-256 |
+|---|---:|---|
+| 官方 Node Darwin arm64 | 122846176 B | `83f766c7d54f39f0f8f99bf6ae4364c1db505399c2fb270155d3d975d2789c37` |
+| 官方完整 LICENSE | 157609 B | `0d3371e921ea91519c5fb046f169eb2fb3ac3a9cee53d06a7e87604425dc491b` |
+
+实际 Mach-O thin arm64, LC_BUILD_VERSION minOS13.5 SDK15.0，仅 CoreFoundation/Security/libc++/libSystem 四个系统依赖，无 LC_RPATH 或 Homebrew，Apple Developer ID `node` / Team `HX7739G8FX` 严格 requirement 验签 exit0。完整 LICENSE 包含依赖通知，无单独 NOTICE 文件（仍需对实际最终分发完整合规审查）。原始官方代码签名附有 JIT、unsigned executable memory、disable-executable-page-protection、disable-library-validation、allow-dyld-environment-variables 及 get-task-allow 等较宽权限；不能复制到 Axis 最终签名包。选择最小可用权限、真实运行/签名加固/公证/签后哈希重新记录是独立发布门。取得和检验过程未安装或执行 Node、未修改用户凭据/项目实际数据。原件只读保留在 Git 外，后续执行 QA 仅用独立验签副本和全新受控测试目录。
