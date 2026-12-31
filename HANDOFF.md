@@ -99,3 +99,5 @@
 - 14:30 固定 8e998d0 隔离 Release 再现 SIGSEGV(-11)，非已经证明与原 startEditing 同根；发布仍拒绝，用户旧安装不动。便携 host 纯 manifest/metadata 校验已完成源码和独立原生测试（production 恒拒），无实际 Node 安装/迁移。见 docs/MACOS-AX-REGRESSION.md 和 docs/RELEASE-PROCESS.md。
 
 - 14:32 固定 public 8e998d0 完整验证退出 0：383 Node + 398 Flutter PASS，3 已知跳过，32 原生脚本 PASS/analyze 0；但独立 Release 运行崩溃，不可发布。其后 7377edc/4fed08f 新增源各自专项已通过，未全量复验；本地未推送，实际签名/XPC/推理及便携 runtime 未启。
+
+- 14:41 `dd44d7f` 发送 UX focus/readOnly时序源修及整个 Flutter 399 PASS/analyze0；视觉8/8、截图18。`2306637` 增加开发候选精确源码 build identity（根1/1），以后实际构建的 About 可区分同0128候选的 revision；不冒充交付。`ac19566` 更新真实隔离普通发送、当前设置导航及实际合成 journal 验收，native Debug 复跑仍非零/未完成，原生发行阻塞未消除。详 work-log。独立正式候选编译中、不覆盖原包。
