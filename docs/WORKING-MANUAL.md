@@ -134,3 +134,5 @@
 - 20:47 bf82405完整verify 889 Node+Dart+10 Python PASS、42原生专项、6明示skip；便携同锁准入及官方签名Node24实际独立8/8通过，生产attestation未配置，不启真实库、不迁移。
 
 - 20:53 固定672d87a全量895 Node+Dart+Python10 PASS、42原生专项、6明示skip；新版MCP2026-07-28合成child实际stdio discovery/list 5/5通过，默认2PASS/3新手动opt-in skip，不调用工具/用户服务器。
+
+- 20:55 设置独立关于与更新入口，现有版本验证与状态严格保留；32合成专项、大小屏/键盘/5状态通过，根审图，未实施实际自动升级/安装/原生AX。

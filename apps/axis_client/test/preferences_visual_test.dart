@@ -5,6 +5,7 @@ import 'package:axis_client/axis_theme.dart';
 import 'package:axis_client/local_model_settings_presentation.dart';
 import 'package:axis_client/local_model_status.dart';
 import 'package:axis_client/preferences.dart';
+import 'package:axis_client/workspace_settings.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -20,6 +21,7 @@ void main() {
     (const Size(1250, 850), false, true, true),
     (const Size(1050, 760), true, false, true),
     (const Size(760, 690), false, false, true),
+    (const Size(560, 680), false, true, true),
     (const Size(390, 844), false, false, false),
     (const Size(320, 620), true, true, false),
   ]) {
@@ -52,6 +54,28 @@ void main() {
       inventory.bind(api, fixtureScope(), () => true);
       final candidate = ValueNotifier(CandidateModelSettingsState.ready);
       await tester.pump();
+      final workspace = WorkspaceSettingsController();
+      final owner = Object();
+      if (mac) {
+        workspace.attach(
+          owner,
+          () => (
+            scope: owner,
+            layoutAvailable: true,
+            sidebarsAvailable: true,
+            projectsVisible: true,
+            approvalsVisible: false,
+            focusActive: false,
+            layoutStorageFailed: false,
+            devicesVisible: true,
+            devicesEnabled: true,
+            developerVisible: true,
+            developerEnabled: true,
+          ),
+          (_) {},
+          (_) {},
+        );
+      }
       final root = GlobalKey();
       var theme = AxisTheme.create(dark ? Brightness.dark : Brightness.light);
       if (qaDir.isNotEmpty) {
@@ -95,6 +119,7 @@ void main() {
                         isMac: mac,
                         localModelStatus: inventory,
                         candidateModelStatus: candidate,
+                        workspaceSettings: workspace,
                       ),
                     ),
                     child: Text(en ? 'Synthetic settings preview' : '合成设置预览'),
@@ -130,8 +155,15 @@ void main() {
       }
 
       await shot('appearance');
-      for (final page in [if (mac) 'models', 'keyboard', 'guide']) {
-        await tester.tap(find.byKey(ValueKey('axis-settings-section-$page')));
+      for (final page in [
+        if (mac) ...['layout', 'connection', 'models'],
+        'keyboard',
+        'guide',
+        'about',
+      ]) {
+        final nav = find.byKey(ValueKey('axis-settings-section-$page'));
+        await tester.ensureVisible(nav);
+        await tester.tap(nav);
         await tester.pumpAndSettle();
         if (page == 'guide') {
           final disclosure = find.byKey(
@@ -143,6 +175,20 @@ void main() {
           }
         }
         await shot(page);
+        if (page == 'about') {
+          final update = find.widgetWithText(
+            OutlinedButton,
+            en ? 'Check for updates' : '检查更新',
+          );
+          expect(update.hitTestable(), findsOneWidget);
+          expect(
+            find.textContaining('v0.0.0128').hitTestable(),
+            findsOneWidget,
+          );
+          await tester.tap(update);
+          await tester.pumpAndSettle();
+          await shot('about-check-unconfigured');
+        }
         if (page == 'models') {
           expect(find.text('Qwen · 0.5B'), findsOneWidget);
           expect(find.text(en ? 'Unknown' : '未知'), findsOneWidget);
@@ -164,6 +210,7 @@ void main() {
       inventory.dispose();
       api.close();
       candidate.dispose();
+      workspace.dispose();
     });
   }
 }

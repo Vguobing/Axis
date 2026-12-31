@@ -95,6 +95,7 @@ enum _SettingsSection {
   connection,
   models,
   guide,
+  about,
 }
 
 /// View preferences without destroying the current chat or mutating host state.
@@ -168,12 +169,15 @@ class _AxisPreferencesState extends State<AxisPreferences> {
             widget.candidateModelStatus != null))
       _SettingsSection.models,
     _SettingsSection.guide,
+    _SettingsSection.about,
   ];
   _SettingsSection get _activeSection =>
       _sections.contains(section) ? section : _SettingsSection.appearance;
   final _themeFocus = FocusNode(debugLabel: 'Settings theme');
   final _languageFocus = FocusNode(debugLabel: 'Settings language');
   final _contentScroll = ScrollController();
+  final _navigationScroll = ScrollController();
+  final _navigationHorizontalScroll = ScrollController();
   final _navigationFocus = {
     for (final section in _SettingsSection.values)
       section: FocusNode(debugLabel: 'Settings ${section.name}'),
@@ -184,6 +188,8 @@ class _AxisPreferencesState extends State<AxisPreferences> {
     _themeFocus.dispose();
     _languageFocus.dispose();
     _contentScroll.dispose();
+    _navigationScroll.dispose();
+    _navigationHorizontalScroll.dispose();
     for (final node in _navigationFocus.values) {
       node.dispose();
     }
@@ -199,6 +205,7 @@ class _AxisPreferencesState extends State<AxisPreferences> {
     _SettingsSection.models => tr('模型与服务', 'Models & services'),
     _SettingsSection.keyboard => tr('快捷键', 'Shortcuts'),
     _SettingsSection.guide => tr('帮助', 'Help'),
+    _SettingsSection.about => tr('关于与更新', 'About & updates'),
   };
 
   String _themeLabel(ThemeMode value) => switch (value) {
@@ -216,6 +223,7 @@ class _AxisPreferencesState extends State<AxisPreferences> {
     _SettingsSection.models => Icons.memory_outlined,
     _SettingsSection.keyboard => Icons.keyboard_outlined,
     _SettingsSection.guide => Icons.help_outline_rounded,
+    _SettingsSection.about => Icons.info_outline,
   };
 
   Widget _heading(String title, String detail) {
@@ -984,7 +992,60 @@ class _AxisPreferencesState extends State<AxisPreferences> {
             ),
         ]),
         const SizedBox(height: 15),
-        _groupLabel(tr('关于天枢', 'About Axis')),
+        _groupLabel(tr('能力与边界', 'Capabilities & boundaries')),
+        _group([
+          _guideItem(
+            tr('当前能力', 'Current capabilities'),
+            tr(
+              '当前消息由本机记录并返回固定回执；未接入真实 AI、命令或工程文件。审批仅写入明确批准的本地标记。',
+              'Messages are stored locally with scripted replies; no live AI, command or project file connection. Approvals only write explicitly approved local markers.',
+            ),
+          ),
+          if (widget.isMac)
+            _guideItem(
+              tr('终端', 'Terminal'),
+              tr(
+                '当前没有真实终端，Ctrl+C 不用于中断任务。',
+                'No real terminal is connected. Ctrl+C is not bound to interrupt tasks.',
+              ),
+            ),
+        ]),
+        const SizedBox(height: 15),
+        _group([
+          ListTile(
+            key: const ValueKey('axis-settings-help-about'),
+            title: Text(tr('关于与更新', 'About & updates')),
+            subtitle: Text(tr('查看版本与更新状态', 'View version and update status')),
+            trailing: const Icon(Icons.chevron_right_rounded),
+            onTap: () => _selectSection(_SettingsSection.about),
+          ),
+        ]),
+        const SizedBox(height: 4),
+        Text(
+          tr(
+            '外观偏好与连接授权分开管理。',
+            'Appearance and connection authorization are managed separately.',
+          ),
+          style: type.bodySmall,
+        ),
+      ],
+    );
+  }
+
+  Widget _about() {
+    final type = Theme.of(context).textTheme;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _heading(
+          tr('关于天枢', 'About Axis'),
+          tr(
+            '查看本机版本、构建与可信更新状态。',
+            'View the installed version, build and trusted update status.',
+          ),
+        ),
+        _groupLabel(tr('版本与更新', 'Version & updates')),
         _group([
           FutureBuilder<AxisBuildInfo>(
             future: _buildInfo,
@@ -1052,32 +1113,15 @@ class _AxisPreferencesState extends State<AxisPreferences> {
               ],
             ),
           ),
-          _guideItem(
-            tr('当前能力', 'Current capabilities'),
-            tr(
-              '当前消息由本机记录并返回固定回执；未接入真实 AI、命令或工程文件。审批仅写入明确批准的本地标记。',
-              'Messages are stored locally with scripted replies; no live AI, command or project file connection. Approvals only write explicitly approved local markers.',
-            ),
-          ),
-          if (widget.isMac)
-            _guideItem(
-              tr('终端', 'Terminal'),
-              tr(
-                '当前没有真实终端，Ctrl+C 不用于中断任务。',
-                'No real terminal is connected. Ctrl+C is not bound to interrupt tasks.',
-              ),
-            ),
         ]),
-        const SizedBox(height: 4),
-        Text(
-          tr(
-            '外观偏好与连接授权分开管理。',
-            'Appearance and connection authorization are managed separately.',
-          ),
-          style: type.bodySmall,
-        ),
       ],
     );
+  }
+
+  void _selectSection(_SettingsSection value) {
+    if (value == section || !_sections.contains(value)) return;
+    if (_contentScroll.hasClients) _contentScroll.jumpTo(0);
+    setState(() => section = value);
   }
 
   Widget _content() => switch (_activeSection) {
@@ -1087,19 +1131,30 @@ class _AxisPreferencesState extends State<AxisPreferences> {
     _SettingsSection.models => _modelSettings(),
     _SettingsSection.keyboard => _keyboard(),
     _SettingsSection.guide => _guide(),
+    _SettingsSection.about => _about(),
   };
 
-  Widget _navigation({required bool vertical}) {
+  Widget _navigation({required bool vertical, bool horizontalCompact = false}) {
     final colors = Theme.of(context).colorScheme;
     final type = Theme.of(context).textTheme;
-    Widget button(_SettingsSection value) {
+    Widget button(_SettingsSection value, {bool compactLabel = false}) {
       final selected = value == _activeSection;
       final color = selected
           ? colors.onPrimaryContainer
           : colors.onSurfaceVariant;
       final icon = Icon(_sectionIcon(value), size: 18, color: color);
       final label = Text(
-        _sectionLabel(value),
+        compactLabel
+            ? switch (value) {
+                _SettingsSection.about => tr('关于/更新', 'Updates'),
+                _SettingsSection.keyboard => tr('快捷键', 'Keys'),
+                _SettingsSection.connection => tr('连接', 'Devices'),
+                _SettingsSection.models => tr('模型', 'Models'),
+                _ => _sectionLabel(value),
+              }
+            : _sectionLabel(value),
+        maxLines: horizontalCompact ? 1 : 2,
+        overflow: TextOverflow.ellipsis,
         style: type.bodyMedium?.copyWith(
           color: color,
           fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
@@ -1112,12 +1167,7 @@ class _AxisPreferencesState extends State<AxisPreferences> {
         child: TextButton(
           key: ValueKey('axis-settings-section-${value.name}'),
           focusNode: _navigationFocus[value],
-          onPressed: () {
-            if (value != section) {
-              if (_contentScroll.hasClients) _contentScroll.jumpTo(0);
-              setState(() => section = value);
-            }
-          },
+          onPressed: () => _selectSection(value),
           style: TextButton.styleFrom(
             minimumSize: const Size(0, 44),
             padding: EdgeInsets.symmetric(
@@ -1133,7 +1183,7 @@ class _AxisPreferencesState extends State<AxisPreferences> {
                 ? colors.primaryContainer
                 : Colors.transparent,
           ),
-          child: vertical
+          child: vertical || horizontalCompact
               ? Row(
                   children: [
                     icon,
@@ -1147,9 +1197,7 @@ class _AxisPreferencesState extends State<AxisPreferences> {
                 ),
         ),
       );
-      return value == _SettingsSection.models
-          ? Tooltip(message: _sectionLabel(value), child: control)
-          : control;
+      return Tooltip(message: _sectionLabel(value), child: control);
     }
 
     if (vertical) {
@@ -1164,35 +1212,50 @@ class _AxisPreferencesState extends State<AxisPreferences> {
         ],
       );
     }
-    if (_sections.length > 3) {
-      return LayoutBuilder(
-        builder: (context, constraints) {
-          final columns = constraints.maxWidth >= 480 ? _sections.length : 3;
-          return Wrap(
-            children: [
-              for (final value in _sections)
-                SizedBox(
-                  width: constraints.maxWidth / columns,
-                  child: Padding(
-                    padding: const EdgeInsets.all(2),
-                    child: button(value),
-                  ),
-                ),
-            ],
-          );
-        },
+    if (horizontalCompact) {
+      // A single scannable strip in exceptionally short windows / very large
+      // text. Tab and the visible scrollbar reach every named destination.
+      final cellWidth = MediaQuery.textScalerOf(context)
+          .scale(100)
+          .clamp(114.0, 170.0)
+          .toDouble();
+      return Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (final value in _sections)
+            SizedBox(
+              width: cellWidth,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 2),
+                child: button(value, compactLabel: true),
+              ),
+            ),
+        ],
       );
     }
-    return Row(
-      children: [
-        for (final value in _sections)
-          Expanded(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 2),
-              child: button(value),
-            ),
-          ),
-      ],
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        // Four mobile sections fit in one compact row. A full Mac nav uses
+        // at most four cells per row, so all destinations retain useful labels.
+        final columns = _sections.length <= 4
+            ? _sections.length
+            : constraints.maxWidth >= 400
+            ? 4
+            : 3;
+        final cellWidth = constraints.maxWidth / columns;
+        return Wrap(
+          children: [
+            for (final value in _sections)
+              SizedBox(
+                width: cellWidth,
+                child: Padding(
+                  padding: const EdgeInsets.all(2),
+                  child: button(value, compactLabel: cellWidth < 105),
+                ),
+              ),
+          ],
+        );
+      },
     );
   }
 
@@ -1234,6 +1297,14 @@ class _AxisPreferencesState extends State<AxisPreferences> {
             final vertical =
                 constraints.maxWidth >= 600 && availableHeight >= 330;
             final compact = availableHeight < 300;
+            final compactNav =
+                !vertical &&
+                (constraints.maxHeight < 330 ||
+                    (_sections.length > 4 &&
+                        MediaQuery.textScalerOf(context).scale(14) > 18));
+            final navigationController = compactNav
+                ? _navigationHorizontalScroll
+                : _navigationScroll;
             final content = ColoredBox(
               color: colors.surface,
               child: Scrollbar(
@@ -1309,9 +1380,37 @@ class _AxisPreferencesState extends State<AxisPreferences> {
                   )
                 else ...[
                   if (availableHeight >= 155)
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(7, 5, 7, 5),
-                      child: _navigation(vertical: false),
+                    ConstrainedBox(
+                      constraints: BoxConstraints(
+                        maxHeight: constraints.maxHeight * 0.40,
+                      ),
+                      child: Scrollbar(
+                        controller: navigationController,
+                        thumbVisibility: compactNav,
+                        thickness: 3,
+                        radius: const Radius.circular(3),
+                        child: SingleChildScrollView(
+                          key: ValueKey(
+                            compactNav
+                                ? 'axis-settings-compact-navigation-scroll'
+                                : 'axis-settings-narrow-navigation-scroll',
+                          ),
+                          scrollDirection: compactNav
+                              ? Axis.horizontal
+                              : Axis.vertical,
+                          controller: navigationController,
+                          padding: EdgeInsets.fromLTRB(
+                            7,
+                            compactNav ? 3 : 5,
+                            7,
+                            compactNav ? 7 : 5,
+                          ),
+                          child: _navigation(
+                            vertical: false,
+                            horizontalCompact: compactNav,
+                          ),
+                        ),
+                      ),
                     ),
                   const Divider(height: 1),
                   Expanded(child: content),

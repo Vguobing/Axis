@@ -630,3 +630,9 @@
 - 核查官方 [MCP 2026-07-28 changelog](https://modelcontextprotocol.io/specification/2026-07-28/changelog)／[Basic protocol](https://modelcontextprotocol.io/specification/2026-07-28/basic)／[Tools](https://modelcontextprotocol.io/specification/2026-07-28/server/tools)：新版现代协议用 `server/discover`、每请求 `_meta` version/capabilities，旧2025-11-25握手不自动降级。新 `mcp_discovery_candidate.mjs` 固定当前本机开发Node及libnode实际摘要（非正式portable签名/完整OS依赖验证）、固定合成源码、0700临时owner cwd、0600module、空env/shell=false、不接user command/path/credentials/network/模型/用户服务器。一次owner scope/TTL，真实 stdio discovery+两页tools/list（空cursor合法），固定安全名称/execute:false；不返回description/instructions/raw结果、不启 tools/call 或授予工具执行权、不缓存。
 - 专责与根各默认离线2PASS/3明确真实opt-in skip；实际 `AXIS_RUN_REAL_MCP_FIXTURE=1 node --test tests/mcp_discovery_candidate.test.mjs` 5/5 PASS，根exit0约10.75s。18种枚举故障、重复键/ID/name/cursor、版本/能力扩张/server发起roots/sampling/elicitation/tools/call、恶意schema、超限/partial/timeout、撤销前/执行中均拒、无重发；真实child close与私有文件清理确认，未知退出不强行清理。
 - 仅真实进程验证合成server的目录发现，不是泛用MCP客户端/生产权限/连接器或现有用户MCP；下一关可信owner注册实际服务器及独立审批/OS sandbox/受信scope、适配旧协议显式路由。
+
+## 2026-12-31 20:55 CST：设置新增清晰「关于与更新」独立入口
+
+- UI专责固定672d87a独立实际合成6尺寸前图，确认旧Help第三组遮住版本更新、1050首屏无版本，560窄窗只露下边。新增真实独立导航『关于与更新 / About & updates』，原已安装版本/构建/渠道、检查按钮/可信更新结果状态原封实际逻辑迁移，Help保留能力边界/连接恢复与真实跳转。常规桌面一键直接可见，手机4项可达、窄短/大字单排有界滚动且tooltip/Tab/Enter，普通窄窗两排；不变更真实更新验证、签名或网络，不新增虚假下载/自动更新。
+- 专责原设置/新合成专项32/32，新增4项大字/短窗/手机键盘/五种状态/重复检查/导航晚返回；四Dart文件analyze0。根实看1250暗zh、560暗zh、320暗en真实合成图，入口与按钮清楚直达。截图版本0128为合成fixture示例，未安装新版。原生QA探针仅两处导航从guide迁移about，未启动原生App，不宣称AX或实际更新渠道验收。
+- 准确可见已有版本/可信状态，不把源码/候选当作已安装版本。此次只偏好界面/相关测试，不自动发布或连接外部服务。

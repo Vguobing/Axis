@@ -56,7 +56,7 @@ Future<void> main() async {
       english: english,mode:appearance.value.themeMode,isMac:true,appearanceListenable:appearance,
       onLanguage: (_){},onTheme: (_){}));
     await wait(700);
-    nav('guide');
+    nav('about');
     await wait(650);
     if (!hasText(english?'About Axis':'关于天枢')) fail('about-missing');
     if (candidate) {
@@ -86,7 +86,7 @@ Future<void> main() async {
     await wait(450);
     nav('appearance');
     await wait(450);
-    nav('guide');
+    nav('about');
     await wait(450);
     if (!hasText(english?'About Axis':'关于天枢')) fail('about-return-missing');
     await check('round-$i-return');

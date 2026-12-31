@@ -180,13 +180,19 @@ void main() {
         find.byKey(const ValueKey('axis-settings-section-guide')),
       );
       await tester.pumpAndSettle();
-      expect(find.text('关于天枢'), findsOneWidget);
+      expect(find.text('关于天枢'), findsNothing);
       expect(find.text('调整布局').hitTestable(), findsOneWidget);
       expect(find.text('连接与恢复'), findsOneWidget);
       expect(tester.getRect(dialog), originalRect);
-      await tester.ensureVisible(find.text('关于天枢'));
+      final helpAbout = find.byKey(const ValueKey('axis-settings-help-about'));
+      await tester.ensureVisible(helpAbout);
+      await tester.tap(helpAbout);
       await tester.pumpAndSettle();
       expect(find.text('关于天枢').hitTestable(), findsOneWidget);
+      expect(
+        find.widgetWithText(OutlinedButton, '检查更新').hitTestable(),
+        findsOneWidget,
+      );
       await tester.tap(
         find.byKey(const ValueKey('axis-settings-section-appearance')),
       );
@@ -238,14 +244,20 @@ void main() {
         find.byKey(const ValueKey('axis-settings-section-guide')),
       );
       await tester.pumpAndSettle();
-      expect(find.text('关于天枢'), findsOneWidget);
+      expect(find.text('关于天枢'), findsNothing);
       expect(find.text('调整布局').hitTestable(), findsOneWidget);
       expect(find.text('连接与恢复'), findsOneWidget);
-      await tester.ensureVisible(find.text('关于天枢'));
-      await tester.pumpAndSettle();
-      expect(find.text('关于天枢').hitTestable(), findsOneWidget);
       expect(find.text('连接与开发者工具'), findsNothing);
       expect(find.text('终端'), findsNothing);
+      final about = find.byKey(const ValueKey('axis-settings-section-about'));
+      await tester.ensureVisible(about);
+      await tester.tap(about);
+      await tester.pumpAndSettle();
+      expect(find.text('关于天枢').hitTestable(), findsOneWidget);
+      expect(
+        find.widgetWithText(OutlinedButton, '检查更新').hitTestable(),
+        findsOneWidget,
+      );
       tester.view.viewInsets = const FakeViewPadding(bottom: 350);
       addTearDown(tester.view.resetViewInsets);
       await tester.pumpAndSettle();
@@ -279,7 +291,7 @@ void main() {
         };
       },
     );
-    await tester.tap(find.byKey(const ValueKey('axis-settings-section-guide')));
+    await tester.tap(find.byKey(const ValueKey('axis-settings-section-about')));
     await tester.pump();
     expect(calls, ['get']);
     await tester.pump(const Duration(seconds: 2));
@@ -324,8 +336,8 @@ void main() {
         return result.future;
       },
     );
-    final guide = find.byKey(const ValueKey('axis-settings-section-guide'));
-    await tester.tap(guide);
+    final about = find.byKey(const ValueKey('axis-settings-section-about'));
+    await tester.tap(about);
     await tester.pumpAndSettle();
     final check = find.widgetWithText(OutlinedButton, '检查更新');
     await tester.ensureVisible(check);
@@ -344,7 +356,7 @@ void main() {
     expect(tester.takeException(), isNull);
     await tester.tap(find.text('Open test settings'));
     await tester.pumpAndSettle();
-    await tester.tap(guide);
+    await tester.tap(about);
     await tester.pumpAndSettle();
     expect(pending, hasLength(3));
     expect(find.text('尚未检查'), findsOneWidget);
