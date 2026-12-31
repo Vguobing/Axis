@@ -94,3 +94,5 @@
 - 19:37 Node24.24.0 arm64 官方原件 PGP/原档及实际文件SHA/Apple Team签名、13.5最低系统和系统only依赖实际验收；未执行/安装，正式签名权限/迁移仍待独立真实门。见 [发行流程](RELEASE-PROCESS.md)。
 
 - 19:39 9b6f756全量verify exit0（875普通PASS、3已知SKIP、38原生专项）；官方签名Node24.24.0验签副本真实SQLite与私有host生命周期2/2过，已清理。正式封包/实际安装未验。
+
+- 19:46 固定官方Node原件、来源签名/21项Git blob和版本闭包实际生成只读开发暂存，root独立核验25文件与5项离线测试通过，productionAllowed=false。正式签名和安装门仍待验。
