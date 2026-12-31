@@ -97,3 +97,5 @@
 - 12-31 14:29 原生 XPC 互相精确身份需求及双向有界 wire 源码、4组根复验；生产 manifest loader 仍恒拒，实际服务/签名/模型均未启用。详 docs/LOCAL_CHAT_NATIVE_TRUST.md。安装包待办与实际旧包盘点：docs/RELEASE-COMPLIANCE-TODO.md；用户确认手机已连，未验证新版真机或异网。
 
 - 14:30 固定 8e998d0 隔离 Release 再现 SIGSEGV(-11)，非已经证明与原 startEditing 同根；发布仍拒绝，用户旧安装不动。便携 host 纯 manifest/metadata 校验已完成源码和独立原生测试（production 恒拒），无实际 Node 安装/迁移。见 docs/MACOS-AX-REGRESSION.md 和 docs/RELEASE-PROCESS.md。
+
+- 14:32 固定 public 8e998d0 完整验证退出 0：383 Node + 398 Flutter PASS，3 已知跳过，32 原生脚本 PASS/analyze 0；但独立 Release 运行崩溃，不可发布。其后 7377edc/4fed08f 新增源各自专项已通过，未全量复验；本地未推送，实际签名/XPC/推理及便携 runtime 未启。
