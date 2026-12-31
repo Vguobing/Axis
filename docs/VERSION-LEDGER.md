@@ -23,3 +23,5 @@
 - v0.0.0128：已预留源码候选，非实际已发行。后续真实交付记录实际 commit、Mac/iOS构建、签名/验证状态、日期及更新说明。
 
 - v0.0.0128：61fd75d 源码候选版号，根复验版本/host preflight 5/5；Mac Debug、iOS Simulator Debug候选实包及内嵌Mac helper均实际0.0.128/128，strict/deep临时签名过。未启动、安装、发行。
+
+- 2026-12-31 16:12 CST：**v0.0.0128 本机开发版已实际安装**。固定 ac195669a4225375cda20ad1fafef9decd47d807，Mac Release、local-development、父包和内嵌 Host 0.0.128/128、strict/deep ad-hoc 已核验，主可执行 SHA256 `281c9b405cba36c91a9c6492fadfa1bda80d6cf8f6d2259f9d7f0b6719668e2d`。先在独立实际 Release QA 用户亲自发送和打开设置，确认无当场闪退，真实合成主机 1 user/1 assistant 回执、modelCalls=0；之前的所有 AX 路径仍未完全验证。所有者要求升级并确认自行处理，旧 GUI 已退出、零待审批、旧本机主机经实例证明正常停止，空闲两次核验；保留原 0.0.1 安装备份、安全替换原 Dock 路径，核验新实际包；未自动启动、未更改用户库。不是公开正式发行、不发 tag、不称已连接 AI。该开发版已交付用户体验，**下一次新产品交付预留 v0.0.0129**；即使回滚也不重复使用已交付 0128 编号。
