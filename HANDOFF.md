@@ -1,8 +1,8 @@
 # 天枢 Axis · 接手入口（持续更新）
 
-**最近补充独立验收快照：2026-12-31 19:56 CST。** 当前分支 main；以下最新补充优先于后面的历史状态表（用 `git log -1` 确认实际版本）。公开开发预览标签为 `v0.0.0001`，并非正式产品发行。本文只是快照和阅读索引，不替代 Git、测试或真实设备证据；后续更新本页时用最新确认事实替换状态表，历史只追加到工作日志。
+**最近补充独立验收快照：2026-12-31 20:01 CST。** 当前分支 main；以下最新补充优先于后面的历史状态表（用 `git log -1` 确认实际版本）。公开开发预览标签为 `v0.0.0001`，并非正式产品发行。本文只是快照和阅读索引，不替代 Git、测试或真实设备证据；后续更新本页时用最新确认事实替换状态表，历史只追加到工作日志。
 
-## 接手先看：当前可操作状态（2026-12-31 19:56 CST）
+## 接手先看：当前可操作状态（2026-12-31 20:01 CST）
 
 | 事项 | 当前事实与下一关 |
 |---|---|
@@ -263,3 +263,9 @@
 - 专责只读核对实际本机 MacBookPro18,3 Apple M1 Pro/16GiB（非此前未验证M3），当时保守free+inactive约3.42GiB、磁盘可用约36GiB。现有Ollama catalogue有已下载 Qwen2.5-Coder 7B Q4_K_M (4,683,074,048B; catalogue weight SHA `60e05f2100071479f596b964f89f510f057ce397ea22f2833a0cfe029bfc2463`)；之前项目记录有同FD哈希，本轮未重新读整权重，不能把目录摘要当实际授权。官方 [Ollama model tag](https://ollama.com/library/qwen2.5-coder:7b) / [Qwen模型卡](https://huggingface.co/Qwen/Qwen2.5-Coder-7B-Instruct-GGUF) Apache-2.0；不另下载，不需关其他用户软件。实际保守7B内存门8,441,170,432B（7.86GiB），当前观察明显不足，暂不启动。
 - 新独立 `local_ollama_candidate_model_policy.mjs` 与7B owner-only显式候选入口：真实branded registry、重构canonical descriptor/固定sha/size/Ollama0.40.26/limits，独立只读same FD前后身份/regular UID/nlink/GGUF2/3和完整SHA；仅己方私有副本和导入blob；固定真实 `vm_stat` clean env+totalmem，disk reserve、启动前/导入前/每次run资源门，无注入/布尔/路径/自动fallback；实际Ollama show qwen2/Q4_K_M和exact FROM，原0.5B默认/原journal/host/Dart pin不改。没有可靠resident proof，保守每轮完整资源门可能拒绝第二轮；不承诺7B质量/交互，`qualityNotTested`、`productionAllowed:false`，UI不可选。
 - 专责及根分别离线11/11 PASS（新4+旧7）；无真实7B权重哈希、daemon、调用或用户数据操作。下一步资源充足时明确仅单一自有7B测试，实际登记/验签/质量和稳定多轮后才扩展工作台journal/host/UI；旧Qwen0.5B可用于真实链路验证而非产品质量。
+
+## 2026-12-31 20:01 CST：OpenAI 官方公开信任元数据实际HTTPS通过，尚未登录
+
+- 新 `AxisOpenAIPlanPublicTrustLoader.swift` 原生无凭据固定 GET discovery/JWKS（两个明确URL），URLSession ephemeral/OS默认TLS trust、拒redirect/非serverTrust auth challenge、无cookie/credential/cache、8s/10s单次deadline、stream bound、HTTP200/effective URL/mime/encoding/length，严格JSON及全部RSA公共key结构；不接 caller URL/keys，opaque only snapshot构造受限且60秒单调与wall freshness，未接 identity controller、生产仍硬拒。URLSession 抽象负责原始 HTTP header/framing，源码验证其已暴露信息，不声称原始wire审计。
+- 专责及根独立离线71项PASS，原ID token80合成回归PASS，无test宏Mac12 warnings-as-errors compile。专责获准一次实际官方公开HTTPS读取 `OFFICIAL_PUBLIC_METADATA_OK HTTPS_OS_TRUST=true endpoint_exact=true status=200 mime_valid=true discovery_RS256=true valid_RSA_keys=3 fresh=true account=0 token=0`；无key正文输出、无持久/账户/登录/计费/推理、不访问Keychain或用户数据；非身份认证。实际官方响应可达与公钥结构已验，正式 signed controller/attempt/secure credential storage 仍需完整连接；不提前请求用户登录。
+- 本轮开发侯选继续0129，实装0128不变。

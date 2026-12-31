@@ -15,18 +15,18 @@ enum AxisOpenAIPlanIDTokenError: Error, Equatable {
     case invalidSignature, invalidClaims, expired, identityMismatch
 }
 
-private enum StrictJSON {
-    case object([String: StrictJSON])
-    case array([StrictJSON])
+enum AxisOpenAIPlanStrictJSON {
+    case object([String: AxisOpenAIPlanStrictJSON])
+    case array([AxisOpenAIPlanStrictJSON])
     case string(String)
     case number(String)
     case bool(Bool)
     case null
 
-    var object: [String: StrictJSON]? {
+    var object: [String: AxisOpenAIPlanStrictJSON]? {
         if case .object(let x) = self { return x }; return nil
     }
-    var array: [StrictJSON]? {
+    var array: [AxisOpenAIPlanStrictJSON]? {
         if case .array(let x) = self { return x }; return nil
     }
     var string: String? {
@@ -42,7 +42,7 @@ private enum StrictJSON {
 /// duplicate keys at every depth (including escaped aliases). Foundation
 /// is used only to decode a lexically validated individual string, never
 /// to parse an object whose duplicate keys could be silently discarded.
-private struct StrictJSONReader {
+struct AxisOpenAIPlanStrictJSONReader {
     let bytes: [UInt8]
     var offset = 0
     var nodes = 0
@@ -74,7 +74,7 @@ private struct StrictJSONReader {
         guard decimal(current) else { throw AxisOpenAIPlanIDTokenError.malformedJSON }
         while decimal(current) { offset += 1 }
     }
-    private mutating func number() throws -> StrictJSON {
+    private mutating func number() throws -> AxisOpenAIPlanStrictJSON {
         let start = offset
         if current == 45 { offset += 1 }
         if current == 48 { offset += 1; guard !decimal(current) else { throw AxisOpenAIPlanIDTokenError.malformedJSON } }
@@ -135,7 +135,7 @@ private struct StrictJSONReader {
         }
         throw AxisOpenAIPlanIDTokenError.malformedJSON
     }
-    private mutating func value(depth: Int) throws -> StrictJSON {
+    private mutating func value(depth: Int) throws -> AxisOpenAIPlanStrictJSON {
         nodes += 1
         guard nodes <= Self.maxNodes, depth <= Self.maxDepth else { throw AxisOpenAIPlanIDTokenError.malformedJSON }
         space()
@@ -143,7 +143,7 @@ private struct StrictJSONReader {
         switch first {
         case 123:
             offset += 1; space()
-            var result: [String:StrictJSON] = [:]
+            var result: [String:AxisOpenAIPlanStrictJSON] = [:]
             if current == 125 { offset += 1; return .object(result) }
             while true {
                 space()
@@ -157,7 +157,7 @@ private struct StrictJSONReader {
             }
         case 91:
             offset += 1; space()
-            var result: [StrictJSON] = []
+            var result: [AxisOpenAIPlanStrictJSON] = []
             if current == 93 { offset += 1; return .array(result) }
             while true {
                 guard result.count < Self.maxItems else { throw AxisOpenAIPlanIDTokenError.malformedJSON }
@@ -174,7 +174,7 @@ private struct StrictJSONReader {
         default: throw AxisOpenAIPlanIDTokenError.malformedJSON
         }
     }
-    mutating func object() throws -> [String:StrictJSON] {
+    mutating func object() throws -> [String:AxisOpenAIPlanStrictJSON] {
         let result = try value(depth:0)
         space()
         guard offset == bytes.count, let object = result.object else { throw AxisOpenAIPlanIDTokenError.malformedJSON }
@@ -310,7 +310,7 @@ enum AxisOpenAIPlanIDTokenVerifier {
         let headerData = try decodeBase64URL(pieces[0],maximum:4096)
         let claimData = try decodeBase64URL(pieces[1],maximum:maxTokenBytes)
         let signature = try decodeBase64URL(pieces[2],maximum:1024)
-        var headerReader = try StrictJSONReader(headerData,maximum:4096)
+        var headerReader = try AxisOpenAIPlanStrictJSONReader(headerData,maximum:4096)
         let header = try headerReader.object()
         // Nothing other than these fields is supported. In particular jku,
         // jwk, x5u, x5c, crit, b64 and nested/alternate token types cannot
@@ -330,21 +330,21 @@ enum AxisOpenAIPlanIDTokenVerifier {
         else { throw AxisOpenAIPlanIDTokenError.invalidSignature }
 
         // Claims are examined only after the actual signature succeeds.
-        var claimReader = try StrictJSONReader(claimData,maximum:maxTokenBytes)
+        var claimReader = try AxisOpenAIPlanStrictJSONReader(claimData,maximum:maxTokenBytes)
         let claims = try claimReader.object()
         return try validateClaims(claims,expected:expectation,now:now)
     }
 
     private static func selectPublicKey(_ data: Data,kid: String) throws -> SecKey {
-        let document: [String:StrictJSON]
+        let document: [String:AxisOpenAIPlanStrictJSON]
         do {
-            var reader = try StrictJSONReader(data,maximum:maxJWKSBytes)
+            var reader = try AxisOpenAIPlanStrictJSONReader(data,maximum:maxJWKSBytes)
             document = try reader.object()
         } catch { throw AxisOpenAIPlanIDTokenError.invalidSigningKeys }
         guard Set(document.keys) == Set(["keys"]), let keys=document["keys"]?.array,
               !keys.isEmpty, keys.count <= 128 else { throw AxisOpenAIPlanIDTokenError.invalidSigningKeys }
         var seen = Set<String>()
-        var selected: [String:StrictJSON]?
+        var selected: [String:AxisOpenAIPlanStrictJSON]?
         for entry in keys {
             guard let object=entry.object else { throw AxisOpenAIPlanIDTokenError.invalidSigningKeys }
             if let value=object["kid"] {
@@ -354,6 +354,26 @@ enum AxisOpenAIPlanIDTokenVerifier {
             }
         }
         guard let key=selected else { throw AxisOpenAIPlanIDTokenError.unknownSigningKey }
+        return try validatedRSAPublicKey(key)
+    }
+
+    // Structural/cryptographic parse only; no trust or account grant.
+    static func validateOfficialJWKSStructure(_ data: Data) throws -> Int {
+        var reader=try AxisOpenAIPlanStrictJSONReader(data,maximum:maxJWKSBytes)
+        let document=try reader.object()
+        guard Set(document.keys)==Set(["keys"]),let entries=document["keys"]?.array,
+              !entries.isEmpty,entries.count<=128 else { throw AxisOpenAIPlanIDTokenError.invalidSigningKeys }
+        var kids=Set<String>()
+        for entry in entries {
+            guard let key=entry.object,let kid=key["kid"]?.string,
+                  visibleASCII(kid,max:256),kids.insert(kid).inserted
+            else { throw AxisOpenAIPlanIDTokenError.invalidSigningKeys }
+            _ = try validatedRSAPublicKey(key)
+        }
+        return entries.count
+    }
+
+    private static func validatedRSAPublicKey(_ key:[String:AxisOpenAIPlanStrictJSON]) throws -> SecKey {
         guard key["kty"]?.string=="RSA",
               key["alg"]==nil || key["alg"]?.string==signingAlgorithm,
               key["use"]==nil || key["use"]?.string=="sig",
@@ -412,7 +432,7 @@ enum AxisOpenAIPlanIDTokenVerifier {
         return key
     }
 
-    private static func validateClaims(_ claims:[String:StrictJSON],
+    private static func validateClaims(_ claims:[String:AxisOpenAIPlanStrictJSON],
                                        expected:AxisOpenAIPlanIDTokenExpectation,
                                        now:Int64) throws -> AxisOpenAIPlanVerifiedIDTokenIdentity {
         guard claims["iss"]?.string==issuer,

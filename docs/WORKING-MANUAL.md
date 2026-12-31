@@ -100,3 +100,5 @@
 - 19:54 9709c46全量880普通PASS、38原生专项、3已知SKIP；OpenAI官方RS256 ID token严格签名/claims合成80项独立通过，真实trust/Keychain/登录未启用；不耗账号额度。
 
 - 19:56 既有Qwen2.5-Coder7B候选非需下载；明确内存/磁盘与真实登记/固定权重安全门，11项离线PASS。当前资源不足，未运行/不可选；原0.5B和正式入口不改，见 HANDOFF。
+
+- 20:01 OpenAI官方公开 discovery/JWKS 原生HTTPS实际验证（3个有效RSA key、无账号或token）成功；离线71和原验签80项通过。生产身份controller仍硬关闭，尚无登录与推理。
