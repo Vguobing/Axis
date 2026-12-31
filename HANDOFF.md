@@ -1,8 +1,8 @@
 # 天枢 Axis · 接手入口（持续更新）
 
-**最近补充独立验收快照：2026-12-31 20:16 CST。** 当前分支 main；以下最新补充优先于后面的历史状态表（用 `git log -1` 确认实际版本）。公开开发预览标签为 `v0.0.0001`，并非正式产品发行。本文只是快照和阅读索引，不替代 Git、测试或真实设备证据；后续更新本页时用最新确认事实替换状态表，历史只追加到工作日志。
+**最近补充独立验收快照：2026-12-31 20:25 CST。** 当前分支 main；以下最新补充优先于后面的历史状态表（用 `git log -1` 确认实际版本）。公开开发预览标签为 `v0.0.0001`，并非正式产品发行。本文只是快照和阅读索引，不替代 Git、测试或真实设备证据；后续更新本页时用最新确认事实替换状态表，历史只追加到工作日志。
 
-## 接手先看：当前可操作状态（2026-12-31 20:16 CST）
+## 接手先看：当前可操作状态（2026-12-31 20:25 CST）
 
 | 事项 | 当前事实与下一关 |
 |---|---|
@@ -311,3 +311,9 @@
 ## 2026-12-31 20:16 CST：导航和Git候选集成全量复验通过
 
 - 固定 `7989d44f98c80befa8f0b8370715137d331e57ce` 完整独立 `verify.sh` exit0：Node477 total/471 PASS/0 FAIL/6 SKIP（3已知、3本机固定Apple Git真实专项仅显式opt-in，专责和根实际5/5已过）；Flutter418 PASS/analyze0；40个原生专项PASS。合计889普通PASS；原有WAN观察竞态修正后全量通过，新导航压力测试进入正常回归。随后README/标准MIT及手册变更仅文档，根已核路径与标准文本。实际安装0128，开发0129固定编译和正式权限/手机/签名仍分别验收，未发布安装包。
+
+## 2026-12-31 20:25 CST：真实只读发行预检，三个实际包均硬拒发布
+
+- 新 `scripts/audit-release-artifact.py` / `tests/audit-release-artifact.test.py`。明确选定规范绝对 .app、platform/期待version-build/source/channel/team（未提供团队则拒），只读固定 plist/Mach-O headers/embedded helper+Node与实际源闭包、签名、原MIT/Node完整许可及第三方notice/SBOM存在性；拒旧 developer path keys、危险树/link/重复字段/不符最低OS或架构/非系统Node依赖；Apple固定codesign bounded capture、无路径/敏感输出，不读取用户运行数据、钥匙串、设备清单或密钥。鉴于正式可信生产resolver、完整来源/合规、真正签名公证、安装升级回滚/iOS provisioning与TestFlight证据未接通，始终明确 `ready:false`，预检不能成为发行授权。
+- 专责及根独立合成10/10 PASS。根实对已有三个固定包以期待0129/preview作预检：df120 Mac 13个阻断码（adhoc、无Team/host、macOS12低于便携13.5、许可/notices/正式来源等），df120 iOS 11个（unsigned、无profile/Team/真机签名、许可等），实装旧0128 27个（额外版本/来源、legacy path、host/Node/manifest等）。全部exit1且不会启动/安装/发布。数量是预检代码，不是27个独立用户Bug。
+- 用户已允许达标直接发安装包，此时三个实际候选都不达门。许可证选择与源码README另行公开同步（此前明确范围待用户确认），不代替最终包合规；将新10项纯fixture纳入正常回归。

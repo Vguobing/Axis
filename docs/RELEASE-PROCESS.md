@@ -67,3 +67,7 @@ Mac 生成包的嵌入式 AxisHost helper 不再使用独立硬编码版本。�
 `python3 scripts/prepare-portable-host-stage.py --archive <官方已核验原档绝对路径> --signed-shasums <官方SHASUMS256.txt.asc绝对路径> --keyring <已固定发行者公共导出key绝对路径> --commit <完整40hex提交>`。当前要求 arm64 macOS、本地开发工具 `/usr/bin/git`、`/opt/homebrew/bin/gpg`/`gpgv`、`/usr/bin/codesign` 及支持 `hashlib.file_digest` 的 Python；只在开发阶段依赖这些工具，不进入运行包。拒不匹配，不下载/启动/签名、无 caller output路径；新生成目录只读内容，不提交二进制或私有绝对路径。
 
 固定9b6f756真实源与官方原档，两次独立实际暂存闭包摘要一致，根核21个模块精确Git blob/逐文件SHA与长度、25文件0400，官方LICENSE完整，明确 `development_stage_not_production`；`productionAllowed=false`，最终签名后Node SHA、发行Team、生产manifest保持null。五项离线测试通过，含独立repo-less归档/同长度export-subst。下一关必须受信签名封包、精确权限、实际运行与用户数据迁移；不能将本工具输出当作正式包。
+
+## 20:25 实际只读发行预检
+
+`python3 -B scripts/audit-release-artifact.py --app <规范绝对.app路径> --platform macos|ios --version 0.0.N --revision <完整源SHA> --channel preview|stable [--team <已经所有者明确确认的Apple Team ID>]`。仅审计现成包，结构化JSON拒绝码，不执行/安装/签名、不解归档或查询钥匙串；未知 Team 拒绝。不接受任何自证替代实际签名公证/信任、完整SBOM及真实安装验收，当前永远 `ready:false`。根MIT精确文本要求，第三方和模型权利不由根MIT替代。实际df120 Mac/iOS、旧0128按期待0129预检分别13/11/27阻断码，均拒绝发布。10项fixture通过；正式发布前仍需完成真正可移植签名包等全部硬门。

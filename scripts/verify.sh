@@ -5,6 +5,7 @@ export CI=true FLUTTER_SUPPRESS_ANALYTICS=true
 export DART_BIN="${DART_BIN:-dart}"
 (cd apps/axis_client && flutter --no-version-check pub get --offline)
 node --test tests/*.test.mjs
+python3 -B tests/audit-release-artifact.test.py
 (cd apps/axis_client && flutter --no-version-check analyze --no-pub && flutter --no-version-check test --no-pub --reporter expanded)
 
 # Native Apple platform tests are isolated; QR fixtures never open the camera or real app.
