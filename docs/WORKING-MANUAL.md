@@ -88,3 +88,5 @@
 - 19:30 固定 df120f6 全量verify退出0（873普通PASS、3已知SKIP、38原生专项）。已排固定快照双端真实编译；不代表AX、签名、安装、手机或账号验收，实装0128不变。
 
 - 19:33 异网 V3 合成只读真实临时TLS两项聚焦测试独立PASS；非公网/手机/真实用户数据，待原生签名、设备授权与独立公网运营决策。见 [异网路线](WAN-PUBLIC-PILOT-RUNBOOK.md)。
+
+- 19:35 固定 df120f6 的Mac Release universal和iOS无签名Release实编译均exit0，根复查元数据及签名状态，未安装。正式便携 Node24 最低OS13.5硬门修订，详 [发行流程](RELEASE-PROCESS.md)；现有绝对PATH Homebrew不能用于公开发行。

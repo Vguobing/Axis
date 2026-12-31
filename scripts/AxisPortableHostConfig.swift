@@ -11,6 +11,9 @@ struct AxisPortableHostManifest: Equatable {
   static let serviceID = "com.axis.local.hostHelper"
   static let appID = "com.axis.local.axisClient"
   static let executable = "Contents/MacOS/AxisNode"
+  // Node 24 official prebuilt macOS arm64 requires macOS 13.5.
+  // This is the host floor, not a statement that the GUI cannot open on 12.0.
+  static let minimumHostOS = "13.5"
   static let entry = "Contents/Resources/host/host-manager.mjs"
   static let runtimeSuffix = "Library/Application Support/com.axis.local.hostHelper/runtime"
   static let fields = ["format", "channel", "platform", "architecture", "minimum-os",
@@ -42,7 +45,7 @@ struct AxisPortableHostManifest: Equatable {
       parsed.append(String(row.dropFirst(prefix.count)))
     }
     guard parsed[0] == "axis-portable-host-v1", parsed[1] == "portable-release",
-      parsed[2] == "macos", parsed[3] == "arm64", parsed[4] == "12.0",
+      parsed[2] == "macos", parsed[3] == "arm64", parsed[4] == Self.minimumHostOS,
       parsed[5] == Self.appID, parsed[6] == Self.serviceID,
       Self.matches(parsed[7], "[A-Z0-9]{10}"), Self.matches(parsed[8], "[0-9a-f]{40}"),
       let build: UInt32 = Self.integer(parsed[10], max: 999_999_999),

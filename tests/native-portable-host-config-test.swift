@@ -4,7 +4,7 @@ import Foundation
 struct PortableHostConfigurationTests {
   static func manifest(replacing: [String: String] = [:]) -> Data {
     let values = [
-      "axis-portable-host-v1", "portable-release", "macos", "arm64", "12.0",
+      "axis-portable-host-v1", "portable-release", "macos", "arm64", "13.5",
       "com.axis.local.axisClient", "com.axis.local.hostHelper", "TEST000001",
       String(repeating: "a", count: 40), "0.0.128", "128", "24.1.2",
       "Contents/MacOS/AxisNode", String(repeating: "b", count: 64), "1234",
@@ -30,7 +30,7 @@ struct PortableHostConfigurationTests {
     precondition(valid.versionSequence == 128 && valid.nodeLength == 1234)
     let rejected: [(String,String)] = [
       ("format","axis-portable-host-v2"), ("channel","debug"), ("platform","ios"),
-      ("architecture","x86_64"), ("minimum-os","11.0"), ("app-id","com.axis.local.other"),
+      ("architecture","x86_64"), ("minimum-os","11.0"), ("minimum-os","12.0"), ("minimum-os","13.4"), ("app-id","com.axis.local.other"),
       ("helper-id","com.axis.local.hostHelper.evil"), ("team","NOTSIGNED"),
       ("source",String(repeating: "A", count: 40)), ("version","0.0.0128"),
       ("build","0128"), ("build","129"), ("build","0"), ("build","1000000000"),
@@ -56,6 +56,6 @@ struct PortableHostConfigurationTests {
       _ = try AxisPortableHostManifest.openProduction()
       fatalError("production unexpectedly enabled")
     } catch AxisPortableHostConfigError.unavailable {}
-    print("PASS portable host manifest: valid canonical; 27 malformed; 6 mismatches; 5 encoding/shape; production unavailable")
+    print("PASS portable host manifest: valid canonical; 29 malformed; 6 mismatches; 5 encoding/shape; production unavailable")
   }
 }

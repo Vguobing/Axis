@@ -508,3 +508,8 @@
 - 独立新 V3 试验桥只自建全新合成问答 journal 和0700/0600临时 SQLite nonce账本；不接受外部DB、身份、路径、旧LAN bearer或任何写操作。单入口 relay/outbound 实际双层TLS与固定内层pin、P-256安装身份、actor/route/runtime/journal/session/path scope、一次nonce事务与撤销均实测；相同合成会话state/history两次读取内容一致。
 - 专责及根分别实际 `node --test tests/wan_readonly_candidate_bridge.test.mjs` 2/2，根exit0约2.49s。错误签名、scope/actor/journal/host/重复header、非规范原始query、nonce过期与重放、跨session、撤销及断线不自动重发均拒。临时账本路径身份校验≠同UID抗并发替换；无跨重启授权连续性，已知身份元数据可占有限挑战槽，公网前必须解决已认证或无状态挑战/限流；未执行模型、访问用户数据、部署公网或操作实际手机。
 - [异网试运行操作与待决策](docs/WAN-PUBLIC-PILOT-RUNBOOK.md)：运营/域名、证书轮换、限额预算、真实蜂窝/独立Wi-Fi、退避、睡眠/唤醒以及iOS原生签名为待过门；不需要要求同一网络或开放Mac公网端口，不代表已可异网使用。LAN v1/v2未改。
+
+## 2026-12-31 19:35 CST：0129 双端真实编译成功，依赖可移植性硬阻塞明确
+
+- 固定 df120f65a8f3b55b909521592d0a60e7a2751e60 独立归档，Mac Release和 iOS Release --no-codesign均exit0。Mac 48.8MB、universal x86_64/arm64、最低系统12.0、ad-hoc strict/deep验证0、无嵌入 AxisHost。iOS 18.6MB、实际iPhoneOS arm64、最低15.0、明确未签名/无 embedded.mobileprovision。两者0.0.129/129、bundle com.axis.local.axisClient、local-development、完整revision一致，根独立读取真实产物 plist/arch/签名再次确认。未启动/安装/覆盖/上传，也不表示手机或AX通过。
+- 实装0128不变。独立发布 Agent 核验当前 Homebrew Node26 loader直接99项依赖、93项 Homebrew；不可直接复制。官方 Node24 macOS13.5+，纯portable manifest之前12.0错误，已修正为13.5并保留旧GUI/mac12调试独立门，真正 host/发布入口仍拒绝。详 [发行流程](docs/RELEASE-PROCESS.md)。官方24.24.0的精确来源/完整许可/签名及封包审计待取证；独立获取仅在固定指纹/授权允许下进行，不安装、运行外来代码或操作账号。

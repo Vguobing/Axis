@@ -41,3 +41,10 @@ Mac 生成包的嵌入式 AxisHost helper 不再使用独立硬编码版本。�
 保留现有本机调试安装脚本及绝对路径模式，未来独立 portable-release 包只允许固定内嵌 Node、固定 host entry、经验证的版本/架构/最低 OS/Team/完整应用及 helper ID/源 revision、SHA256/长度和依赖闭包；不从 PATH 查找或退回外置 Node。`scripts/AxisPortableHostConfig.swift` 目前只实现纯 canonical ASCII 18 字段 ≤4096 字节的精确元数据匹配；production factory 恒拒，test macro 才允许 syntheticFixture，不读取任何文件、不验证实际签名或启动。真实签名清单验证、嵌入 Node 24 固定 patch 的来源及 NOTICE、Mach-O 依赖闭包、原生私有 Application Support root/文件及锁身份仍未完成。
 
 未来真实迁移需独立授权：原主机已核验停止、旧/新独占锁、同卷私有 staging、SQLite 一致备份和完整性/原日志 identity/审批期望/凭据及设备信任验证、fsync 原子切换，防原 host 再启动及双份 journal；不同卷、未知文件、符号/硬链接、身份不匹配或失败时关闭，不自动回滚数据或重派请求。Mac app 仅在数据 schema/identity 兼容时回退；如有不确定数据保留快照待恢复。GUI sandbox 保留，必要时仅一次既有 PowerBox 选择，严禁广泛提权。正式 launch policy 与迁移不得凭纯 manifest shape 验收代替。
+
+## 2026-12-31 正式便携 Node 运行环境：系统版本与固定来源
+
+- 本机 Homebrew Node v26.13.1 arm64 的可执行 loader 有93项 Homebrew直接依赖（共99项含系统和@rpath），minOS13.5，ad-hoc无 Team。不是可移植运行环境，禁止从开发机 PATH/Cellar复制或将 dylib 路径打包当便携发行。旧本机调试安装路径不改。
+- 官方 Node 24.x [BUILDING](https://github.com/nodejs/node/blob/v24.x/BUILDING.md#platform-list) 的 macOS arm64 官方包支持13.5以上。纯 portable-release 清单保守修正为最低 **13.5**（拒12.0/13.4），不把 GUI 源码 macOS12.0 的独立编译门当作完整主机门。正式包必须明确整包最低要求；若以后保留旧 GUI floor，主机功能低于13.5显示未支持、无启动/无凭据解析/无建库及替代Node。生产 factory 继续拒绝。
+- 固定候选 Node 24.24.0 LTS 安全修订：[官方发布说明](https://nodejs.org/en/blog/release/v24.24.0)、[archive](https://nodejs.org/dist/v24.24.0/node-v24.24.0-darwin-arm64.tar.gz)、官方列包 SHA-256 `a729e07b7a04780eaf657544ab0a6d6c25a64a06f835cbc4caf50d9fe4126e14`，仅文本核查，还没有独立验签下载或运行证据。须基于独立固定可信发布者全指纹及隔离 keyring 核验官方 `SHASUMS256.txt.asc` 签名，再与原包 SHA 比对；参照 [官方验证流程](https://github.com/nodejs/node/blob/v24.x/README.md#verifying-binaries)，拒未知签名者/不匹配、不可仅信任同站裸哈希。随后独立检查实际 Mach-O minOS/arm64/系统动态库闭包、完整 [Node LICENSE](https://github.com/nodejs/node/blob/v24.24.0/LICENSE) 与包内 notices、生产 host 精确21项静态闭包（测试 fixture dynamic import 明确排除）。签名前原件及签后实际二进制各有独立 SHA/长度来源记录。
+- 下一实装门为同一个已签名 native resolver 同时控制 launcher、GUI managedTokenURL、启动/停止，先验确切 parent/helper Team/ID/源/签名封包、OS/arch/清单和实际文件，再允许独占私有 Application Support runtime。ABI/签名不合格或未配置只报告不可用，禁止退回 PATH 或默默建立新日志库。开发机绝对路径脚本仍仅限旧调试版，portable-release 不是它的别名。
