@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'axis_api.dart';
 import 'local_workbench_candidate.dart';
+import 'local_model_settings_presentation.dart';
 import 'approval_presentation.dart';
 import 'axis_theme.dart';
 import 'conversation_export.dart';
@@ -272,6 +273,23 @@ class _AxisHomeState extends State<AxisHome> {
   bool recoverySupported = false, historySupported = false;
   bool candidateConnection = false;
   CandidateWorkbenchState? candidateState;
+  final candidateModelSettings = ValueNotifier(
+    CandidateModelSettingsState.none,
+  );
+  void _publishCandidateModelSettings() {
+    if (!mounted) return;
+    candidateModelSettings.value = candidateModelSettingsState(
+      connected: candidateConnection,
+      verified:
+          fresh &&
+          (api?.localCandidateAvailable ?? false) &&
+          snapshot?['device']?['id'] == 'host-admin' &&
+          admin,
+      state: candidateState,
+      recoveryUnconfirmed: !outbox.ready || outbox.entries.isNotEmpty,
+    );
+  }
+
   String? candidateSettledRequestId;
   bool get candidateEligible =>
       widget.allowLocalWorkbenchCandidate &&
@@ -294,6 +312,7 @@ class _AxisHomeState extends State<AxisHome> {
     candidateConnection = false;
     candidateState = null;
     candidateSettledRequestId = null;
+    _publishCandidateModelSettings();
   }
 
   Future<void> reconcileCandidate(
@@ -351,6 +370,7 @@ class _AxisHomeState extends State<AxisHome> {
             : '';
       });
     }
+    _publishCandidateModelSettings();
   }
 
   bool get durableRequired =>
@@ -891,6 +911,7 @@ class _AxisHomeState extends State<AxisHome> {
       return;
     }
     preferencesOpen = true;
+    _publishCandidateModelSettings();
     try {
       final launch = await showDialog<WorkspaceSettingsLaunch>(
         context: context,
@@ -904,6 +925,8 @@ class _AxisHomeState extends State<AxisHome> {
           appearanceListenable: widget.appearanceListenable,
           appearanceFailureListenable: widget.appearanceFailureListenable,
           workspaceSettings: workspaceSettings,
+          localModelStatus: localModels,
+          candidateModelStatus: candidateModelSettings,
         ),
       );
       if (launch != null && mounted) {
@@ -1041,6 +1064,7 @@ class _AxisHomeState extends State<AxisHome> {
   void dispose() {
     timer?.cancel();
     localModels.dispose();
+    candidateModelSettings.dispose();
     workspaceSettings.dispose();
     _invalidateNativeExport();
     if (Platform.isMacOS) preferencesChannel.setMethodCallHandler(null);
@@ -1087,6 +1111,7 @@ class _AxisHomeState extends State<AxisHome> {
       }
     } finally {
       if (mounted) setState(() => busy = false);
+      _publishCandidateModelSettings();
     }
   }
 
@@ -1137,6 +1162,7 @@ class _AxisHomeState extends State<AxisHome> {
       }
     } finally {
       backgroundSync = false;
+      _publishCandidateModelSettings();
     }
   }
 
@@ -1281,6 +1307,7 @@ class _AxisHomeState extends State<AxisHome> {
     });
     _resolveNativeExport();
     _bindLocalModels();
+    _publishCandidateModelSettings();
   }
 
   void _bindLocalModels() {

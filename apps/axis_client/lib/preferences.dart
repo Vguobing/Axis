@@ -5,6 +5,8 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'workspace_settings.dart';
+import 'local_model_status.dart';
+import 'local_model_settings_presentation.dart';
 
 /// Non-sensitive client appearance. Never contains host/session settings.
 class AxisAppearance {
@@ -86,7 +88,14 @@ class NativeAppearanceStore implements AppearanceStore {
   }
 }
 
-enum _SettingsSection { appearance, layout, keyboard, connection, guide }
+enum _SettingsSection {
+  appearance,
+  layout,
+  keyboard,
+  connection,
+  models,
+  guide,
+}
 
 /// View preferences without destroying the current chat or mutating host state.
 class AxisPreferences extends StatefulWidget {
@@ -101,9 +110,13 @@ class AxisPreferences extends StatefulWidget {
     this.appearanceListenable,
     this.appearanceFailureListenable,
     this.workspaceSettings,
+    this.localModelStatus,
+    this.candidateModelStatus,
   });
   final bool english, isMac, storageFailed;
   final WorkspaceSettingsController? workspaceSettings;
+  final LocalModelStatusController? localModelStatus;
+  final ValueListenable<CandidateModelSettingsState>? candidateModelStatus;
   final ThemeMode mode;
   final ValueChanged<bool> onLanguage;
   final ValueListenable<AxisAppearance>? appearanceListenable;
@@ -150,6 +163,10 @@ class _AxisPreferencesState extends State<AxisPreferences> {
     if (widget.workspaceSettings?.snapshot case final current?)
       if (current.devicesVisible || current.developerVisible)
         _SettingsSection.connection,
+    if (widget.isMac &&
+        (widget.localModelStatus != null ||
+            widget.candidateModelStatus != null))
+      _SettingsSection.models,
     _SettingsSection.guide,
   ];
   _SettingsSection get _activeSection =>
@@ -179,6 +196,7 @@ class _AxisPreferencesState extends State<AxisPreferences> {
     _SettingsSection.appearance => tr('通用', 'General'),
     _SettingsSection.layout => tr('布局', 'Layout'),
     _SettingsSection.connection => tr('连接与设备', 'Connections'),
+    _SettingsSection.models => tr('模型与服务', 'Models & services'),
     _SettingsSection.keyboard => tr('快捷键', 'Shortcuts'),
     _SettingsSection.guide => tr('帮助', 'Help'),
   };
@@ -195,6 +213,7 @@ class _AxisPreferencesState extends State<AxisPreferences> {
     _SettingsSection.appearance => Icons.tune_rounded,
     _SettingsSection.layout => Icons.dashboard_customize_outlined,
     _SettingsSection.connection => Icons.devices_outlined,
+    _SettingsSection.models => Icons.memory_outlined,
     _SettingsSection.keyboard => Icons.keyboard_outlined,
     _SettingsSection.guide => Icons.help_outline_rounded,
   };
@@ -594,6 +613,186 @@ class _AxisPreferencesState extends State<AxisPreferences> {
     );
   }
 
+  Widget _modelStatusChip(String text, {bool warning = false}) {
+    final colors = Theme.of(context).colorScheme;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+      decoration: BoxDecoration(
+        color: colors.surfaceContainerHigh,
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: Text(
+        text,
+        style: Theme.of(context).textTheme.labelMedium?.copyWith(
+          color: warning ? colors.onSurfaceVariant : colors.onSurface,
+        ),
+      ),
+    );
+  }
+
+  Widget _modelSettings() {
+    final controller = widget.localModelStatus;
+    final bound = controller?.isCurrent(controller.identity) == true;
+    final inventory = bound ? controller?.inventory : null;
+    final now = DateTime.now();
+    final stale = inventory?.expiredAt(now) == true;
+    final models = inventory?.models;
+    final candidate =
+        widget.candidateModelStatus?.value ?? CandidateModelSettingsState.none;
+    final candidateLabel = switch (candidate) {
+      CandidateModelSettingsState.none => tr('未连接', 'Not connected'),
+      CandidateModelSettingsState.connectionUnconfirmed => tr(
+        '连接待核实',
+        'Connection unconfirmed',
+      ),
+      CandidateModelSettingsState.ready => tr('运行已核实', 'Runtime verified'),
+      CandidateModelSettingsState.pending => tr('生成中', 'Generating'),
+      CandidateModelSettingsState.recoveryUnconfirmed => tr(
+        '恢复状态待核实',
+        'Recovery unconfirmed',
+      ),
+      CandidateModelSettingsState.unknown => tr('结果待核实', 'Outcome unconfirmed'),
+      CandidateModelSettingsState.completed => tr('回复已核实', 'Reply verified'),
+      CandidateModelSettingsState.exhausted => tr(
+        '验证次数已用完',
+        'Verification limit reached',
+      ),
+    };
+    final catalogueLabel = !bound
+        ? tr('未连接目录', 'Catalogue not connected')
+        : controller!.loading || inventory?.refreshing == true
+        ? tr('读取中', 'Reading')
+        : controller.failed
+        ? tr('读取待核实', 'Read unconfirmed')
+        : stale
+        ? tr('目录已过期', 'Catalogue stale')
+        : models == null
+        ? tr('未读取', 'Not observed')
+        : tr('已读取 ${models.length} 项', 'Read ${models.length} entries');
+    final type = Theme.of(context).textTheme;
+    final colors = Theme.of(context).colorScheme;
+    String modelSize(int bytes) {
+      final gib = bytes / (1024 * 1024 * 1024);
+      return gib >= 1
+          ? '${gib.toStringAsFixed(1)} GiB'
+          : '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MiB';
+    }
+
+    return Column(
+      key: const ValueKey('axis-model-services-content'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        _heading(
+          tr('模型与服务', 'Models & services'),
+          tr(
+            '查看本机模型目录与当前已核实的运行状态。',
+            'View the local model catalogue and current verified runtime state.',
+          ),
+        ),
+        _groupLabel(tr('当前运行', 'Current runtime')),
+        _group([
+          _settingRow(
+            candidate == CandidateModelSettingsState.none
+                ? tr('本机模型', 'Local model')
+                : candidate == CandidateModelSettingsState.connectionUnconfirmed
+                ? tr('本机候选', 'Local candidate')
+                : 'Qwen · 0.5B',
+            candidate == CandidateModelSettingsState.none
+                ? tr('尚无已验证的本机候选连接。', 'No verified local candidate connection.')
+                : candidate == CandidateModelSettingsState.connectionUnconfirmed
+                ? tr(
+                    '当前连接或运行状态未核实。',
+                    'Current connection or runtime state unconfirmed.',
+                  )
+                : tr(
+                    '来源：Ollama · 已核实的临时候选连接。',
+                    'Source: Ollama · verified temporary candidate connection.',
+                  ),
+            _modelStatusChip(
+              candidateLabel,
+              warning:
+                  candidate ==
+                      CandidateModelSettingsState.connectionUnconfirmed ||
+                  candidate == CandidateModelSettingsState.unknown ||
+                  candidate == CandidateModelSettingsState.recoveryUnconfirmed,
+            ),
+          ),
+          _settingRow(
+            tr('剩余额度', 'Remaining quota'),
+            tr('尚无权威额度数据。', 'No authoritative quota data.'),
+            _modelStatusChip(tr('未知', 'Unknown'), warning: true),
+          ),
+        ]),
+        const SizedBox(height: 8),
+        Text(
+          candidate == CandidateModelSettingsState.none
+              ? tr(
+                  '当前仅查看状态，尚未开放模型添加、启停或切换。',
+                  'Status only. Model setup, start/stop and switching are not available.',
+                )
+              : tr(
+                  '此连接仅用于本机候选验证，不是正式长期服务。',
+                  'This connection is for local candidate verification, not a production service.',
+                ),
+          style: type.bodySmall?.copyWith(color: colors.onSurfaceVariant),
+        ),
+        const SizedBox(height: 20),
+        _groupLabel(tr('本机模型目录', 'Local model catalogue')),
+        _group([
+          _settingRow(
+            tr('目录状态', 'Catalogue state'),
+            bound
+                ? tr(
+                    '来源：Ollama 本机目录（仅目录观测）。',
+                    'Source: Ollama local catalogue (observation only).',
+                  )
+                : tr('没有已核实的目录来源。', 'No verified catalogue source.'),
+            _modelStatusChip(
+              catalogueLabel,
+              warning: !bound || stale || controller?.failed == true,
+            ),
+          ),
+          if (models != null)
+            for (final model in models)
+              _settingRow(
+                model.name,
+                '${modelSize(model.sizeBytes)} · ${tr('未测试', 'Untested')}',
+                Tooltip(
+                  message: tr(
+                    '目录记录不等于可运行模型，暂不可选择。',
+                    'A catalogue record does not establish a runnable model.',
+                  ),
+                  child: _modelStatusChip(
+                    tr('不可选', 'Not selectable'),
+                    warning: true,
+                  ),
+                ),
+              ),
+          if (models != null && models.isEmpty)
+            Padding(
+              padding: const EdgeInsets.all(12),
+              child: Text(
+                tr(
+                  '目录没有可展示的本机模型候选。',
+                  'No local model candidates in the catalogue.',
+                ),
+                style: type.bodySmall,
+              ),
+            ),
+        ]),
+        const SizedBox(height: 8),
+        Text(
+          tr(
+            '目录发现不代表运行测试、账户登录或额度可查。打开设置不会主动读取或刷新目录。',
+            'Catalogue discovery does not prove execution, sign-in or quota access. Opening Settings does not read or refresh the catalogue.',
+          ),
+          style: type.bodySmall?.copyWith(color: colors.onSurfaceVariant),
+        ),
+      ],
+    );
+  }
+
   Widget _keycaps(List<String> keys) {
     final colors = Theme.of(context).colorScheme;
     final type = Theme.of(context).textTheme;
@@ -887,6 +1086,7 @@ class _AxisPreferencesState extends State<AxisPreferences> {
     _SettingsSection.appearance => _appearance(),
     _SettingsSection.layout => _layoutSettings(),
     _SettingsSection.connection => _connectionSettings(),
+    _SettingsSection.models => _modelSettings(),
     _SettingsSection.keyboard => _keyboard(),
     _SettingsSection.guide => _guide(),
   };
@@ -908,7 +1108,7 @@ class _AxisPreferencesState extends State<AxisPreferences> {
         ),
         textAlign: vertical ? TextAlign.start : TextAlign.center,
       );
-      return Semantics(
+      final control = Semantics(
         selected: selected,
         button: true,
         child: TextButton(
@@ -949,6 +1149,9 @@ class _AxisPreferencesState extends State<AxisPreferences> {
                 ),
         ),
       );
+      return value == _SettingsSection.models
+          ? Tooltip(message: _sectionLabel(value), child: control)
+          : control;
     }
 
     if (vertical) {
@@ -1001,6 +1204,8 @@ class _AxisPreferencesState extends State<AxisPreferences> {
       widget.appearanceListenable,
       widget.appearanceFailureListenable,
       widget.workspaceSettings,
+      widget.localModelStatus,
+      widget.candidateModelStatus,
     ]),
     builder: (context, _) => _buildDialog(context),
   );

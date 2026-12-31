@@ -1,6 +1,6 @@
 # 天枢 Axis · 接手入口（持续更新）
 
-**最近补充独立验收快照：2026-12-31 18:59 CST。** 当前分支 main；以下最新补充优先于后面的历史状态表（用 `git log -1` 确认实际版本）。公开开发预览标签为 `v0.0.0001`，并非正式产品发行。本文只是快照和阅读索引，不替代 Git、测试或真实设备证据；后续更新本页时用最新确认事实替换状态表，历史只追加到工作日志。
+**最近补充独立验收快照：2026-12-31 19:06 CST。** 当前分支 main；以下最新补充优先于后面的历史状态表（用 `git log -1` 确认实际版本）。公开开发预览标签为 `v0.0.0001`，并非正式产品发行。本文只是快照和阅读索引，不替代 Git、测试或真实设备证据；后续更新本页时用最新确认事实替换状态表，历史只追加到工作日志。
 
 ## 2026-12-31 18:25 CST：本机问答预览真实执行，但原生显示验收失败
 
@@ -43,6 +43,15 @@
 - **原生无障碍仍 FAIL**：实际 ui_pass=true、ax_pass=false、native exit9、wrapper exit2，AX启用/平台观察保持真，11阶段 native update-return 0→32，root=false；没有证明 VoiceOver、AXTree 完整性或真实用户环境无闪退。该结果与此前合成 73.2秒 exit7 是两个不同证据。正常用户 app 默认仍拒候选；已安装 0128 保持不动，0129 仍候选，不进行正式发版或云账号登录。
 - 独立固定 59444ac 全量 verify.log：Node 435 total 432 PASS /3明确 SKIP/0 FAIL，Flutter409 PASS，静态 analyze 0，34 个原生专项脚本均到达最后一个 QR 脚本（末尾输出PASS）；外层 zsh 将 status 作为只读变量导致包装器 exit1，未记录原 verify.sh 退出码。单独复验最后纯合成 QR 脚本 exit0，其他步骤由 verify.sh set-e 串行到达最后项得到证实；不把包装器1描述为代码测试失败或整个包装器0。实际手机/VoiceOver不在这批自动测试范围。
 - 下一步从已经跑通的正常界面真实能力抽出正式持久 runtime 配置、跨进程重启/退出、候选到正式库迁移备份（不直接打开用户数据），模型选择和能力/额度真实展示；AX专项独立修复与用户实际使用门槛，避免再以重复问答代替产品化。现有手机今日暂停，明天仅在构建/主机/联调条件准备好后集中请用户配合；登录各家模型本人处理。
+
+
+## 2026-12-31 19:06 CST：持久候选 profile 跨进程只读恢复通过，模型设置真实只读切片
+
+- 既有独立 v9 候选新增严格持久 profile：自建临时私有目录 0700、0600 token/descriptor/SQLite/锁，描述 HMAC 精确绑定原候选身份、scope、文件身份及模型权重；OS 跨进程锁和所有者 epoch；拒绝普通 v2 数据库、外来/篡改/符号链接、旧所有者清理、额外路径。候选 host 可显式传私有 profile reference（只 in-process owner handle，不出 HTTP），重启新 runtime 重新校验。关闭保留 profile，不承诺临时目录跨 OS 重启永久存在。无正式库迁移。
+- 独立根复验 15 PASS，包括纯 model profile descriptor 5、精确 HTTP routes 2、journal 5、跨进程 fixture 3；实际子进程 fixture 中旧锁拒并发、精确 SIGKILL 未完成 burn 后恢复 unknown、原请求只读且不再执行、旧 owner 不删除新 owner、拒普通/伪造 profile。没有实际模型进程 SIGKILL；不能把合成崩溃恢复描述为实际模型崩溃恢复。
+- **实际跨独立 Node 进程新本机问答+只读恢复 PASS**：用户授权固定本机 Qwen，新私有候选先提交一条新的非私密「海水通常是什么颜色？请用一个词回答。」完成，真实 modelCalls=1，旧 owned host 正常关闭；另一全新 Node 进程重新启动官方签名禁云 runtime、同 profile/token hash/journal/project/session、不同 instance，已存 message/provenance 摘要与历史分页一致、同旧回执。实际只读恢复后 modelCalls 仍1、没有新推理，两个 owned host 均正常关闭，整个 QA exit0；用户原有 Ollama listener PID1423 保留。脚本 `scripts/local-workbench-candidate-resume-qa.mjs` 手动明确 create/resume，不在 verify 自动运行。
+- 独立模型描述合同新增精确权重 SHA+字节数/opaque reference/支持的签名 engine/资源约束；registry/catalog manifest digest 不等同权重身份，不授执行权/读取授权/额度。无路径、命令、URL、凭据、外部地址、生产旗标；目录仅观察；未添加实际文件选择/多模型/启停。生产网络出口、同UID无限制访问和子 runner 隔离仍待解决。
+- UI 专责新增普通设置「模型与服务」：复用现有模型目录只读缓存、中文/英文、窄窗、键盘可达；真实候选明确 verified/pending/unknown 及来源；所连接身份不可核实则撤回 Qwen 名称，未测试不可选、未知额度不显示为0或免费；无虚假启停/添加按钮。26项候选/设置/widget回归、4文件 analyze 通过（专责证据）；未启动正式 UI、未连账号/模型，不代表原生 AX 新验收。后续根全量复验、可信原生文件选择/统一模型管理、正式用户数据备份迁移与真实账号登录仍独立门。
 
 ## 1. 产品是什么、做到什么才算完成
 
