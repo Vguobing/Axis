@@ -572,3 +572,9 @@
 - A04/A12 已有目录登记/engine-read仍仅metadata/synthetic权限，不能当用户真实 cwd/文件授权。新增 `git_status_readonly_candidate.mjs` 独立显式fixture-only、只由模块自建0700合成repo，无caller path/command/tool/env。固定开发Xcode Apple Git实际严格codesign anchor+identifier、Team/CDHash、whole SHA及canonical root-owned lineage验证。固定argv/env/无shell、关闭hooks/filters/外部helper/网络协议、无配置fallback/optional locks；真实 [Git status](https://git-scm.com/docs/git/status) porcelain NUL只接受三固定合成文件，返回 staged/modified/untracked各1，不返回路径或原始stdout。
 - 专责和根各实际 opt-in `AXIS_RUN_REAL_GIT_FIXTURE=1 node --test tests/git_status_readonly_candidate.test.mjs` 5/5 PASS，根exit0约3.05s；默认纯offline 2PASS/3explicit skip（新的机器固定身份真实专项，区别原3已知skip）。真实 status 前后完整私有root/.git index/config/文件摘要和身份校验不变；复制scope、过期、撤销before/active、重放、恶意config、symlink/hardlink、alternate、submodule与修改内容均拒，失败也检查不变。清理仅自建根及正确identity。
 - 该证据是实际CLI读合成仓库、不是用户目录、未证明同UID路径竞态/OS沙盒与出网隔离。固定Xcode身份只为开发验证，不是分发依赖。无模型/账号/网络、真实项目数据、正式UI或任意命令；下一关原生用户选择目录→可信签名 broker/只读scope/真正OS限制和用户批准的Git status→工具面板真实可用状态。
+
+## 2026-12-31 20:07 CST：桌面项目/会话导航在大量项目下真正可达
+
+- UI专责以固定5365556独立合成26项目截图确认原左栏单滚动于1250/1050/760大小均将会话区及新建+挤出首屏。新桌面左栏双区独立有界滚动：项目按内容紧凑并最多40%可用高度、会话占余量，固定两标题/创建+；各细滚动条预留5px不压徽标，极短/大字号/手机继续连续滚动，原搜索权限、跨项目归属、unknown重试、审批状态、草稿/快捷/输入语义不变。
+- 独立最终84/84合成专项与两文件analyze0，新增26项目/26会话测试三尺寸，实际双栏独立到末项、固定+位置、Tab/Space触发/取消、新建归属、Cmd+F/Esc搜索、短窗fallback及草稿保留。根实看1250暗zh、760亮zh、1050亮en少项目、滚动末项四张实际候选合成图：有大量项目仍保有可见会话标题与创建操作，少列表不占空白，滚到底无截断。不是原生VoiceOver实机验收、无实际用户App/数据库/模型或安装。
+- 保留Orca/Gravitas的干净交互目标，不复制品牌或造未联通真实工具入口；新源码只改workbench和独立压力测试供全量回归。

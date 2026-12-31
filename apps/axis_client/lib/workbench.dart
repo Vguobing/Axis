@@ -130,6 +130,8 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
   final searchController = TextEditingController();
   final searchFocus = FocusNode();
   final messageScroll = ScrollController();
+  final _projectNavScroll = ScrollController();
+  final _sessionNavScroll = ScrollController();
   // Only this small overlay rebuilds when a reader moves away from the end.
   // The binding keeps a previous conversation's scroll state out of a new one.
   final _latestPosition =
@@ -1066,6 +1068,8 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
     _latestJumpGeneration++;
     messageScroll.removeListener(_scheduleLatestPosition);
     messageScroll.dispose();
+    _projectNavScroll.dispose();
+    _sessionNavScroll.dispose();
     _latestPosition.dispose();
     super.dispose();
   }
@@ -1643,6 +1647,36 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
     );
   }
 
+  Widget _desktopNavigationList({
+    required PageStorageKey<String> storageKey,
+    required ScrollController controller,
+    required List<Widget> rows,
+    required bool shrinkWrap,
+    required String label,
+  }) => Semantics(
+    container: true,
+    explicitChildNodes: true,
+    label: label,
+    child: ScrollConfiguration(
+      behavior: ScrollConfiguration.of(context).copyWith(scrollbars: false),
+      child: Scrollbar(
+        controller: controller,
+        thumbVisibility: true,
+        thickness: 3,
+        radius: const Radius.circular(3),
+        child: ListView(
+          key: storageKey,
+          controller: controller,
+          primary: false,
+          // Leave room for the thumb without covering row text or badges.
+          padding: EdgeInsets.only(right: 5, bottom: shrinkWrap ? 0 : 10),
+          shrinkWrap: shrinkWrap,
+          children: rows,
+        ),
+      ),
+    ),
+  );
+
   Widget nav({required bool desktop}) {
     final searching = query.isNotEmpty;
     final byProjectId = {for (final p in projects) p['id']: p};
@@ -1667,6 +1701,108 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
               )
               .toList()
         : projects;
+    final projectHeading = sectionTitle(
+      tr('项目', 'Projects'),
+      projectsExpanded || searching,
+      searching
+          ? null
+          : () => setState(() => projectsExpanded = !projectsExpanded),
+      desktop: desktop,
+      action: createGroupAction('project', desktop: desktop),
+    );
+    final sessionHeading = sectionTitle(
+      searching ? tr('匹配会话', 'Matching chats') : tr('会话', 'Conversations'),
+      conversationsExpanded || searching,
+      searching
+          ? null
+          : () =>
+                setState(() => conversationsExpanded = !conversationsExpanded),
+      desktop: desktop,
+      // A global result list has no single creation parent. Keep
+      // an already-bound retry visible, but create in normal nav.
+      action: searching ? null : createGroupAction('session', desktop: desktop),
+    );
+    final projectRetry = pendingCreate?.binding.kind == 'project'
+        ? retryCreateAction('project', desktop: desktop)
+        : null;
+    final sessionRetry = pendingCreate?.binding.kind == 'session'
+        ? retryCreateAction('session', desktop: desktop)
+        : null;
+    final projectRows = <Widget>[
+      if (projectsExpanded || searching)
+        for (final p in filteredProjects) _projectNavRow(p, desktop: desktop),
+      if (query.isNotEmpty && filteredProjects.isEmpty)
+        Padding(
+          padding: const EdgeInsets.all(9),
+          child: Text(
+            tr('没有匹配的项目或会话', 'No matching projects or chats'),
+            style: type.bodySmall?.copyWith(color: colors.onSurfaceVariant),
+          ),
+        ),
+      if (query.isEmpty && projects.isEmpty)
+        Padding(
+          padding: const EdgeInsets.all(9),
+          child: Text(
+            tr('暂无项目', 'No projects'),
+            style: type.bodySmall?.copyWith(color: colors.onSurfaceVariant),
+          ),
+        ),
+    ];
+    final sessionRows = <Widget>[
+      if (conversationsExpanded || searching) ...[
+        if (!searching && projectSessions.isEmpty)
+          Padding(
+            padding: const EdgeInsets.all(9),
+            child: Text(
+              tr('这个项目暂无会话。', 'No conversations in this project.'),
+              style: type.bodySmall?.copyWith(color: colors.onSurfaceVariant),
+            ),
+          ),
+        if (searching &&
+            filteredSessions.isEmpty &&
+            filteredProjects.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.all(9),
+            child: Text(
+              tr('没有匹配的会话', 'No matching conversations'),
+              style: type.bodySmall?.copyWith(color: colors.onSurfaceVariant),
+            ),
+          ),
+        for (final s in filteredSessions)
+          navRow(
+            rowKey: ValueKey('workspace-session-${s['id']}'),
+            title: sessionTitle(s),
+            subtitle: searching
+                ? tr(
+                    '项目 · ${projectTitle(byProjectId[s['projectId']]!)}',
+                    'In ${projectTitle(byProjectId[s['projectId']]!)}',
+                  )
+                : null,
+            icon: Icons.chat_bubble_outline,
+            active: selected == s['id'],
+            primarySelection: true,
+            detail: '${s['messageCount']} ${tr('条消息', 'messages')}',
+            count: _sessionPendingCount(s),
+            desktop: desktop,
+            onTap: can && !locked ? () => chooseSession(s) : null,
+          ),
+      ],
+    ];
+    final lockedNotice = <Widget>[
+      if (locked)
+        Padding(
+          padding: const EdgeInsets.all(9),
+          child: Text(
+            priorUncertainty
+                ? tr(
+                    '请求结果未知。同步后以原请求重试，不切换会话。',
+                    'Request result unknown. Refresh and retry before switching.',
+                  )
+                : tr('正在提交请求，请等待主机响应。', 'Submitting; wait for the host.'),
+            style: type.bodySmall?.copyWith(color: colors.error),
+          ),
+        ),
+    ];
     return ColoredBox(
       color: desktop || widget.integratedMacChrome
           ? chromeSurface
@@ -1762,126 +1898,74 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
           ),
           const SizedBox(height: 7),
           Expanded(
-            child: ListView(
-              key: const PageStorageKey('axis-project-list-scroll'),
-              padding: const EdgeInsets.fromLTRB(7, 0, 7, 10),
-              children: [
-                sectionTitle(
-                  tr('项目', 'Projects'),
-                  projectsExpanded || searching,
-                  searching
-                      ? null
-                      : () => setState(
-                          () => projectsExpanded = !projectsExpanded,
-                        ),
-                  desktop: desktop,
-                  action: createGroupAction('project', desktop: desktop),
-                ),
-                if (pendingCreate?.binding.kind == 'project')
-                  retryCreateAction('project', desktop: desktop),
-                if (projectsExpanded || searching)
-                  for (final p in filteredProjects)
-                    _projectNavRow(p, desktop: desktop),
-                if (query.isNotEmpty && filteredProjects.isEmpty)
-                  Padding(
-                    padding: const EdgeInsets.all(9),
-                    child: Text(
-                      tr('没有匹配的项目或会话', 'No matching projects or chats'),
-                      style: type.bodySmall?.copyWith(
-                        color: colors.onSurfaceVariant,
-                      ),
-                    ),
-                  ),
-                if (query.isEmpty && projects.isEmpty)
-                  Padding(
-                    padding: const EdgeInsets.all(9),
-                    child: Text(
-                      tr('暂无项目', 'No projects'),
-                      style: type.bodySmall?.copyWith(
-                        color: colors.onSurfaceVariant,
-                      ),
-                    ),
-                  ),
-                SizedBox(height: desktop ? 15 : 10),
-                if (!desktop) const Divider(height: 1),
-                sectionTitle(
-                  searching
-                      ? tr('匹配会话', 'Matching chats')
-                      : tr('会话', 'Conversations'),
-                  conversationsExpanded || searching,
-                  searching
-                      ? null
-                      : () => setState(
-                          () => conversationsExpanded = !conversationsExpanded,
-                        ),
-                  desktop: desktop,
-                  // A global result list has no single creation parent. Keep
-                  // an already-bound retry visible, but create in normal nav.
-                  action: searching
-                      ? null
-                      : createGroupAction('session', desktop: desktop),
-                ),
-                if (pendingCreate?.binding.kind == 'session')
-                  retryCreateAction('session', desktop: desktop),
-                if (conversationsExpanded || searching) ...[
-                  if (!searching && projectSessions.isEmpty)
-                    Padding(
-                      padding: const EdgeInsets.all(9),
-                      child: Text(
-                        tr('这个项目暂无会话。', 'No conversations in this project.'),
-                        style: type.bodySmall?.copyWith(
-                          color: colors.onSurfaceVariant,
-                        ),
-                      ),
-                    ),
-                  if (searching &&
-                      filteredSessions.isEmpty &&
-                      filteredProjects.isNotEmpty)
-                    Padding(
-                      padding: const EdgeInsets.all(9),
-                      child: Text(
-                        tr('没有匹配的会话', 'No matching conversations'),
-                        style: type.bodySmall?.copyWith(
-                          color: colors.onSurfaceVariant,
-                        ),
-                      ),
-                    ),
-                  for (final s in filteredSessions)
-                    navRow(
-                      rowKey: ValueKey('workspace-session-${s['id']}'),
-                      title: sessionTitle(s),
-                      subtitle: searching
-                          ? tr(
-                              '项目 · ${projectTitle(byProjectId[s['projectId']]!)}',
-                              'In ${projectTitle(byProjectId[s['projectId']]!)}',
-                            )
-                          : null,
-                      icon: Icons.chat_bubble_outline,
-                      active: selected == s['id'],
-                      primarySelection: true,
-                      detail: '${s['messageCount']} ${tr('条消息', 'messages')}',
-                      count: _sessionPendingCount(s),
-                      desktop: desktop,
-                      onTap: can && !locked ? () => chooseSession(s) : null,
-                    ),
-                ],
-                if (locked)
-                  Padding(
-                    padding: const EdgeInsets.all(9),
-                    child: Text(
-                      priorUncertainty
-                          ? tr(
-                              '请求结果未知。同步后以原请求重试，不切换会话。',
-                              'Request result unknown. Refresh and retry before switching.',
-                            )
-                          : tr(
-                              '正在提交请求，请等待主机响应。',
-                              'Submitting; wait for the host.',
+            child: LayoutBuilder(
+              builder: (context, limits) {
+                // Keep the project and conversation actions in view at normal
+                // desktop heights even with many projects. Very short or
+                // enlarged-text surfaces use the original continuous list.
+                final split =
+                    desktop &&
+                    limits.maxHeight >= (pendingCreate == null ? 280 : 330) &&
+                    MediaQuery.textScalerOf(context).scale(14) <= 20;
+                if (!split) {
+                  return ListView(
+                    key: const PageStorageKey('axis-nav-combined-scroll'),
+                    padding: const EdgeInsets.fromLTRB(7, 0, 7, 10),
+                    children: [
+                      projectHeading,
+                      ?projectRetry,
+                      ...projectRows,
+                      SizedBox(height: desktop ? 15 : 10),
+                      if (!desktop) const Divider(height: 1),
+                      sessionHeading,
+                      ?sessionRetry,
+                      ...sessionRows,
+                      ...lockedNotice,
+                    ],
+                  );
+                }
+                return Padding(
+                  padding: const EdgeInsets.fromLTRB(7, 0, 7, 0),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      projectHeading,
+                      ?projectRetry,
+                      if (projectRows.isNotEmpty)
+                        ConstrainedBox(
+                          constraints: BoxConstraints(
+                            maxHeight: limits.maxHeight * 0.40,
+                          ),
+                          child: _desktopNavigationList(
+                            storageKey: const PageStorageKey(
+                              'axis-project-list-scroll',
                             ),
-                      style: type.bodySmall?.copyWith(color: colors.error),
-                    ),
+                            controller: _projectNavScroll,
+                            rows: projectRows,
+                            shrinkWrap: true,
+                            label: tr('项目列表', 'Project list'),
+                          ),
+                        ),
+                      const SizedBox(height: 7),
+                      const Divider(height: 1),
+                      const SizedBox(height: 7),
+                      sessionHeading,
+                      ?sessionRetry,
+                      Expanded(
+                        child: _desktopNavigationList(
+                          storageKey: const PageStorageKey(
+                            'axis-session-list-scroll',
+                          ),
+                          controller: _sessionNavScroll,
+                          rows: [...lockedNotice, ...sessionRows],
+                          shrinkWrap: false,
+                          label: tr('会话列表', 'Conversation list'),
+                        ),
+                      ),
+                    ],
                   ),
-              ],
+                );
+              },
             ),
           ),
         ],
