@@ -1,15 +1,15 @@
 # 天枢 Axis · 接手入口（持续更新）
 
-**最近补充独立验收快照：2026-12-31 20:40 CST。** 当前分支 main；以下最新补充优先于后面的历史状态表（用 `git log -1` 确认实际版本）。公开开发预览标签为 `v0.0.0001`，并非正式产品发行。本文只是快照和阅读索引，不替代 Git、测试或真实设备证据；后续更新本页时用最新确认事实替换状态表，历史只追加到工作日志。
+**最近补充独立验收快照：2026-12-31 20:47 CST。** 当前分支 main；以下最新补充优先于后面的历史状态表（用 `git log -1` 确认实际版本）。公开开发预览标签为 `v0.0.0001`，并非正式产品发行。本文只是快照和阅读索引，不替代 Git、测试或真实设备证据；后续更新本页时用最新确认事实替换状态表，历史只追加到工作日志。
 
-## 接手先看：当前可操作状态（2026-12-31 20:40 CST）
+## 接手先看：当前可操作状态（2026-12-31 20:47 CST）
 
 | 事项 | 当前事实与下一关 |
 |---|---|
 | 安装和源码 | 实装 **0128** / ac19566；开发 0129，已通过的普通候选真实数据路径不在默认安装入口，不能称已升级。公开 main 已批准再同步26次为 2b32327，MIT已在GitHub识别；本地更新用 Git 检查，后续明确确认同步范围，不将私有 profile/模型/安装包一并推送。 |
 | 模型真实执行 | 独立 Qwen 0.5B 多轮（蓝星）实测上下文正确；普通 macOS Release 候选 UI（秋叶）两轮真实原文、回执、失回执恢复、刷新、断开重连及 SQLite 重开均通过，但轻量模型语义测试两问未命中。 |
 | 跨进程恢复 | 新私有 v9 profile 实际两个独立 Node 进程，原会话、历史、旧回执、token/journal身份不变，新 instance，modelCalls仍1；正常退出恢复 PASS。SIGKILL 未知不重复为独立合成通过，非真实推理崩溃；暂不承诺临时目录跨 reboot 保存。 |
-| UI/UX 与设置 | 普通工作台候选可见真实 Qwen 来源，正常 demo 不受影响；新增模型与服务设置，只读真实目录/候选状态；未测试不可选、额度未知、未启用的操作不造假按钮。专责26/widget及根后端15项通过；独立实看合成截图后的普通输入区与设置进一步精简，79专项pass。固定 df120f6 全量873普通PASS、3已知SKIP、38原生专项，exit0；固定候选双端实编译均exit0；Mac未嵌主机、iOS无签名，非安装。cfb3ba7全量889 Node+Dart PASS、Python10、41原生专项；官方便携Node24.24.0实际独立host生命周期和只读固定21模块暂存输入均通过，正式包未制作。 |
+| UI/UX 与设置 | 普通工作台候选可见真实 Qwen 来源，正常 demo 不受影响；新增模型与服务设置，只读真实目录/候选状态；未测试不可选、额度未知、未启用的操作不造假按钮。专责26/widget及根后端15项通过；独立实看合成截图后的普通输入区与设置进一步精简，79专项pass。固定 df120f6 全量873普通PASS、3已知SKIP、38原生专项，exit0；固定候选双端实编译均exit0；Mac未嵌主机、iOS无签名，非安装。bf82405全量889 Node+Dart PASS、Python10、42原生专项；官方便携Node24.24.0实际独立host生命周期和只读固定21模块暂存输入均通过，正式包未制作。 |
 | 正式发布阻塞 | AX root=false / 原生树门 FAIL，不声称 VoiceOver 或崩溃已修。OS 出口、同UID peer/runner隔离、稳定的真实模型文件注册与管理、正式 DB 备份迁移/跨进程真实异常、实际用户安装、供应商账号/额度、iPhone真实远程等尚未完成。 |
 | 下一步 | 固定0.5B已实际注册、启停/重启同profile通过；已发现本机7B更强候选，独立源代码资源门、真实未运行；原生只读grant、wire、peer seal、合成FD已验证；下一步真实签名受信FD桥与统一 managed host/runtime（不可借HTTP传路径） →普通设置真实启停/选定模型→正式实例/数据库迁移和用户验收。先做纵向真实闭环，不重复旧测试问题、不增加无关演练。 |
 | 用户配合 | 常规本机模型测试已获授权，可自行完成；云模型账号用户亲自登录，不使用 Work/Codex 或付费兜底。手机今日已拔线，明天仅已准备好再集中请连接；各家账户路线见 [官方授权与额度](docs/PROVIDER-LOGIN-PRODUCT-PLAN.md)。 |
@@ -335,3 +335,10 @@
 - 独立 `AxisPortableRuntimeGuard.swift` 首先调用真实 `AxisPortableHostResolver.openProduction()`（当前固定trust=nil，在访问任何真实home/runtime之前拒绝）；只返回安全状态，不接caller path/uid/flag，不创建/修改/读取现有用户runtime任何内容。未来已验签后，仅固定真实uid home+Library/Application Support/com.axis.local.hostHelper/runtime，祖先owner/no symlink/同设备、0700 app parent/runtime、0600 canonical marker及dev/ino/owner/app/helper绑定；仅查元数据token/DB/lock成对存在、明确allowlist、remote子目录、已有精确命名备份。迁移必须另做，不依目录名猜测。
 - 分为 `newInstallationConsentRequired`（新且未建）、`unknownExisting`、`preparedNeedsRecovery`、`unsafeExisting`、`boundMetadataOnly`；无任何授权使用、自动恢复、变更或重发。marker不是安全边界，同UID并发/同目录替换仍需后续真实 Node 在现有唯一 `.host-lock.sqlite`/HMAC 下复核精确token derived runtimeId/journalId/schema/目标身份，拒旧库/未知绑定或新库未明确owner同意，prepared落半不自动重试。
 - 专责及根独立严格正常Swift typecheck与28/28自建私有fixture测试PASS、每个fixture清理确认；异常目录、权限、link、marker重放/duplicate/格式、缺配对文件、remote不全拒绝。未读用户token/DB、未打开生产/启动服务/签名、未修改现有安装。新增独立原生专项，下一步只在真实已签名authority、明确创建独立新库并同锁验证后才接正式主机。
+
+## 2026-12-31 20:47 CST：真实官方便携Node与同锁只读数据库身份门复验通过
+
+- 固定bf8240592d26c139fe97f34ded5598e2e11488da 独立完整verify exit0，Node471 PASS/6明示skip/0 FAIL、Flutter418 PASS/analyze0、Python10及42原生专项通过（含28 guard fixture）。
+- 新 `portable_runtime_admission.mjs` 与 `lifecycle.mjs` additive真实 `BEGIN EXCLUSIVE` lock WeakMap witness：核当前canonical root/lock dev+ino、active `db.isTransaction`、release同步失效，不新建平行的锁/改变旧生命周期。native attestation absent生产无参数硬拒，scope/lease仅内部合成fixture。prepared仅显式一次opaque synthetic lease+本次真实锁、库空（不初始化/写token/DB或重派）；bound核canonical marker与UID/dev/ino、token nofollow canonical base64url32字节和原runtimeIdentity HMAC、同锁实际 SQLite readOnly URI immutable/query_only、v2/v3固定schema fingerprint+真实journalId+quick_check，任意WAL/SHM/journal先recovery-required不打开/删除，不迁移旧0/1/缺项/未知。真正用户授权+签名native同行前不能把fixture打进生产闭包。
+- 专责Node26 6/6新专项+23旧合计29/29 pass，根独立admission及host-lifecycle 12/12 pass；真实官方24.24.0 ARM64签名副本、固定源+3精确修改、全新HOME/TMP实际SQLite3.54.1，8/8（6admission、2真实生命周期）exit0，同两版schema指纹，immutable无sidecar/DB与token/marker SHA不变，跨进程锁/SIGKILL及已有host stop实测；清理仅自有fixture，无进程、原件0400和hash不变、副本恢复0400。不是实际生产用户DB或最终签名包验收。
+- 生产仍须 signed native resolver/peer与明确新库owner consent，现有唯一Node锁内再核真实身份/版本后才可初始化/启动；避免拷贝旧库、自动恢复未知、同UID外部writer欺骗，正式库大小/完整性检查资源边界需依实际设计补足。新模块未接server/manager/正式包装，无真实账户/推理/手机。

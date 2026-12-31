@@ -48,12 +48,36 @@ export function assertRuntimeFiles(dir) {
   }
 }
 
+// In-process witness only. Never grant a new lock from an arbitrary caller
+// object/path; the existing exclusive SQLite connection is the sole owner.
+// Portable admission will use this while production native trust is off.
+const heldRuntimeLocks = new WeakMap();
+function lockIdentity(dir) {
+  try {
+    const canonical=fs.realpathSync.native(dir);
+    const root=fs.lstatSync(canonical,{bigint:true});
+    const file=fs.lstatSync(path.join(canonical,'.host-lock.sqlite'),{bigint:true});
+    if(!root.isDirectory()||!file.isFile()||file.nlink!==1n||root.dev!==file.dev||
+       (process.getuid&&(root.uid!==BigInt(process.getuid())||file.uid!==BigInt(process.getuid()))))return null;
+    return {canonical,rootDev:root.dev,rootIno:root.ino,lockDev:file.dev,lockIno:file.ino};
+  }catch{return null;}
+}
+const sameLockIdentity=(a,b)=>a&&b&&a.canonical===b.canonical&&a.rootDev===b.rootDev&&a.rootIno===b.rootIno&&a.lockDev===b.lockDev&&a.lockIno===b.lockIno;
+export function isCurrentRuntimeLock(handle,canonicalDir) {
+  if(typeof canonicalDir!=='string'||!handle||typeof handle!=='object')return false;
+  const evidence=heldRuntimeLocks.get(handle);
+  if(!evidence||canonicalDir!==evidence.identity.canonical)return false;
+  try{return evidence.active()&&sameLockIdentity(evidence.identity,lockIdentity(canonicalDir))===true;}
+  catch{return false;}
+}
+
 export function acquireRuntimeLock(dir) {
   const lockPath = path.join(dir, '.host-lock.sqlite');
   // Create with restrictive mode; never remove the persistent lock file.
   try { const fd = fs.openSync(lockPath, fs.constants.O_CREAT|fs.constants.O_EXCL|fs.constants.O_WRONLY, 0o600); fs.closeSync(fd); }
   catch (e) { if (e.code !== 'EEXIST') throw e; }
   privateFile(lockPath, { restrict: true });
+  const beforeIdentity=lockIdentity(dir);
   let db;
   try {
     db = new DatabaseSync(lockPath);
@@ -66,13 +90,18 @@ export function acquireRuntimeLock(dir) {
     throw e;
   }
   let released = false;
-  return {
+  const handle = {
     release() {
       if (released) return;
       released = true;
+      heldRuntimeLocks.delete(handle);
       try { db.exec('ROLLBACK'); } finally { db.close(); }
     },
   };
+  const afterIdentity=lockIdentity(dir);
+  if(sameLockIdentity(beforeIdentity,afterIdentity))
+    heldRuntimeLocks.set(handle,{identity:afterIdentity,active:()=>!released&&db.isTransaction===true});
+  return handle;
 }
 
 export const challenge = () => randomBytes(32).toString('hex');

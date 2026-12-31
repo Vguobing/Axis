@@ -75,3 +75,5 @@ Mac 生成包的嵌入式 AxisHost helper 不再使用独立硬编码版本。�
 20:31 共享 `AxisPortableHostResolver.swift` 已严控编译固定发布者/Team、真实OS及父子签名、detached `AxisPortableHost.manifest.sig` Ed25519、最终签后Node哈希/完整21模块closure、固定private runtime位置。生产trust=nil第一步拒绝（未取得可信配置），17项拒绝与合成签名测试通过，尚未接GUI/helper、启动或迁移。实际发行预检与真实签名、runtime、安装升级仍独立gate。
 
 20:40 共享原生运行目录守卫仅安全元数据分类，28项私有fixture；生产先resolver trust拒绝，无实际runtime access/自动迁移。`boundMetadataOnly`不是授权，后续同一host-manager HMAC/唯一SQLite锁下精确身份与schema复验才可启动，prepared中断须明确处理，不自动重试。
+
+20:47 在同现有唯一SQLite锁内真实只读admission，官方24.24.0签名副本独立实际8/8 PASS，验证两版明确schema/immutable URI/身份与真实锁，不自动迁移，不开有WAL/SHM/journal的未知库。production native attestation remains closed，现有server/manager/包未接，新fixture未纳入生产闭包，须真实owner consent及受信接线与复验才可启动。
