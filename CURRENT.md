@@ -652,3 +652,9 @@
 - 新独立 `mcp_git_status_action_candidate.mjs` 与专项测试：现代官方MCP 2026-07-28真实stdio `tools/call` 固定 `fixture.status` 无参schema，MCP child仅固定私有IPC request，主机持有既有Apple Git合成repo、同一个actor/project/session/journal及opaque owner grant，exact action/input/output digest/intent/request/expiry，先burn单次，真实Git只读状态1 staged /1 modified/1 untracked，child无Git路径/命令/密钥、无法独立遗留Git进程；host独立HMAC绑定result/intent，严格逐项核structuredContent/text与可信实测结果/receipt SHA，一次只返回3数字。原目录discovery lane依旧 execute:false；无任意工具/用户MCP、模型、账号、网络或正式工作台授权。
 - 专责及根默认2离线PASS/4明确手动opt-in SKIP；实际 `AXIS_RUN_REAL_MCP_GIT_FIXTURE=1 node --test tests/mcp_git_status_action_candidate.test.mjs` 双6/6 PASS，根exit0约14.44秒。错tool/scope/id/schema/extra path/server发起请求/丢burn前皆not_dispatched/0 Git；burn后丢响应、伪造数值/文本/收据/额外字段、重复IPC/超限/异常、active revoke未知一律不再跑/不返回成功，证实唯一执行及真实host子进程关闭、私有fixture清理。开发Node/ad-hoc依赖及同UID/OS sandbox仍未证，不能作为用户项目权限。
 - 这是第一条实际MCP工具动作闭环，但仅本模块自建合成项目，无模型调用，正式工具列表仍不能假称可执行。下一步 owner授权实际项目与受信native目录/OS沙盒、持久业务回执及风险审批接入，不能直接把 fixture 态当产品生产权限。
+
+## 2026-12-31 21:10 CST：最新固定源码全量复验与收工交接
+
+- 固定 `954850ccc8fad8a2318e498cdf0f242ca30f4285` 实际 `scripts/verify.sh` exit 0：Node 494 总计、481 PASS、13 明示 SKIP、0 FAIL；Flutter 423 PASS、analyze 0；Python 10 PASS；42 原生专项全部执行通过。普通测试合计914 PASS。13项跳过为历史3项及真实Git/MCP目录/动作独立opt-in共10项，后三组实际根复验分别5/5、5/5、6/6。
+- 实装仍0128，已实际编译的0129候选版本对应2e18c71；本次954850c增加受限MCP工具动作，尚非签名/安装或正式用户工作台验收。公开main仍2b32327，后续提交暂存本地。
+- 下一关优先受信原生签名与实体端到端联调：正式Mac主机/运行时闭环、AX验收、真实账户安全登录、手机明日连接、可移植签名包及升级回滚。不要为了增加测试数而重复已通过的fixture，不发布未通过发行门的包。所有者协作集中、只在具体安全入口就绪后提出。

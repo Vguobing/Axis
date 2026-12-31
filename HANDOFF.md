@@ -1,15 +1,15 @@
 # 天枢 Axis · 接手入口（持续更新）
 
-**最近补充独立验收快照：2026-12-31 21:05 CST。** 当前分支 main；以下最新补充优先于后面的历史状态表（用 `git log -1` 确认实际版本）。公开开发预览标签为 `v0.0.0001`，并非正式产品发行。本文只是快照和阅读索引，不替代 Git、测试或真实设备证据；后续更新本页时用最新确认事实替换状态表，历史只追加到工作日志。
+**最近补充独立验收快照：2026-12-31 21:10 CST。** 当前分支 main；以下最新补充优先于后面的历史状态表（用 `git log -1` 确认实际版本）。公开开发预览标签为 `v0.0.0001`，并非正式产品发行。本文只是快照和阅读索引，不替代 Git、测试或真实设备证据；后续更新本页时用最新确认事实替换状态表，历史只追加到工作日志。
 
-## 接手先看：当前可操作状态（2026-12-31 21:05 CST）
+## 接手先看：当前可操作状态（2026-12-31 21:10 CST）
 
 | 事项 | 当前事实与下一关 |
 |---|---|
 | 安装和源码 | 实装 **0128** / ac19566；开发 0129，已通过的普通候选真实数据路径不在默认安装入口，不能称已升级。公开 main 已批准再同步26次为 2b32327，MIT已在GitHub识别；本地更新用 Git 检查，后续明确确认同步范围，不将私有 profile/模型/安装包一并推送。 |
 | 模型真实执行 | 独立 Qwen 0.5B 多轮（蓝星）实测上下文正确；普通 macOS Release 候选 UI（秋叶）两轮真实原文、回执、失回执恢复、刷新、断开重连及 SQLite 重开均通过，但轻量模型语义测试两问未命中。 |
 | 跨进程恢复 | 新私有 v9 profile 实际两个独立 Node 进程，原会话、历史、旧回执、token/journal身份不变，新 instance，modelCalls仍1；正常退出恢复 PASS。SIGKILL 未知不重复为独立合成通过，非真实推理崩溃；暂不承诺临时目录跨 reboot 保存。 |
-| UI/UX 与设置 | 普通工作台候选可见真实 Qwen 来源，正常 demo 不受影响；新增模型与服务设置，只读真实目录/候选状态；未测试不可选、额度未知、未启用的操作不造假按钮。专责26/widget及根后端15项通过；独立实看合成截图后的普通输入区与设置进一步精简，79专项pass。固定 df120f6 全量873普通PASS、3已知SKIP、38原生专项，exit0；最新固定2e18c71候选双端实编译均exit0；Mac未嵌主机、iOS无签名，非安装。edc9aa1全量902 Node+Dart PASS、Python10、42原生专项；官方便携Node24.24.0实际独立host生命周期和只读固定21模块暂存输入均通过，正式包未制作。 |
+| UI/UX 与设置 | 普通工作台候选可见真实 Qwen 来源，正常 demo 不受影响；新增模型与服务设置，只读真实目录/候选状态；未测试不可选、额度未知、未启用的操作不造假按钮。专责26/widget及根后端15项通过；独立实看合成截图后的普通输入区与设置进一步精简，79专项pass。固定 df120f6 全量873普通PASS、3已知SKIP、38原生专项，exit0；最新固定2e18c71候选双端实编译均exit0；Mac未嵌主机、iOS无签名，非安装。954850c全量904 Node+Dart PASS、Python10、42原生专项、13明示SKIP、exit0；官方便携Node24.24.0实际独立host生命周期和只读固定21模块暂存输入均通过，正式包未制作。 |
 | 正式发布阻塞 | AX root=false / 原生树门 FAIL，不声称 VoiceOver 或崩溃已修。OS 出口、同UID peer/runner隔离、稳定的真实模型文件注册与管理、正式 DB 备份迁移/跨进程真实异常、实际用户安装、供应商账号/额度、iPhone真实远程等尚未完成。 |
 | 下一步 | 固定0.5B已实际注册、启停/重启同profile通过；已发现本机7B更强候选，独立源代码资源门、真实未运行；原生只读grant、wire、peer seal、合成FD已验证；下一步真实签名受信FD桥与统一 managed host/runtime（不可借HTTP传路径） →普通设置真实启停/选定模型→正式实例/数据库迁移和用户验收。先做纵向真实闭环，不重复旧测试问题、不增加无关演练。 |
 | 用户配合 | 常规本机模型测试已获授权，可自行完成；云模型账号用户亲自登录，不使用 Work/Codex 或付费兜底。手机今日已拔线，明天仅已准备好再集中请连接；各家账户路线见 [官方授权与额度](docs/PROVIDER-LOGIN-PRODUCT-PLAN.md)。 |
@@ -371,3 +371,9 @@
 - 新独立 `mcp_git_status_action_candidate.mjs` 与专项测试：现代官方MCP 2026-07-28真实stdio `tools/call` 固定 `fixture.status` 无参schema，MCP child仅固定私有IPC request，主机持有既有Apple Git合成repo、同一个actor/project/session/journal及opaque owner grant，exact action/input/output digest/intent/request/expiry，先burn单次，真实Git只读状态1 staged /1 modified/1 untracked，child无Git路径/命令/密钥、无法独立遗留Git进程；host独立HMAC绑定result/intent，严格逐项核structuredContent/text与可信实测结果/receipt SHA，一次只返回3数字。原目录discovery lane依旧 execute:false；无任意工具/用户MCP、模型、账号、网络或正式工作台授权。
 - 专责及根默认2离线PASS/4明确手动opt-in SKIP；实际 `AXIS_RUN_REAL_MCP_GIT_FIXTURE=1 node --test tests/mcp_git_status_action_candidate.test.mjs` 双6/6 PASS，根exit0约14.44秒。错tool/scope/id/schema/extra path/server发起请求/丢burn前皆not_dispatched/0 Git；burn后丢响应、伪造数值/文本/收据/额外字段、重复IPC/超限/异常、active revoke未知一律不再跑/不返回成功，证实唯一执行及真实host子进程关闭、私有fixture清理。开发Node/ad-hoc依赖及同UID/OS sandbox仍未证，不能作为用户项目权限。
 - 这是第一条实际MCP工具动作闭环，但仅本模块自建合成项目，无模型调用，正式工具列表仍不能假称可执行。下一步 owner授权实际项目与受信native目录/OS沙盒、持久业务回执及风险审批接入，不能直接把 fixture 态当产品生产权限。
+
+## 2026-12-31 21:10 CST：最新固定源码全量复验与收工交接
+
+- 固定 `954850ccc8fad8a2318e498cdf0f242ca30f4285` 实际 `scripts/verify.sh` exit 0：Node 494 总计、481 PASS、13 明示 SKIP、0 FAIL；Flutter 423 PASS、analyze 0；Python 10 PASS；42 原生专项全部执行通过。普通测试合计914 PASS。13项跳过为历史3项及真实Git/MCP目录/动作独立opt-in共10项，后三组实际根复验分别5/5、5/5、6/6。
+- 实装仍0128，已实际编译的0129候选版本对应2e18c71；本次954850c增加受限MCP工具动作，尚非签名/安装或正式用户工作台验收。公开main仍2b32327，后续提交暂存本地。
+- 下一关优先受信原生签名与实体端到端联调：正式Mac主机/运行时闭环、AX验收、真实账户安全登录、手机明日连接、可移植签名包及升级回滚。不要为了增加测试数而重复已通过的fixture，不发布未通过发行门的包。所有者协作集中、只在具体安全入口就绪后提出。
