@@ -39,6 +39,7 @@ void main() {
 
     await tester.tap(find.widgetWithText(FilledButton, '连接'));
     await waitFor(tester, find.text('已同步'));
+    tester.printToConsole('QA synchronized');
     // An ordinary workspace conversation uses the disposable host's fixed
     // receipt: no external model, command, or user data.
     const message = 'Native macOS synthetic workspace send';
@@ -67,6 +68,7 @@ void main() {
       ),
     );
     expect(find.text(message, findRichText: true), findsOneWidget);
+    tester.printToConsole('QA send confirmed, draft cleared');
 
     // The legacy overflow item has moved to Settings > Connections.
     final settings = find.byKey(
@@ -74,6 +76,7 @@ void main() {
     );
     await waitFor(tester, settings.hitTestable());
     await tester.tap(settings);
+    tester.printToConsole('QA settings opened');
     await tester.pumpAndSettle();
     final connections = find.byKey(
       const ValueKey('axis-settings-section-connection'),
@@ -84,6 +87,7 @@ void main() {
     final developer = find.byKey(const ValueKey('axis-settings-developer'));
     await waitFor(tester, developer.hitTestable());
     await tester.tap(developer);
+    tester.printToConsole('QA developer tools opened');
     await tester.pumpAndSettle();
     await waitFor(tester, find.text('待审批'));
     expect(find.text('待审批'), findsNWidgets(2));
@@ -98,6 +102,7 @@ void main() {
     await tester.tap(find.widgetWithText(FilledButton, '确认'));
     await waitFor(tester, find.text('已执行标记'));
     expect(find.text('执行次数: 1 · Rev 1'), findsOneWidget);
+    tester.printToConsole('QA approvals confirmed');
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox());
     await tester.pump();

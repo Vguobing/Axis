@@ -101,3 +101,5 @@
 - 14:32 固定 public 8e998d0 完整验证退出 0：383 Node + 398 Flutter PASS，3 已知跳过，32 原生脚本 PASS/analyze 0；但独立 Release 运行崩溃，不可发布。其后 7377edc/4fed08f 新增源各自专项已通过，未全量复验；本地未推送，实际签名/XPC/推理及便携 runtime 未启。
 
 - 14:41 `dd44d7f` 发送 UX focus/readOnly时序源修及整个 Flutter 399 PASS/analyze0；视觉8/8、截图18。`2306637` 增加开发候选精确源码 build identity（根1/1），以后实际构建的 About 可区分同0128候选的 revision；不冒充交付。`ac19566` 更新真实隔离普通发送、当前设置导航及实际合成 journal 验收，native Debug 复跑仍非零/未完成，原生发行阻塞未消除。详 work-log。独立正式候选编译中、不覆盖原包。
+
+- 14:43 固定 ac19566、开发 provenance 独立真实 Mac Release 候选生成并核验 Bundle 0.0.128/128、local-development、源码 ac195669a422、strict/deep ad-hoc；未启动/安装，尚缺便携 host/实际发行签名。另独立 AxisOrdinaryQa Debug 普通真实端到端发送一次、固定回执、草稿恢复、设置导航、审批 A0/B1、teardown 均实际退出0且权威 SQLite 确认 modelCalls=0；此前 Release 崩溃仍待实际对应回归，不称真实AI。见 work-log。
