@@ -93,3 +93,5 @@
 - 12-31 08:58 [实际本机聊天可信边界](docs/LOCAL_CHAT_NATIVE_TRUST.md)：源已完成跨语言真实Ed25519和合成阶段机(15/15); 原Node v6和文件回执仅测试，不可宣称真实。先独立原生签名预览、内嵌可信XPC及单一SQLite ledger；正式主机/设备/模型不启。固定efdd2ac Node377/3SKIP。
 
 - 09:01 原生本机聊天唯一SQLite权威源码已落地、5组根复验及真实3子进程中断恢复、纳入verify。只允许合成test宏，openProduction硬拒；下一步原生XPC peer身份及单独签名原生QA，见 docs/LOCAL_CHAT_NATIVE_TRUST.md。
+
+- 12-31 14:29 原生 XPC 互相精确身份需求及双向有界 wire 源码、4组根复验；生产 manifest loader 仍恒拒，实际服务/签名/模型均未启用。详 docs/LOCAL_CHAT_NATIVE_TRUST.md。安装包待办与实际旧包盘点：docs/RELEASE-COMPLIANCE-TODO.md；用户确认手机已连，未验证新版真机或异网。

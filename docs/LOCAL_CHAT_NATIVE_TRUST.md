@@ -27,3 +27,9 @@
 - 新 services/host/native/AxisLocalChatReceiverLedger.swift、tests/native-local-chat-receiver-ledger-test.swift 和 scripts/native-local-chat-receiver-ledger-test.sh，编译无测试宏的真实SDK Werror 类型检查通过；openProduction() 恒拒，只有编译明确 AXIS_LOCAL_CHAT_RECEIVER_LEDGER_TEST 宏的 syntheticFixture 可用。源 label 为 synthetic_native_chat_receiver、独立 v6 合成 Node 之外的原生库。
 - 固定合成私有临时目录、0700/0600、普通链接/FD/path/manifest身份、防并行 flock，实际 SQLite FULL / DELETE 事务。新唯一请求与审批；批准原子正文及事件，拒绝不保存prompt；独立 claim/burnRun 与一次不透明 ticket，审查固定模型/input/nonce/scope；仅完整合法 EOG/length/UTF8/16/hash synthetic result 一次原子 assistant/terminal/event/receipt。任何失败不重派；事务回滚不产幽灵正文。三个真实独立测试子进程 _exit / reopen 的 prepared/claimed/dispatch 各恢复 not_dispatched/not_dispatched/unknown；成功终态真实重开可读。根5组全部通过，纳入 verify.sh。目录检查非抗恶意同UID的真实身份。
 - 当前仍未建立 XPC service、自身/对端签名/授权 capability、实际 model helper 执行入口或预览 UI 寻址；不得标记真实AI。下一关仍是最小原生XPC source wire + 真实签名隔离合成验证（须独立授权），再进行明确实际本机短文本单次验收。不向现有用户正式库迁移、不双写。
+
+## 14:29 XPC 受信传输源码切片（尚未启用）
+
+- `services/host/native/local_chat_xpc_transport.h` 精确 Apple anchor/Team OU/完整 ID/CDHash、禁 get-task-allow、macOS 12 逐消息 peer requirement 和真实 Security API self-check；配置来源不得由 argv/env/PID/普通文件代替，`axis_xpc_load_sealed_manifest` 恒拒。双方 CDHash 若互嵌会产生循环依赖，下一步采用受独立可信发布者验证的 detached manifest 精确固定双方签名及哈希，仍需实际签名验证。明确单次连接、串行处理、持久 burn 后才准 dispatch 与独立 monotonic deadline 责任；当前源码 validator 不是 authority 或实际身份认证结果。
+- 7/8/12 键精确 typed XPC dictionary；nonce/binding/manifest/input/model 摘要、双向五阶段、输入 SHA/UTF-16/终态/输出、类型及体量严格校验；错序/错方向/断线/坏签名错误对象/重放失败关闭。根独立 `bash scripts/native-local-chat-xpc-test.sh` 四组通过，实际 SDK macOS12/Wextra/Werror 编译和 Security requirement 语法检查，未创建实际连接/服务、没有正式签名或连接 ledger、没有推理。
+- 下一步：独立内嵌服务、可信 manifest 验签来源及真实同 Team 错 ID/未签名/错 CDHash 反例的原生隔离合成双向验收；完成且获得相应许可后才可运行实际模型。

@@ -12,3 +12,20 @@
 - [ ] 在正式发行矩阵 A13/A14 列出明确未解决事项、证据及负责人；检查公开 main、历史、构建产物不包含用户私有数据、凭据、无权分发文件。最终一次性审阅后确认 `LICENSE`、`THIRD_PARTY_NOTICES`、协议、声明、依赖清单及安装包均一致。
 
 涉及正式许可选择、商业条款承诺、对外发布和运营地点/用户范围，由所有者明确决定；不擅自签署或采用协议。
+
+## 2026-12-31 0128 发行候选的首次实包盘点
+
+独立只读复核基于公开 main `8e998d0` 和实际旧 Dock 安装包（不是 0128 候选）：实际是 arm64 Debug、临时 ad-hoc 签名、无 TeamIdentifier；父包 0.0.1/1，旧 helper 0.1/1。包内包含 Flutter App/FlutterMacOS framework、MaterialIcons OTF、项目 axis_mark、Flutter `NOTICES.Z` 和 Orca MIT 全文。Node host 脚本显式打包 21 个模块，无 Node 二进制、GGUF 模型权重、libllama、Sparkle 或新真实聊天接收端。运行时外置 Node 路径与 runtime 路径是开发机专用绝对路径，既不可移植又不适宜公开。不要把该包上传。
+
+| 项目 | 实际状态 | 下一步 |
+|---|---|---|
+| Axis 自有代码与品牌素材 | 根 LICENSE 未定；图标来源待完整文件证据 | 所有者确认许可前不声明任何开源许可，完成素材及权利清单 |
+| Orca 两项窄复用 | 固定上游 revision `392dfc48ba07cee8aadec3bd084bc99389529d92`，MIT 全文存在 | 核验最终 staged 包仍保留对应 notices |
+| Gravitas / PCAK / Tabula UI | 仅参考；PCAK manifest 声明 ISC、完整 notice 未确认 | 非实际分发依赖，不计入包内清单、不擅自复制 |
+| Flutter/Dart、MaterialIcons、material_ui 1.14.0、crypto 3.0.8 | framework/font/notices 实包可见；锁文件确认直接依赖 | 从最终 staging 生成完整直接/间接/SDK SBOM；分离测试依赖 |
+| Node >=24 | 目前无 npm 第三方依赖；外置解释器不是便携发行物 | 固定已审核可分发 runtime、来源/哈希/NOTICE，使用私有 Application Support 而非开发机路径 |
+| 本机模型与推理库、Sparkle | 当前实际安装包均未随包分发 | 若后续集成，分别审核来源、版本、许可和实际归档 |
+
+## 0128 测试安装包决策
+
+2026-12-31 14:25 CST 所有者表示手机端已连接，并同意测试跑通后考虑发布安装包，先列入待办。本次反馈不代表新版客户端或异网已验。先生成固定源的独立测试候选，不替换现有稳定安装、不把 ad-hoc/依赖本机路径的包作为公开发行；全量测试通过也不替代真实可访问 AX 树、用户可理解的实际场景、签名及安装升级回滚验收。正式对外发行需精确包身份/渠道、可移植 runtime、最低系统版本、完整许可和开发者签名公证均核验；iOS 用签名真机/正式 TestFlight，不公开任意安装 IPA。真实模型和远程功能若尚未通过须如实标注。

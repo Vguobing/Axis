@@ -402,3 +402,5 @@
 - 固定公开efdd2ac Node377/3已知SKIP；新增接收端真实Node/CryptoKit Ed25519跨语言/原子合成v6回执阶段机，根15/15。真实签名/原生权威未启用。独立安全审查否决普通同UID文件证明真实生成，最短真实验收路径为独立签名App+内嵌XPC+唯一原生SQLite，见 docs/LOCAL_CHAT_NATIVE_TRUST.md。
 
 - 09:01 原生唯一SQLite ledger源码5组合成根复验通过，包括3真实测试子进程中断/reopen、原子rollback/不重放；生产入口关闭，下一步XPC peer trust与独立签名合成实机，才可实际本机非私密聊天。
+
+- 2026-12-31 14:29 CST：本机真实 AI 的 XPC 边界源切片已新增，严格身份需求和 4 组 typed wire/重放回归通过；未激活签名或连接，真实模型未调用。当前已审核版本仍 0128，真实安装包发布依据独立原生稳定性、签名、可移植运行时、合规及升级回滚验收；旧安装保持。详 LOCAL_CHAT_NATIVE_TRUST、RELEASE-COMPLIANCE-TODO。
