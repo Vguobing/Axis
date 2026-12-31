@@ -247,11 +247,18 @@ class ProviderUsageBar extends StatelessWidget {
         : selected
         ? colors.onPrimaryContainer
         : colors.onSurface;
+    final detailHint = !entry.synthetic && entry.measure is CatalogueUsage
+        ? _tr(
+            english,
+            'Ollama 目录 · 对话未接入 · 查看详情',
+            'Ollama catalogue · Chat not connected · Inspect details',
+          )
+        : _tr(english, '查看详情', 'Inspect details');
     return Semantics(
       selected: selected,
       child: Tooltip(
         message:
-            '${entry.title(english)} · ${entry.summary(english, now)} · ${_tr(english, '查看详情', 'Inspect details')}',
+            '${entry.title(english)} · ${entry.summary(english, now)} · $detailHint',
         child: TextButton(
           key: ValueKey(
             'axis-${entry.widgetId.startsWith('local-model-usage') ? entry.widgetId : 'usage-${entry.widgetId}'}',

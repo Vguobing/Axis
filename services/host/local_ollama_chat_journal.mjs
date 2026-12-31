@@ -1,0 +1,58 @@
+// Disposable synthetic end-to-end authority; never opens a caller path or
+// production AxisStore. The adapter is composed here, so no caller can submit
+// a receipt or route a request to another runtime. Persistent reopen is a
+// fixture recovery test, not proof of real process or Ollama provenance.
+import {DatabaseSync} from 'node:sqlite';
+import {createHash,randomBytes} from 'node:crypto';
+import {mkdtempSync,realpathSync,lstatSync,chmodSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {createSyntheticLocalOllamaChatFixture} from './local_ollama_chat_adapter.mjs';
+const marker='synthetic_ollama_journal_v1', provenance='synthetic_loopback_service';
+const id=()=>randomBytes(32).toString('hex'),sha=s=>createHash('sha256').update(s,'utf8').digest('hex');
+const hex=s=>typeof s==='string'&&/^[0-9a-f]{64}$/.exec(s)?.[0]===s;
+function text(s,bytes,units){return typeof s==='string'&&s.trim().length>0&&s.length<=units&&Buffer.byteLength(s)<=bytes&&Buffer.from(s).toString('utf8')===s&&!/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\ufeff]/.test(s);}
+function exact(o,keys){try{return !!o&&[Object.prototype,null].includes(Object.getPrototypeOf(o))&&Reflect.ownKeys(o).length===keys.length&&keys.every(k=>Object.hasOwn(Object.getOwnPropertyDescriptor(o,k)??{},'value'));}catch{return false;}}
+const terminal=new Set(['completed','unknown','not_dispatched']);
+export function createProductionLocalOllamaJournal(){throw Error('local_ollama_authority_unverified');}
+export async function createSyntheticLocalOllamaJournal(options){
+  // The adapter itself validates exact options and creates its own listener.
+  const adapter=await createSyntheticLocalOllamaChatFixture(options);
+  const root=mkdtempSync(join(realpathSync.native(tmpdir()),'axis-ollama-journal-'));chmodSync(root,0o700);
+  const rootStat=lstatSync(root),path=join(root,'chat.sqlite'),owner=Object.freeze({}),reader=Object.freeze({});
+  const scope=Object.freeze({journalId:id(),runtimeId:adapter.runtimeId,actorId:id(),projectId:id(),sessionId:id()});
+  let db,fileStat,closed=false,epoch=0,instance=id(),observation=null,busy=false,refreshing=false;
+  const issued=new Map();
+  function rootOK(){try{const s=lstatSync(root);return s.isDirectory()&&s.ino===rootStat.ino&&s.dev===rootStat.dev&&s.uid===process.getuid()&&(s.mode&0o777)===0o700&&realpathSync.native(root)===root;}catch{return false;}}
+  function fileOK(){try{const s=lstatSync(path);return rootOK()&&s.isFile()&&s.ino===fileStat.ino&&s.dev===fileStat.dev&&s.uid===process.getuid()&&(s.mode&0o777)===0o600&&s.nlink===1&&realpathSync.native(path)===path;}catch{return false;}}
+  function current(){try{return !closed&&fileOK()&&db.prepare('PRAGMA user_version').get().user_version===7&&db.prepare('SELECT value FROM identity WHERE marker=?').get(marker)?.value===JSON.stringify(scope);}catch{return false;}}
+  function requireOwner(c){if(c!==owner||!current())throw Error('ollama_journal_authority');}
+  function tx(f){if(!current())throw Error('ollama_journal_closed');db.exec('BEGIN IMMEDIATE');try{if(!current())throw Error('ollama_journal_closed');const r=f();db.exec('COMMIT');return r;}catch(e){db.exec('ROLLBACK');throw e;}}
+  function event(b,state){db.prepare('INSERT INTO transitions(request_id,state) VALUES(?,?)').run(b.requestId,state);}
+  function open(){if(!fileOK())throw Error('ollama_journal_file');db=new DatabaseSync(path);db.exec('PRAGMA foreign_keys=ON; PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; PRAGMA busy_timeout=2000');if(!current())throw Error('ollama_journal_identity');}
+  try{db=new DatabaseSync(path);chmodSync(path,0o600);fileStat=lstatSync(path);db.exec(`PRAGMA foreign_keys=ON; PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL;
+    CREATE TABLE identity(marker TEXT PRIMARY KEY,value TEXT NOT NULL);
+    CREATE TABLE requests(id TEXT PRIMARY KEY,approval TEXT UNIQUE NOT NULL,binding TEXT NOT NULL,decision TEXT NOT NULL CHECK(decision IN('approve','reject')),state TEXT NOT NULL CHECK(state IN('prepared','claimed','burned','completed','unknown','not_dispatched')),reason TEXT NOT NULL,output_digest TEXT,end TEXT,generated INTEGER);
+    CREATE TABLE messages(seq INTEGER PRIMARY KEY,request_id TEXT NOT NULL REFERENCES requests(id),role TEXT NOT NULL CHECK(role IN('user','assistant')),body TEXT NOT NULL, digest TEXT NOT NULL,UNIQUE(request_id,role));
+    CREATE TABLE transitions(seq INTEGER PRIMARY KEY,request_id TEXT NOT NULL REFERENCES requests(id),state TEXT NOT NULL,UNIQUE(request_id,state));
+    PRAGMA user_version=7`);db.prepare('INSERT INTO identity VALUES(?,?)').run(marker,JSON.stringify(scope));db.close();open();}catch(e){try{db?.close();}catch{}await adapter.close();if(rootOK())rmSync(root,{recursive:true,force:true});throw e;}
+  const fields=[...Object.keys(scope),'instance','requestId','approvalId','model','modelDigest','observedAt','inputDigest'];
+  function checked(b){if(!exact(b,fields)||!Object.keys(scope).every(k=>b[k]===scope[k])||![b.instance,b.requestId,b.approvalId,b.modelDigest,b.inputDigest].every(hex)||typeof b.model!=='string'||!Number.isSafeInteger(b.observedAt))throw Error('ollama_journal_binding');return Object.freeze(Object.fromEntries(fields.map(k=>[k,b[k]])));}
+  function row(b){const r=db.prepare('SELECT * FROM requests WHERE id=?').get(b.requestId);if(r&&r.binding!==JSON.stringify(b))throw Error('ollama_journal_binding');return r;}
+  function output(b){const r=row(b);if(!r)throw Error('ollama_journal_missing');const m=db.prepare('SELECT * FROM messages WHERE request_id=? ORDER BY seq').all(b.requestId);const states=db.prepare('SELECT state FROM transitions WHERE request_id=? ORDER BY seq').all(b.requestId).map(r=>r.state);
+    if(states.at(-1)!==r.state||m.length!==(r.decision==='approve'?(r.state==='completed'?2:1):0)||m.some((x,n)=>x.role!==(n===0?'user':'assistant')||sha(x.body)!==x.digest)||m[0]&&m[0].digest!==b.inputDigest||m[1]&&m[1].digest!==r.output_digest)throw Error('ollama_journal_corrupt');
+    return Object.freeze({provenance,state:r.state,reason:r.reason,outputDigest:r.output_digest,messages:Object.freeze(m.map(x=>Object.freeze({role:x.role,body:x.body,seq:x.seq}))),transitions:Object.freeze(states)});}
+  function change(b,from,to,reason,r=null){if(db.prepare('UPDATE requests SET state=?,reason=?,output_digest=?,end=?,generated=? WHERE id=? AND state=?').run(to,reason,r?.outputDigest??null,r?.end??null,r?.generated??null,b.requestId,from).changes!==1)throw Error('ollama_journal_state');if(r)db.prepare('INSERT INTO messages(request_id,role,body,digest) VALUES(?,?,?,?)').run(b.requestId,'assistant',r.content,r.outputDigest);event(b,to);return output(b);}
+  async function refresh(c){requireOwner(c);if(busy||refreshing)throw Error('ollama_journal_busy');refreshing=true;const at=epoch;observation=null;try{const s=await adapter.refresh();if(epoch!==at||!current())throw Error('ollama_journal_stale');observation=s;return s;}finally{refreshing=false;}}
+  function eligible(b){return observation?.state==='fresh'&&observation.observedAt===b.observedAt&&observation.models.filter(x=>x.canonicalId===b.model&&x.modelDigest===b.modelDigest&&x.evidence==='positive_size_gguf_catalogue_entry').length===1;}
+  function prepare(c,model,prompt){requireOwner(c);if(!text(prompt,1024,512))throw Error('ollama_journal_input');const candidates=observation?.models.filter(x=>x.canonicalId===model)??[];if(candidates.length!==1)throw Error('ollama_journal_model');const b=checked({...scope,instance,requestId:id(),approvalId:id(),model,modelDigest:candidates[0].modelDigest,observedAt:observation.observedAt,inputDigest:sha(prompt)});if(!eligible(b)||issued.size>=128)throw Error('ollama_journal_model');issued.set(b.requestId,JSON.stringify(b));return b;}
+  function decide(c,b,choice,prompt){requireOwner(c);b=checked(b);if(b.instance!==instance||!['approve','reject'].includes(choice)||!text(prompt,1024,512)||sha(prompt)!==b.inputDigest||!eligible(b))throw Error('ollama_journal_approval');const decided=tx(()=>{if(row(b)||issued.get(b.requestId)!==JSON.stringify(b)||db.prepare('SELECT count(*) AS n FROM requests').get().n>=128)throw Error('ollama_journal_duplicate_or_capacity');db.prepare('INSERT INTO requests(id,approval,binding,decision,state,reason) VALUES(?,?,?,?,?,?)').run(b.requestId,b.approvalId,JSON.stringify(b),choice,'prepared','explicit_fixture_approval');event(b,'prepared');if(choice==='reject')return change(b,'prepared','not_dispatched','rejected');db.prepare('INSERT INTO messages(request_id,role,body,digest) VALUES(?,?,?,?)').run(b.requestId,'user',prompt,b.inputDigest);return output(b);});issued.delete(b.requestId);return decided;}
+  function claim(c,b){requireOwner(c);b=checked(b);if(b.instance!==instance||busy)throw Error('ollama_journal_state');tx(()=>{if(row(b)?.decision!=='approve')throw Error('ollama_journal_state');change(b,'prepared','claimed','claimed');});let taken=false;const at=epoch;return Object.freeze({async run(){if(taken||busy||at!==epoch||!current())throw Error('ollama_journal_ticket');taken=true;busy=true;try{const prompt=tx(()=>{if(row(b)?.state!=='claimed')throw Error('ollama_journal_state');return output(b).messages[0].body;});let ticket;try{const {instance:ignored,...binding}=b;ticket=adapter.issue(binding,prompt);}catch{return tx(()=>change(b,'claimed','not_dispatched','preflight_denied'));}tx(()=>change(b,'claimed','burned','dispatch_committed'));let r;try{r=await adapter.run(ticket);}catch{}if(!current()||at!==epoch)return Object.freeze({provenance,state:'unknown',reason:'instance_changed'});try{return tx(()=>{if(row(b)?.state!=='burned')return output(b);if(exact(r,['kind','provenance','content','outputDigest','end','generated'])&&r.kind==='completed'&&r.provenance===provenance&&text(r.content,8192,2000)&&sha(r.content)===r.outputDigest&&['stop','length'].includes(r.end)&&Number.isSafeInteger(r.generated)&&r.generated>=1&&r.generated<=128)return change(b,'burned','completed','fixture_reply',r);return change(b,'burned','unknown','result_unconfirmed');});}catch{try{return tx(()=>change(b,'burned','unknown','publication_unconfirmed'));}catch{return Object.freeze({provenance,state:'unknown',reason:'journal_unavailable'});}}}finally{busy=false;}}});}
+  function reopen(c){requireOwner(c);epoch++;instance=id();observation=null;issued.clear();db.close();open();return tx(()=>{for(const r of db.prepare("SELECT binding,state FROM requests WHERE state IN('prepared','claimed','burned')").all()){const b=checked(JSON.parse(r.binding));change(b,r.state,r.state==='burned'?'unknown':'not_dispatched','journal_reopened');}return true;});}
+  function history(c,s){if(c!==reader||!current()||!exact(s,Object.keys(scope))||!Object.keys(scope).every(k=>s[k]===scope[k]))throw Error('ollama_journal_read_scope');return tx(()=>Object.freeze(db.prepare('SELECT binding FROM requests ORDER BY rowid').all().map(r=>output(checked(JSON.parse(r.binding))))));}
+  function recover(c,b){requireOwner(c);return tx(()=>output(checked(b)));}
+  // Fixture-only failure injection; proves no partial assistant publication.
+  function failPublication(c){requireOwner(c);db.exec("CREATE TEMP TRIGGER reject_fixture_reply BEFORE INSERT ON messages WHEN NEW.role='assistant' BEGIN SELECT RAISE(ABORT,'fixture publication failure'); END");}
+  async function close(){if(closed)return;closed=true;epoch++;try{db.close();await adapter.close();}finally{if(rootOK())rmSync(root,{recursive:true,force:true});}}
+  return Object.freeze({owner,reader,scope,refresh,prepare,decide,claim,reopen,history,recover,failPublication,close});
+}

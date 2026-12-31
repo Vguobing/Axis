@@ -416,3 +416,5 @@
 - 2026-12-31 16:12 CST：用户本人在独立真实 Release 合成 QA 发送一次、固定回执及设置正常无闪退；实际临时 DB modelCalls=0。用户授权本机开发版升级，精确原主机正常停止且空闲完成后，已备份并替换 Dock 安装包为 v0.0.0128 / ac19566 local-development Release，父子版本一致，strict/deep及主文件hash核验。未启动或改数据，正式公开发布与真实模型仍待验；下一新交付版本0129。真实现状见 VERSION-LEDGER、HANDOFF、work-log。
 
 - 2026-12-31 16:13 CST：本地开发源从已实际交付用户的0128递增下一候选0129。响应用户真实模型需求，新增 Ollama 隔离合成本机对话 adapter、11项实际回环 fixture PASS，production硬拒；未真实运行模型、未读权重/账户。仍需独立可信 daemon/持久 journal/UI/真实明确测试。用户 Dock 实装仍0128。
+
+- 2026-12-31 17:02 CST：开发0129，Ollama 实机签名与官方版本核验；根合成 runtime、adapter、journal及版本25项，UI14项通过/analyze0。真实模型服务和账户未启，production拒绝，签名不代表网络隔离。明确下一实际端到端验收及需集中用户确认的信任范围，详 LOCAL-OLLAMA-CHAT、工作日志和 HANDOFF。实际 Dock 0128保持，今天不测试实体手机。

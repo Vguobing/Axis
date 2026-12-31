@@ -141,6 +141,19 @@ void main() {
       expect(api.calls, ['status', 'refresh']);
       expect(find.text('alpha:7b'), findsOneWidget);
       expect(find.text('剩余额度：未知'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('axis-local-chat-unavailable')),
+        findsOneWidget,
+      );
+      expect(find.text('模型对话尚未接入'), findsOneWidget);
+      expect(find.textContaining('暂不可选'), findsWidgets);
+      expect(
+        find.ancestor(
+          of: find.text('alpha:7b'),
+          matching: find.byType(TextButton),
+        ),
+        findsNothing,
+      );
       await tester.pump(const Duration(seconds: 4));
       expect(api.calls, ['status', 'refresh']);
       await tester.pumpWidget(const SizedBox());
@@ -250,6 +263,19 @@ void main() {
         );
         expect(gear.hitTestable(), findsOneWidget);
         expect(tester.getRect(gear).left, lessThan(tester.getRect(chip).left));
+        expect(
+          find.ancestor(
+            of: chip,
+            matching: find.byWidgetPredicate(
+              (w) =>
+                  w is Tooltip &&
+                  (w.message ?? '').contains(
+                    english ? 'Chat not connected' : '对话未接入',
+                  ),
+            ),
+          ),
+          findsOneWidget,
+        );
         await shot(tester, key, 'bar-${theme.name}');
         await tester.tap(chip);
         await tester.pumpAndSettle();

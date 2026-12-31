@@ -197,9 +197,23 @@ class LocalModelStatusBar extends StatelessWidget {
                       )
                     else ...[
                       Text(
+                        tr('Ollama · 本机模型目录', 'Ollama · Local model catalogue'),
+                        style: Theme.of(inner).textTheme.bodySmall
+                            ?.copyWith(color: scheme.onSurfaceVariant),
+                      ),
+                      const SizedBox(height: 12),
+                      // The current capability only reads a catalogue. A fresh
+                      // candidate must never look like a selectable chat model.
+                      Text(
+                        tr('模型对话尚未接入', 'Model chat not connected'),
+                        key: const ValueKey('axis-local-chat-unavailable'),
+                        style: Theme.of(inner).textTheme.titleSmall,
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
                         tr(
-                          '目录观察 · Ollama 本机接口',
-                          'Catalogue · local Ollama endpoint',
+                          '可先读取本机目录。当前不能选择模型、生成回复或查询实际额度。',
+                          'Read the local catalogue first. Model selection, replies and actual quota queries are not available.',
                         ),
                         style: Theme.of(inner).textTheme.bodySmall
                             ?.copyWith(color: scheme.onSurfaceVariant),
@@ -307,7 +321,7 @@ class LocalModelStatusBar extends StatelessWidget {
                                         ),
                                         const SizedBox(height: 3),
                                         Text(
-                                          '${_size(model.sizeBytes)}  ·  ${tr('GGUF 目录候选 · 未测试', 'GGUF catalogue candidate · Not tested')}',
+                                          '${_size(model.sizeBytes)}  ·  ${tr('GGUF 候选 · 未测试 · 暂不可选', 'GGUF candidate · Untested · Not selectable')}',
                                           style: Theme.of(inner)
                                               .textTheme
                                               .bodySmall
@@ -326,8 +340,8 @@ class LocalModelStatusBar extends StatelessWidget {
                                 ),
                                 child: Text(
                                   tr(
-                                    '目录不证明已安装权重、模型可运行或账户已登录。没有外部账户、余额或推理用量证据。',
-                                    'Catalogue does not prove installed weights, runnable models or signed-in accounts. No external account, balance or inference usage evidence.',
+                                    '目录记录不代表模型可运行，也不代表账户已登录或额度可查。',
+                                    'Catalogue entries do not prove runnable models, signed-in accounts or available quota.',
                                   ),
                                   style: Theme.of(inner).textTheme.bodySmall
                                       ?.copyWith(
