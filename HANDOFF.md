@@ -10,6 +10,14 @@
 - **原生 UI 验收失败，不能声称完整工作台已接通**：集成测试进程 exit 79，未完成；build 成功，但 Flutter run 报 foreground warning。独立 QA 崩溃记录确认主线程 SIGABRT，NSObject doesNotRecognizeSelector / AccessibilityBridgeMac::MacOSEventsFromAXEvent，未证实回复显示和刷新。不得重复上述已实际执行的逻辑请求。先以离线 fixture 或独立只读回执路径定位 AX 崩溃、验证原生显示，再进行新的受控测试，保留可访问性；不修改生产数据、安装或手机，也不声称 SDK 问题已全面修复。
 - 下一步：专责 UI Agent 查明 crash 的最小复现与修复，根独立审查新源码与测试，继续接正式会话和可见模型选择。现有授权仅普通本机模型测试；真实云供应商登录由所有者本人集中处理。手机 1 月 1 日再调试。
 
+
+## 2026-12-31 18:35 CST：原生预览 AX 修正与正式工作台接入路线
+
+- UI 专责仅在独立预览改动：历史文字从 SelectableText 改为普通可访问 Text；发送前后保持 composer 可编辑 AX role 稳定，用冻结输入 formatter、原请求记录、发送门控而非反复切换 readOnly/disabled。无禁用系统/Flutter AX、无生产入口改动。三项离线回归及静态分析通过。
+- 两轮无真实模型、无主机、无用户数据的独立合成 Flutter macOS QA：第一轮完成 65 秒原生语义渲染及主体断言，收尾因 SemanticsHandle 未及时释放失败；修复清理后二轮 180 秒超时，LiveTestWidgetsFlutterBinding.postTest !expectingFrame 断言。两轮没有新 AX 崩溃报告；共同出现 foreground warning。故原生 QA 仍 FAIL，并非证明崩溃已修复。仅保存最小修正、受控 fixture 与真实失败证据，不进入正式产品或新装机。此前实际本机回答及 SQLite reopen PASS 继续有效，不重复原请求。
+- 下一步以真实正式工作台为核心，而非继续增加独立演练：先正常 UI 原生合成复验与帧交付诊断；必要时对已完成私有 QA 记录做严格只读回放，不启真实模型；新实际测试须新问题、独立一次请求。
+- 正式路线（独立审查）：① 从单次 QA runtime 抽出新的受控本机多轮候选 adapter/controller，保留 no-cloud、签名/模型摘要、每请求独立 ticket、有限资源、超时/退出；不得把 QA 的 productionAllowed:false 直接改真。② 正式候选的唯一 Workbench SQLite journal：用户消息+burn 原子提交，回复+来源+事件+receipt 原子提交；审计迁移、备份、旧版兼容、远端 schema，私有 v8 不迁进正式库。现有 admin/session/project/model 实际授权，危险工具另审批。③ 复用正常 desktop composer、模型 picker、历史、provider usage；catalog 观察不代表可选；本机无额度显示未知。服务接口立即 accepted/pending、异步 refresh/recovery，不能等待 120 秒或 unknown 自动重试；先不开放远端真实写。④ 全新隔离正式候选正常 UI 实际至少两条不同 prompt、重连/重复 key/重启只执行一次、分页/来源一致、退出清理、旧库备份回滚；之后才考虑本机安装与逐家云登录、额度。所有真实登录由用户本人，手机明日集中。详主机、客户端相应源码，不因预览成功伪称正式接入。
+
 ## 1. 产品是什么、做到什么才算完成
 
 天枢是一个个人 AI 指挥台：Mac 上选择真实项目与模型并工作，手机查看同一权威会话，在外出不同网络时继续、明确审批；支持合法的多模型/账号及可验证用量、任务编排、工具连接、可维护的公开产品。**第零要求好看**：设计向 Orca/Gravitas 的清晰和灵活体验学习，以中文友好、原生快捷键、稳定布局为准。无证据不显示虚假额度，不把测试或演练伪装成真实 AI。所有权以主机为准，客户端不直接执行。
