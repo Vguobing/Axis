@@ -132,3 +132,5 @@
 - 20:40 便携新运行目录元数据分类28/28合成独立过，正式trust absent拒绝，不能自动创建/领用旧库；未来同一Node HMAC/SQLite锁复查和明确owner consent为实际启动门。
 
 - 20:47 bf82405完整verify 889 Node+Dart+10 Python PASS、42原生专项、6明示skip；便携同锁准入及官方签名Node24实际独立8/8通过，生产attestation未配置，不启真实库、不迁移。
+
+- 20:53 固定672d87a全量895 Node+Dart+Python10 PASS、42原生专项、6明示skip；新版MCP2026-07-28合成child实际stdio discovery/list 5/5通过，默认2PASS/3新手动opt-in skip，不调用工具/用户服务器。

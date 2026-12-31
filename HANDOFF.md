@@ -1,15 +1,15 @@
 # 天枢 Axis · 接手入口（持续更新）
 
-**最近补充独立验收快照：2026-12-31 20:47 CST。** 当前分支 main；以下最新补充优先于后面的历史状态表（用 `git log -1` 确认实际版本）。公开开发预览标签为 `v0.0.0001`，并非正式产品发行。本文只是快照和阅读索引，不替代 Git、测试或真实设备证据；后续更新本页时用最新确认事实替换状态表，历史只追加到工作日志。
+**最近补充独立验收快照：2026-12-31 20:53 CST。** 当前分支 main；以下最新补充优先于后面的历史状态表（用 `git log -1` 确认实际版本）。公开开发预览标签为 `v0.0.0001`，并非正式产品发行。本文只是快照和阅读索引，不替代 Git、测试或真实设备证据；后续更新本页时用最新确认事实替换状态表，历史只追加到工作日志。
 
-## 接手先看：当前可操作状态（2026-12-31 20:47 CST）
+## 接手先看：当前可操作状态（2026-12-31 20:53 CST）
 
 | 事项 | 当前事实与下一关 |
 |---|---|
 | 安装和源码 | 实装 **0128** / ac19566；开发 0129，已通过的普通候选真实数据路径不在默认安装入口，不能称已升级。公开 main 已批准再同步26次为 2b32327，MIT已在GitHub识别；本地更新用 Git 检查，后续明确确认同步范围，不将私有 profile/模型/安装包一并推送。 |
 | 模型真实执行 | 独立 Qwen 0.5B 多轮（蓝星）实测上下文正确；普通 macOS Release 候选 UI（秋叶）两轮真实原文、回执、失回执恢复、刷新、断开重连及 SQLite 重开均通过，但轻量模型语义测试两问未命中。 |
 | 跨进程恢复 | 新私有 v9 profile 实际两个独立 Node 进程，原会话、历史、旧回执、token/journal身份不变，新 instance，modelCalls仍1；正常退出恢复 PASS。SIGKILL 未知不重复为独立合成通过，非真实推理崩溃；暂不承诺临时目录跨 reboot 保存。 |
-| UI/UX 与设置 | 普通工作台候选可见真实 Qwen 来源，正常 demo 不受影响；新增模型与服务设置，只读真实目录/候选状态；未测试不可选、额度未知、未启用的操作不造假按钮。专责26/widget及根后端15项通过；独立实看合成截图后的普通输入区与设置进一步精简，79专项pass。固定 df120f6 全量873普通PASS、3已知SKIP、38原生专项，exit0；固定候选双端实编译均exit0；Mac未嵌主机、iOS无签名，非安装。bf82405全量889 Node+Dart PASS、Python10、42原生专项；官方便携Node24.24.0实际独立host生命周期和只读固定21模块暂存输入均通过，正式包未制作。 |
+| UI/UX 与设置 | 普通工作台候选可见真实 Qwen 来源，正常 demo 不受影响；新增模型与服务设置，只读真实目录/候选状态；未测试不可选、额度未知、未启用的操作不造假按钮。专责26/widget及根后端15项通过；独立实看合成截图后的普通输入区与设置进一步精简，79专项pass。固定 df120f6 全量873普通PASS、3已知SKIP、38原生专项，exit0；固定候选双端实编译均exit0；Mac未嵌主机、iOS无签名，非安装。672d87a全量895 Node+Dart PASS、Python10、42原生专项；官方便携Node24.24.0实际独立host生命周期和只读固定21模块暂存输入均通过，正式包未制作。 |
 | 正式发布阻塞 | AX root=false / 原生树门 FAIL，不声称 VoiceOver 或崩溃已修。OS 出口、同UID peer/runner隔离、稳定的真实模型文件注册与管理、正式 DB 备份迁移/跨进程真实异常、实际用户安装、供应商账号/额度、iPhone真实远程等尚未完成。 |
 | 下一步 | 固定0.5B已实际注册、启停/重启同profile通过；已发现本机7B更强候选，独立源代码资源门、真实未运行；原生只读grant、wire、peer seal、合成FD已验证；下一步真实签名受信FD桥与统一 managed host/runtime（不可借HTTP传路径） →普通设置真实启停/选定模型→正式实例/数据库迁移和用户验收。先做纵向真实闭环，不重复旧测试问题、不增加无关演练。 |
 | 用户配合 | 常规本机模型测试已获授权，可自行完成；云模型账号用户亲自登录，不使用 Work/Codex 或付费兜底。手机今日已拔线，明天仅已准备好再集中请连接；各家账户路线见 [官方授权与额度](docs/PROVIDER-LOGIN-PRODUCT-PLAN.md)。 |
@@ -342,3 +342,10 @@
 - 新 `portable_runtime_admission.mjs` 与 `lifecycle.mjs` additive真实 `BEGIN EXCLUSIVE` lock WeakMap witness：核当前canonical root/lock dev+ino、active `db.isTransaction`、release同步失效，不新建平行的锁/改变旧生命周期。native attestation absent生产无参数硬拒，scope/lease仅内部合成fixture。prepared仅显式一次opaque synthetic lease+本次真实锁、库空（不初始化/写token/DB或重派）；bound核canonical marker与UID/dev/ino、token nofollow canonical base64url32字节和原runtimeIdentity HMAC、同锁实际 SQLite readOnly URI immutable/query_only、v2/v3固定schema fingerprint+真实journalId+quick_check，任意WAL/SHM/journal先recovery-required不打开/删除，不迁移旧0/1/缺项/未知。真正用户授权+签名native同行前不能把fixture打进生产闭包。
 - 专责Node26 6/6新专项+23旧合计29/29 pass，根独立admission及host-lifecycle 12/12 pass；真实官方24.24.0 ARM64签名副本、固定源+3精确修改、全新HOME/TMP实际SQLite3.54.1，8/8（6admission、2真实生命周期）exit0，同两版schema指纹，immutable无sidecar/DB与token/marker SHA不变，跨进程锁/SIGKILL及已有host stop实测；清理仅自有fixture，无进程、原件0400和hash不变、副本恢复0400。不是实际生产用户DB或最终签名包验收。
 - 生产仍须 signed native resolver/peer与明确新库owner consent，现有唯一Node锁内再核真实身份/版本后才可初始化/启动；避免拷贝旧库、自动恢复未知、同UID外部writer欺骗，正式库大小/完整性检查资源边界需依实际设计补足。新模块未接server/manager/正式包装，无真实账户/推理/手机。
+
+## 2026-12-31 20:53 CST：首条真实现代 MCP stdio 只读工具发现
+
+- 固定672d87a 全量独立verify exit0：Node483总计477 PASS/6明示SKIP/0FAIL，Flutter418 PASS/analyze0，Python10 PASS、42原生专项PASS，895 Node+Dart +10 Python普通PASS。
+- 核查官方 [MCP 2026-07-28 changelog](https://modelcontextprotocol.io/specification/2026-07-28/changelog)／[Basic protocol](https://modelcontextprotocol.io/specification/2026-07-28/basic)／[Tools](https://modelcontextprotocol.io/specification/2026-07-28/server/tools)：新版现代协议用 `server/discover`、每请求 `_meta` version/capabilities，旧2025-11-25握手不自动降级。新 `mcp_discovery_candidate.mjs` 固定当前本机开发Node及libnode实际摘要（非正式portable签名/完整OS依赖验证）、固定合成源码、0700临时owner cwd、0600module、空env/shell=false、不接user command/path/credentials/network/模型/用户服务器。一次owner scope/TTL，真实 stdio discovery+两页tools/list（空cursor合法），固定安全名称/execute:false；不返回description/instructions/raw结果、不启 tools/call 或授予工具执行权、不缓存。
+- 专责与根各默认离线2PASS/3明确真实opt-in skip；实际 `AXIS_RUN_REAL_MCP_FIXTURE=1 node --test tests/mcp_discovery_candidate.test.mjs` 5/5 PASS，根exit0约10.75s。18种枚举故障、重复键/ID/name/cursor、版本/能力扩张/server发起roots/sampling/elicitation/tools/call、恶意schema、超限/partial/timeout、撤销前/执行中均拒、无重发；真实child close与私有文件清理确认，未知退出不强行清理。
+- 仅真实进程验证合成server的目录发现，不是泛用MCP客户端/生产权限/连接器或现有用户MCP；下一关可信owner注册实际服务器及独立审批/OS sandbox/受信scope、适配旧协议显式路由。
