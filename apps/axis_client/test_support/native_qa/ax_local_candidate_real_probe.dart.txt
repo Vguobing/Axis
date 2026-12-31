@@ -1,0 +1,472 @@
+// Private real-workbench QA entrypoint. Copy as lib/ax_local_candidate_real_probe.dart
+// into a new disposable checkout only. Never use as installed app entrypoint.
+// Exactly two owner-approved new prompts; no fallback/retry, account, or tool.
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/semantics.dart';
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+
+import 'axis_api.dart';
+import 'axis_theme.dart';
+import 'local_workbench_candidate.dart';
+import 'main.dart' as product;
+import 'message_content.dart';
+import 'outbox.dart';
+import 'workbench.dart';
+
+const questions = ['请记住代号秋叶，只回复收到。', '刚才约定的代号是什么？'];
+const _qa = MethodChannel('axis/qa-ax');
+final _started = DateTime.now();
+final _deadline = _started.add(const Duration(seconds: 90));
+String _stage = 'preflight';
+int _nativeUpdates = 0, _nativePhases = 0;
+bool _axGate = true;
+
+Future<void> phase(String value) async {
+  stdout.writeln('REAL_CANDIDATE_UI $value');
+  await stdout.flush();
+}
+
+Future<void> wait([int ms = 200]) =>
+    Future<void>.delayed(Duration(milliseconds: ms));
+
+void require(bool condition) {
+  if (!condition) throw StateError('QA gate failed');
+}
+
+Duration remaining() {
+  final left = _deadline.difference(DateTime.now());
+  if (left <= Duration.zero) throw TimeoutException('QA deadline');
+  return left;
+}
+
+Future<void> until(bool Function() condition, {int seconds = 20}) async {
+  final cap = DateTime.now().add(Duration(seconds: seconds));
+  while (!condition()) {
+    if (DateTime.now().isAfter(cap)) throw TimeoutException('QA stage');
+    remaining();
+    await wait(120);
+  }
+}
+
+/// Count native update returns independently of the real UI outcome. An AX
+/// failure is separately reported; never repeat a real question to retry AX.
+Future<void> axPhase(String name, {bool requireRoot = true}) async {
+  _nativePhases++;
+  var enabled = false, observer = false, attached = false, platform = false;
+  var count = -1;
+  try {
+    await _qa
+        .invokeMapMethod<String, dynamic>('ensure')
+        .timeout(const Duration(seconds: 2));
+    await wait(180);
+    final info = await _qa
+        .invokeMapMethod<String, dynamic>('check')
+        .timeout(const Duration(seconds: 2));
+    enabled = info?['enabled'] == true;
+    observer = info?['observer'] == true;
+    attached = info?['root'] == true;
+    platform = WidgetsBinding.instance.platformDispatcher.semanticsEnabled;
+    count = info?['updates'] is int ? info!['updates'] as int : -1;
+  } catch (_) {
+    /* separate AX evidence; no model retry */
+  }
+  final stageOk =
+      enabled &&
+      observer &&
+      platform &&
+      count >= _nativeUpdates &&
+      (!requireRoot || attached);
+  _axGate = _axGate && stageOk;
+  if (count >= _nativeUpdates) _nativeUpdates = count;
+  await phase(
+    'AX stage=$name enabled=$enabled observer=$observer root=$attached platform=$platform updates=$count gate=$stageOk',
+  );
+}
+
+class _MemoryOutbox implements OutboxStore {
+  final Map<String, OutboxEntry> records = {};
+  int writes = 0, removals = 0;
+  @override
+  Future<List<OutboxEntry>> list() async => records.values.toList();
+  @override
+  Future<void> put(OutboxEntry entry) async {
+    final old = records[entry.requestId];
+    if (old != null && old != entry) throw StateError('QA metadata conflict');
+    records[entry.requestId] = entry;
+    writes++;
+  }
+
+  @override
+  Future<void> remove(OutboxEntry entry) async {
+    if (records[entry.requestId] != entry) {
+      throw StateError('QA metadata scope');
+    }
+    records.remove(entry.requestId);
+    removals++;
+  }
+}
+
+class _Counters {
+  int postInvocations = 0, lookups = 0, stateReads = 0;
+  bool injectedLostReceipt = false;
+}
+
+/// All wire requests are the actual AxisApi implementation. Only a private
+/// second response is discarded after super returned, to prove normal
+/// read-only recovery. This injection is not a real network outage.
+class _RealApi extends AxisApi {
+  _RealApi(super.address, this.counters, this.store, this.expectedJournal);
+  final _Counters counters;
+  final _MemoryOutbox store;
+  final String expectedJournal;
+  @override
+  Future<CandidateReceipt> candidateSubmit(
+    String session,
+    String body,
+    String key,
+  ) async {
+    final next = counters.postInvocations;
+    require(next < questions.length && body == questions[next]);
+    require(verifiedJournalId == expectedJournal && localCandidateAvailable);
+    final saved = store.records[key];
+    require(
+      saved != null &&
+          saved.scope.journalId == expectedJournal &&
+          saved.target == session &&
+          saved.digest == outboxPayloadDigest(body),
+    );
+    counters.postInvocations++;
+    await phase('DISPATCH number=${counters.postInvocations} durable=true');
+    final receipt = await super.candidateSubmit(session, body, key);
+    await phase(
+      'WIRE_RECEIPT number=${counters.postInvocations} pending=${receipt.state == 'pending'} committed=${receipt.state == 'committed'}',
+    );
+    if (counters.postInvocations == 2) {
+      counters.injectedLostReceipt = true;
+      await phase('INJECTED_CLIENT_RECEIPT_LOSS number=2 once=true');
+      throw StateError('QA intentionally discarded the returned receipt');
+    }
+    return receipt;
+  }
+
+  @override
+  Future<CandidateReceipt> candidateLookup(
+    String session,
+    String key,
+    String digest,
+  ) {
+    counters.lookups++;
+    return super.candidateLookup(session, key, digest);
+  }
+
+  @override
+  Future<Json> candidateState(String? session) {
+    counters.stateReads++;
+    return super.candidateState(session);
+  }
+}
+
+State<AxisWorkbench>? findWorkbench(Element root) {
+  State<AxisWorkbench>? found;
+  void walk(Element node) {
+    if (node is StatefulElement && node.widget is AxisWorkbench) {
+      found = node.state as State<AxisWorkbench>;
+    } else {
+      node.visitChildren(walk);
+    }
+  }
+
+  walk(root);
+  return found;
+}
+
+class _Rendered {
+  final Map<String, String> sources = {};
+  int modelLabels = 0;
+  void capture(Element root) {
+    var labels = 0;
+    void walk(Element node) {
+      final widget = node.widget;
+      if (widget is MessageContent) {
+        sources[widget.messageId] = widget.document.source;
+      }
+      if (widget is Text && widget.data == 'Qwen · 本机生成') labels++;
+      node.visitChildren(walk);
+    }
+
+    walk(root);
+    if (labels > modelLabels) modelLabels = labels;
+  }
+}
+
+/// Scroll the existing ordinary workbench (no alternative UI) as needed to
+/// observe exact MessageContent source in the actual instantiated widgets.
+Future<_Rendered> _renderEvidence(State<AxisWorkbench> bench) async {
+  final result = _Rendered();
+  final dynamic state = bench;
+  final ScrollController scroll = state.messageScroll;
+  if (scroll.hasClients && scroll.position.hasContentDimensions) {
+    scroll.jumpTo(scroll.position.minScrollExtent);
+    await wait(250);
+    result.capture(bench.context as Element);
+    if (scroll.hasClients) {
+      scroll.jumpTo(scroll.position.maxScrollExtent);
+      await wait(250);
+    }
+  }
+  result.capture(bench.context as Element);
+  return result;
+}
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  final semantics = SemanticsBinding.instance.ensureSemantics();
+  final counters = _Counters(), store = _MemoryOutbox();
+  final key = GlobalKey<State<product.AxisHome>>();
+  _RealApi? currentApi;
+  var uiPass = false;
+  try {
+    require(Platform.isMacOS);
+    final env = Platform.environment;
+    final origin = env['AXIS_WORKBENCH_CANDIDATE_ORIGIN'] ?? '';
+    final token = env['AXIS_WORKBENCH_CANDIDATE_TOKEN'] ?? '';
+    final journal = env['AXIS_WORKBENCH_CANDIDATE_JOURNAL_ID'] ?? '';
+    final uri = Uri.tryParse(origin);
+    require(
+      uri != null &&
+          uri.scheme == 'http' &&
+          uri.host == '127.0.0.1' &&
+          uri.port >= 1024 &&
+          uri.port <= 65535 &&
+          uri.userInfo.isEmpty &&
+          !uri.hasQuery &&
+          !uri.hasFragment &&
+          (uri.path.isEmpty || uri.path == '/'),
+    );
+    require(
+      RegExp(r'^[A-Za-z0-9_-]{43}$').hasMatch(token) &&
+          RegExp(r'^[0-9a-f]{64}$').hasMatch(journal),
+    );
+    await phase('PREFLIGHT private_scope=true model_posts=0');
+    runApp(
+      MaterialApp(
+        theme: AxisTheme.create(Brightness.dark),
+        home: product.AxisHome(
+          key: key,
+          english: false,
+          integratedMacChrome: true,
+          mode: ThemeMode.dark,
+          onLanguage: (_) {},
+          onTheme: (_) {},
+          apiFactory: (address) {
+            require(
+              Uri.parse(address).origin == uri!.origin && address == origin,
+            );
+            final api = _RealApi(origin, counters, store, journal);
+            currentApi = api;
+            return api;
+          },
+          useNativeCredential: true,
+          credentialProvider: (pairing) async {
+            require(!pairing);
+            return token;
+          },
+          outboxStore: store,
+          initialAddress: origin,
+          requireManagedHostProof: true,
+          autoLaunchLocalHost: false,
+          allowLocalWorkbenchCandidate: true,
+        ),
+      ),
+    );
+    await wait(900);
+    await axPhase('before-connect', requireRoot: false);
+    _stage = 'connect';
+    final dynamic home = key.currentState!;
+    await (home.connect() as Future<void>).timeout(remaining());
+    await until(() => findWorkbench(key.currentContext! as Element) != null);
+    CandidateWorkbenchState local() {
+      final current = home.candidateState;
+      require(
+        current is CandidateWorkbenchState &&
+            currentApi?.verifiedJournalId == journal &&
+            currentApi?.localCandidateAvailable == true,
+      );
+      return current as CandidateWorkbenchState;
+    }
+
+    final initial = local();
+    require(
+      initial.state == 'ready' &&
+          initial.canSend &&
+          initial.messages.isEmpty &&
+          initial.provenance.isEmpty &&
+          store.records.isEmpty &&
+          counters.postInvocations == 0,
+    );
+    await phase(
+      'CONNECTED proof=true journal_match=true ready=true empty=true',
+    );
+    await axPhase('connected');
+    var bench = findWorkbench(key.currentContext! as Element)!;
+    final persisted = <Map<String, String>>[];
+    final semanticChecks = <bool>[];
+    for (var i = 0; i < questions.length; i++) {
+      _stage = 'send-${i + 1}';
+      final before = local();
+      require(
+        before.canSend &&
+            before.provenance.length == i &&
+            store.records.isEmpty &&
+            counters.postInvocations == i,
+      );
+      final dynamic state = bench;
+      state.composerFocus.requestFocus();
+      state.composer.text = questions[i];
+      await wait(300);
+      await axPhase('composer-edit-${i + 1}');
+      // Exactly one call to the ordinary composer. Its recovery is read-only.
+      await (state.send() as Future<void>).timeout(remaining());
+      await phase(
+        'AFTER_SEND number=${i + 1} original_retained=${store.records.isNotEmpty} posts=${counters.postInvocations}',
+      );
+      await axPhase('sent-${i + 1}');
+      _stage = 'confirmed-${i + 1}';
+      await until(() {
+        final v = home.candidateState;
+        return v is CandidateWorkbenchState &&
+            v.provenance.length == i + 1 &&
+            store.records.isEmpty &&
+            state.composer.text == '';
+      }, seconds: 30);
+      final confirmed = local();
+      require(
+        confirmed.messages.length == (i + 1) * 2 &&
+            counters.postInvocations == i + 1 &&
+            store.removals == i + 1,
+      );
+      final user = confirmed.messages[i * 2],
+          reply = confirmed.messages[i * 2 + 1],
+          proof = confirmed.provenance[i];
+      require(
+        user['body'] == questions[i] &&
+            proof['messageId'] == reply['id'] &&
+            proof['modelId'] == candidateModel &&
+            proof['modelDigest'] == candidateDigest &&
+            proof['source'] == 'local_ollama',
+      );
+      final source = await _renderEvidence(bench);
+      final renderedUser = source.sources[user['id']] == user['body'];
+      final renderedReply = source.sources[reply['id']] == reply['body'];
+      final modelLabel = source.modelLabels > 0;
+      final semanticAnswer = (reply['body'] as String).contains(
+        i == 0 ? '收到' : '秋叶',
+      );
+      await phase(
+        'TURN number=${i + 1} user_render=$renderedUser reply_render=$renderedReply qwen_label=$modelLabel semantic_answer=$semanticAnswer receipt_confirmed=true outbox_empty=true posts=${counters.postInvocations} lookups=${counters.lookups}',
+      );
+      semanticChecks.add(semanticAnswer);
+      require(renderedUser && renderedReply && modelLabel);
+      persisted.add({
+        'userId': user['id'] as String,
+        'userBody': user['body'] as String,
+        'replyId': reply['id'] as String,
+        'replyBody': reply['body'] as String,
+        'requestId': proof['requestId'] as String,
+        'outputDigest': proof['outputDigest'] as String,
+      });
+      await axPhase('confirmed-${i + 1}');
+    }
+    // Read-only re-fetch and reconnect. Never submit a third question.
+    Future<void> checkReadback(String name) async {
+      final v = local();
+      final rendered = await _renderEvidence(bench);
+      final stable =
+          v.messages.length == 4 &&
+          v.provenance.length == 2 &&
+          persisted.every((pair) {
+            final user = v.messages.where(
+              (m) => m['id'] == pair['userId'] && m['body'] == pair['userBody'],
+            );
+            final reply = v.messages.where(
+              (m) =>
+                  m['id'] == pair['replyId'] && m['body'] == pair['replyBody'],
+            );
+            return user.length == 1 &&
+                reply.length == 1 &&
+                v.provenance.any(
+                  (p) =>
+                      p['messageId'] == pair['replyId'] &&
+                      p['requestId'] == pair['requestId'] &&
+                      p['outputDigest'] == pair['outputDigest'],
+                ) &&
+                rendered.sources[pair['userId']] == pair['userBody'] &&
+                rendered.sources[pair['replyId']] == pair['replyBody'];
+          });
+      await phase(
+        'READBACK stage=$name same_ids_digest_and_render=$stable qwen_label=${rendered.modelLabels > 0} posts=${counters.postInvocations} outbox_empty=${store.records.isEmpty}',
+      );
+      require(
+        stable &&
+            rendered.modelLabels > 0 &&
+            counters.postInvocations == 2 &&
+            store.records.isEmpty,
+      );
+    }
+
+    _stage = 'refresh';
+    await (home.refresh() as Future<void>).timeout(remaining());
+    await wait(350);
+    await checkReadback('refresh');
+    await axPhase('refresh');
+    _stage = 'reconnect';
+    home.disconnect();
+    await wait(350);
+    await (home.connect() as Future<void>).timeout(remaining());
+    await until(
+      () =>
+          findWorkbench(key.currentContext! as Element) != null &&
+          home.candidateState is CandidateWorkbenchState,
+    );
+    bench = findWorkbench(key.currentContext! as Element)!;
+    await checkReadback('reconnect');
+    await axPhase('reconnect');
+    require(
+      counters.postInvocations == 2 &&
+          counters.injectedLostReceipt &&
+          store.records.isEmpty &&
+          store.removals == 2,
+    );
+    uiPass = true;
+    await phase(
+      'UI_DATA_PATH_PASS turns=2 posts=2 recovered_second=true refresh=true reconnect=true state_reads=${counters.stateReads} lookups=${counters.lookups} outbox_removals=${store.removals}',
+    );
+    await phase(
+      'SEMANTIC_RESULT first_ack=${semanticChecks[0]} second_recall=${semanticChecks[1]}',
+    );
+    // Root may be absent in nonactivating app; this is not accessibility pass.
+    _stage = 'final-ax';
+    await axPhase('final');
+    final axPass = _axGate && _nativeUpdates > 0;
+    await phase(
+      'AX_GATE_${axPass ? 'PASS' : 'FAIL'} pass=$axPass updates=$_nativeUpdates phases=$_nativePhases',
+    );
+    await phase(
+      'FINAL ui_pass=true ax_pass=$axPass elapsed_ms=${DateTime.now().difference(_started).inMilliseconds}',
+    );
+    semantics.dispose();
+    exit(axPass ? 0 : 9);
+  } catch (error) {
+    await phase(
+      'FAIL stage=$_stage type=${error.runtimeType} ui_pass=$uiPass posts=${counters.postInvocations} reads=${counters.stateReads} lookups=${counters.lookups} residual=${store.records.length}',
+    );
+    await phase(
+      'AX_GATE_FAIL pass=false updates=$_nativeUpdates phases=$_nativePhases',
+    );
+    semantics.dispose();
+    exit(7);
+  }
+}

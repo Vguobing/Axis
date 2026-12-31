@@ -55,3 +55,12 @@ python3 -B scripts/ollama-real-once-qa.py --model-file "$APPROVED_GGUF" --execut
 - 独立审查未见确认 P0；P1 两项（真实回复误用系统回执/缩写、确定发送前失败造成输入冻结）已修。真实回复明确 Qwen · 本机生成且保持原文；确定尚未提交且回读 outbox 无残留允许编辑，未知/有残留保留原意图。针对候选及原 demo 18 项通过，7文件 analyze clean（独立专责结果）。
 - 独立非激活 LSUIElement 合成 Release（无 host、模型、网络或用户数据，AX 保持 enabled）在普通工作台完成两轮合成消息编辑/提交/读回，活跃73.2秒、33阶段、原生 updateSemantics 返回计数0→40、无新 SIGABRT；但 AX root=false、AXTree 报错、最终 exit7，故**原生无障碍门仍 FAIL**。后续仅解析严格性/测试增强的源码离线复验通过，未据此重建原生证据。正式安装不变。
 - 下一步在独立非激活 Release 普通 UI 与实际已批准本机模型一次性执行新的两问，验证 UI 渲染真实原文、异步回执与只读重新连接；若失败保留真实结果，不重复。AX tree/VoiceOver 作为独立发布阻塞，不因聊天工作而宣称修复；无真实账户或手机操作。
+
+## 2026-12-31 18:59 CST：普通工作台真实本机 UI 数据闭环通过，独立 AX 门未过
+
+- 固定源码 59444ac，独立非激活 macOS Release QA（独立唯一 bundle、严格签名、app-sandbox+network.client 两项权限，实包摘要与构建模板双核验）；未安装/启动正式 Axis.app。用户已授权本机非隐私正常测试，实际临时 private candidate host、固定本机 Qwen 0.5B、官方禁云、独立新 v9 journal。令牌仅临时环境变量，未写入源码/日志/安装包。第一次 preflight 因抄写模板 SHA 不一致直接停止，未调用模型；独立 cmp 证明模板与构建副本一致，才开始真正测试。
+- **真实普通工作台 UI_DATA_PATH_PASS**：两条不同逻辑问题（秋叶记忆、询问代号）各一次真实 POST；认证与 journal proof，两个用户输入与实际模型回复 MessageContent 原文、Qwen · 本机生成标签、确认回执和 outbox 清空均 true；第二次在真实 POST 返回后人为丢弃客户端回执（模拟，不是真实断网），仅通过 GET/lookup 确认；刷新和断开/重新连接均同 IDs、正文、输出摘要及渲染，posts 恒2、stateReads8、lookups5、outboxRemovals2。实测UI 10.069秒。
+- 主机/数据库：实际关闭重开 audit persisted=true，completed、modelCalls/users/assistants/dispatches/completions 各2，tokens3/2、来源 local_ollama。关闭后的独立 immutable 只读 SQLite integrity_check=ok，重算每轮 input/output/context hash 均匹配，context_count 1/3；原有 Ollama daemon 未被本测试修改。两问的语义要求均未命中（first_ack=false、second_recall=false），说明该 0.5B 模型回答质量不稳定；数据链的真实传递和持久正确不等于模型答案正确。不能重发旧请求。
+- **原生无障碍仍 FAIL**：实际 ui_pass=true、ax_pass=false、native exit9、wrapper exit2，AX启用/平台观察保持真，11阶段 native update-return 0→32，root=false；没有证明 VoiceOver、AXTree 完整性或真实用户环境无闪退。该结果与此前合成 73.2秒 exit7 是两个不同证据。正常用户 app 默认仍拒候选；已安装 0128 保持不动，0129 仍候选，不进行正式发版或云账号登录。
+- 独立固定 59444ac 全量 verify.log：Node 435 total 432 PASS /3明确 SKIP/0 FAIL，Flutter409 PASS，静态 analyze 0，34 个原生专项脚本均到达最后一个 QR 脚本（末尾输出PASS）；外层 zsh 将 status 作为只读变量导致包装器 exit1，未记录原 verify.sh 退出码。单独复验最后纯合成 QR 脚本 exit0，其他步骤由 verify.sh set-e 串行到达最后项得到证实；不把包装器1描述为代码测试失败或整个包装器0。实际手机/VoiceOver不在这批自动测试范围。
+- 下一步从已经跑通的正常界面真实能力抽出正式持久 runtime 配置、跨进程重启/退出、候选到正式库迁移备份（不直接打开用户数据），模型选择和能力/额度真实展示；AX专项独立修复与用户实际使用门槛，避免再以重复问答代替产品化。现有手机今日暂停，明天仅在构建/主机/联调条件准备好后集中请用户配合；登录各家模型本人处理。
