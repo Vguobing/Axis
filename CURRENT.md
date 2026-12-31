@@ -418,3 +418,5 @@
 - 2026-12-31 16:13 CST：本地开发源从已实际交付用户的0128递增下一候选0129。响应用户真实模型需求，新增 Ollama 隔离合成本机对话 adapter、11项实际回环 fixture PASS，production硬拒；未真实运行模型、未读权重/账户。仍需独立可信 daemon/持久 journal/UI/真实明确测试。用户 Dock 实装仍0128。
 
 - 2026-12-31 17:02 CST：开发0129，Ollama 实机签名与官方版本核验；根合成 runtime、adapter、journal及版本25项，UI14项通过/analyze0。真实模型服务和账户未启，production拒绝，签名不代表网络隔离。明确下一实际端到端验收及需集中用户确认的信任范围，详 LOCAL-OLLAMA-CHAT、工作日志和 HANDOFF。实际 Dock 0128保持，今天不测试实体手机。
+
+- 2026-12-31 18:15 CST：真实本机 Ollama Qwen2.5-Coder 0.5B 单次非私密 Git 问答独立通过，模型精确 SHA、official local-only、own loopback、临时 SQLite 完成记录重开均核验；73 token/stop，内容质量部分通过。未进正式工作台，OS级出口隔离未证，旧 daemon/实装0128未动。用户允许本机模型正常测试，外部各家账号本人登录；手册、执行清单与 QA 复盘同步，详 LOCAL-OLLAMA-REAL-QA。

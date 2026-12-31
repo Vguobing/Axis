@@ -115,3 +115,6 @@
 - 16:55 所有者肯定反审查并要求重新梳理。`docs/NEXT-DELIVERY-PLAN.md` 新增五个场景驱动验收、并行职责；0129 先本机真实模型端到端，UI/QA同步，明日手机独立集中，之后多模型工作台、工具协作、正式发行。后续不靠累计测试/提交次数自称完成，真实阻塞及时给具体替代或集中需所有者配合项。
 
 - 17:02 0129：真实 Ollama 0.40.26签名核验，新增 synthetic runtime3/journal6 与正式 API 契约 adapter15、版本1（根25/25）；底部/目录可用状态 UI 根14/14＋analyze0。真实 daemon 未启动、权重/账户未读，正式 factory 拒绝；NO_CLOUD 不等于 OS egress 隔离。下一关按 LOCAL-OLLAMA-CHAT.md 具体 local-only 独立运行环境与一次非私密 prompt/模型明确授权及单一权威记录，不继续堆重复无关 fixture。用户实际已安装0128，手机明日集中。
+
+- 18:15 **首次实际本机 AI 单轮独立问答成功**：用户明确授权，无云/外部账号/真实用户数据；经官方签名、local-only 启动日志、owned loopback、固定 491400064B GGUF SHA 的临时导入与 show FROM 校验，一次问 Git 真实输出73 token/stop，临时 SQLite burn→completed 重开一致；质量未严格一句话，正式 Axis 工作台未接、OS出口隔离未证，现有 daemon/实装0128原样。详 docs/LOCAL-OLLAMA-REAL-QA.md 与手动 QA 脚本；下一步正常 UI 的真实 provider capability 与唯一 journal。用户明确本机模型正常测试可以自主处理，云端各家登录由本人集中操作。
+- 现行执行总纲和协作交接已同步 docs/WORKING-MANUAL.md 第十一节，入口 NEXT-DELIVERY-PLAN，Git公开范围逐次核验，真实日志和许可边界留存。当前0129源码下一步是真实用户入口而非重复合成。
