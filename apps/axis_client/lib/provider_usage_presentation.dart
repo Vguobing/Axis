@@ -331,6 +331,12 @@ final class ConversationRoutePresentation {
         labelEn: fresh ? 'Local records' : 'Local records (unconfirmed)',
         synthetic: false,
       );
+  factory ConversationRoutePresentation.localCandidate({required bool fresh}) =>
+      ConversationRoutePresentation._(
+        labelZh: fresh ? 'Qwen · 0.5B · 本机' : 'Qwen · 本机（状态待核实）',
+        labelEn: fresh ? 'Qwen · 0.5B · Local' : 'Qwen · Local (unconfirmed)',
+        synthetic: false,
+      );
   factory ConversationRoutePresentation.fixtureAccount(
     ProviderUsageEntry entry,
   ) {

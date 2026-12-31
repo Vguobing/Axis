@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'axis_api.dart';
+import 'local_workbench_candidate.dart';
 import 'local_model_status.dart';
 import 'message_markup.dart';
 import 'message_content.dart';
@@ -59,6 +60,10 @@ class AxisWorkbench extends StatefulWidget {
     required this.busy,
     required this.admin,
     this.mutationsAllowed = true,
+    this.candidateMode = false,
+    this.candidateCanSend = false,
+    this.candidateState,
+    this.candidateSettledRequestId,
     this.integratedMacChrome = false,
     this.unconfirmedDecisionIds = const {},
     required this.deviceName,
@@ -88,6 +93,8 @@ class AxisWorkbench extends StatefulWidget {
   final Json data;
   final Set<String> unconfirmedDecisionIds;
   final bool english, fresh, busy, admin, mutationsAllowed;
+  final bool candidateMode, candidateCanSend;
+  final String? candidateState, candidateSettledRequestId;
   // True only when AppKit exposes the native traffic-light controls over
   // Flutter content rather than reserving a separate title bar.
   final bool integratedMacChrome;
@@ -727,7 +734,26 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
   bool localBusy = false;
   String tr(String zh, String en) => widget.english ? en : zh;
   bool get can => widget.fresh && !widget.busy && !localBusy;
-  bool get canMutate => can && widget.mutationsAllowed;
+  bool get canMutate => can && widget.mutationsAllowed && !widget.candidateMode;
+  bool get canSendMessage => widget.candidateMode
+      ? can && widget.candidateCanSend && unsent == null
+      : canMutate;
+  bool messageBodyValid(String body) => widget.candidateMode
+      ? candidatePromptValid(body)
+      : body.isNotEmpty && body.length <= 2000;
+  void settleCandidateMessage() {
+    final request = unsent?.binding;
+    if (!widget.candidateMode ||
+        request == null ||
+        request.key != widget.candidateSettledRequestId ||
+        draftSession != request.session) {
+      return;
+    }
+    if (composer.text.trim() == request.text) composer.clear();
+    unsent = null;
+    switchDraft();
+  }
+
   bool get canExportConversation =>
       widget.onExportConversation != null &&
       can &&
@@ -968,6 +994,7 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
   @override
   void didUpdateWidget(covariant AxisWorkbench oldWidget) {
     super.didUpdateWidget(oldWidget);
+    settleCandidateMessage();
     if (oldWidget.workspaceSettings != widget.workspaceSettings) {
       oldWidget.workspaceSettings?.detach(this);
       _attachWorkspaceSettings();
@@ -1171,7 +1198,48 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
     }
   }
 
+  Future<void> sendCandidate() async {
+    if (!canSendMessage ||
+        !showConversation ||
+        !sessionBindingMatches ||
+        pendingApproval != null ||
+        pendingCreate != null ||
+        unsent != null) {
+      return;
+    }
+    final body = composer.text.trim();
+    if (!messageBodyValid(body)) return;
+    final request = (session: selected!, text: body, key: newDecisionId());
+    final attempt = PendingMutation(request);
+    setState(() {
+      unsent = attempt;
+      localBusy = true;
+      draftSession = request.session;
+    });
+    // Candidate must not toggle native readOnly/focus semantics. Keep the
+    // editor stable and freeze submitted body through its input formatter.
+    final outcome = await mutationAttempt<bool>(
+      () => widget.onSend(request.session, request.text, request.key),
+    );
+    if (!mounted) return;
+    setState(() {
+      if (outcome.isConfirmed && outcome.value == true) {
+        if (composer.text.trim() == request.text) composer.clear();
+        unsent = null;
+        switchDraft();
+      } else if (unsent?.binding.key == request.key) {
+        unsent = attempt.resolve(outcome);
+      }
+      localBusy = false;
+    });
+    if (selected == request.session) followLatestAfterSend();
+  }
+
   Future<void> send() async {
+    if (widget.candidateMode) {
+      await sendCandidate();
+      return;
+    }
     if (!canMutate ||
         !showConversation ||
         !sessionBindingMatches ||
@@ -1824,6 +1892,9 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
   String bodyText(Json m) {
     final body = m['body'].toString();
     final role = m['role'];
+    // Candidate workbench has already validated all output provenance. Never
+    // apply demo-script display rewrites to genuine model-generated text.
+    if (widget.candidateMode) return body;
     if (role == 'assistant') {
       // Only these complete fixed scripts have a shorter display version.
       // No prefix matching, no editing the journal, no hiding arbitrary text.
@@ -1906,6 +1977,12 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
         ? tr('我 / 授权设备', 'You / paired device')
         : system
         ? tr('主机事件', 'Host event')
+        : (widget.candidateMode &&
+              role == 'assistant' &&
+              (widget.data['localCandidate']?['provenance'] as List? ?? []).any(
+                (p) => p is Json && p['messageId'] == m['id'],
+              ))
+        ? tr('Qwen · 本机生成', 'Qwen · Locally generated')
         : tr('系统回执', 'System receipt');
     final muted = type.labelSmall?.copyWith(color: colors.onSurfaceVariant);
     return Align(
@@ -2519,7 +2596,17 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
                             Padding(
                               padding: const EdgeInsets.only(bottom: 6),
                               child: Text(
-                                unsent!.wasUncertain
+                                widget.candidateMode
+                                    ? (widget.candidateState == 'pending'
+                                          ? tr(
+                                              '本机模型正在生成回复。',
+                                              'Local model is generating a reply.',
+                                            )
+                                          : tr(
+                                              '原请求待核实，只读取记录，不会重发。',
+                                              'Original request unconfirmed; read only, never resend.',
+                                            ))
+                                    : unsent!.wasUncertain
                                     ? tr(
                                         '上次请求结果未知，可同步后重试原请求。',
                                         'Previous result unknown. Refresh and retry the same request.',
@@ -2539,8 +2626,30 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
                             key: const ValueKey('composer'),
                             controller: composer,
                             focusNode: composerFocus,
-                            readOnly: _composerReadOnly,
-                            canRequestFocus: !_composerSendActive,
+                            readOnly: widget.candidateMode
+                                ? false
+                                : _composerReadOnly,
+                            canRequestFocus: widget.candidateMode
+                                ? true
+                                : !_composerSendActive,
+                            inputFormatters: widget.candidateMode
+                                ? [
+                                    TextInputFormatter.withFunction(
+                                      (oldValue, newValue) =>
+                                          unsent != null ||
+                                              widget.candidateState ==
+                                                  'pending' ||
+                                              widget.candidateState == 'unknown'
+                                          ? oldValue
+                                          : newValue,
+                                    ),
+                                    FilteringTextInputFormatter.deny(
+                                      RegExp(
+                                        r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069\ufeff]',
+                                      ),
+                                    ),
+                                  ]
+                                : null,
                             minLines: 1,
                             maxLines: compact
                                 ? 1
@@ -2592,7 +2701,12 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
     required bool desktop,
     required bool composerRoute,
   }) {
-    final hintText = desktop || widget.integratedMacChrome
+    final hintText = widget.candidateMode
+        ? tr(
+            'Cmd/Shift+Enter 发送 · Enter 换行 · 最多 512 字符',
+            'Cmd/Shift+Enter send · Enter newline · Max 512 characters',
+          )
+        : desktop || widget.integratedMacChrome
         ? (_supportsShiftSend
               ? tr(
                   'Cmd/Shift+Enter 发送 · Enter 换行 · 勿输入密钥',
@@ -2615,9 +2729,13 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               ConversationRouteBadge(
-                route: ConversationRoutePresentation.localDemo(
-                  fresh: widget.fresh,
-                ),
+                route: widget.candidateMode
+                    ? ConversationRoutePresentation.localCandidate(
+                        fresh: widget.fresh,
+                      )
+                    : ConversationRoutePresentation.localDemo(
+                        fresh: widget.fresh,
+                      ),
                 english: widget.english,
               ),
               const SizedBox(height: 3),
@@ -2662,7 +2780,9 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
       spacing: 7,
       runSpacing: 4,
       children: [
-        if (widget.admin && (!compact || pendingApproval != null))
+        if (!widget.candidateMode &&
+            widget.admin &&
+            (!compact || pendingApproval != null))
           approvalControl(short),
         ValueListenableBuilder<TextEditingValue>(
           valueListenable: composer,
@@ -2676,17 +2796,21 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
             child: FilledButton.icon(
               key: const ValueKey('send'),
               onPressed:
-                  canMutate &&
+                  canSendMessage &&
                       sessionBindingMatches &&
                       pendingApproval == null &&
                       pendingCreate == null &&
-                      (unsent != null || value.text.trim().isNotEmpty)
+                      (widget.candidateMode
+                          ? messageBodyValid(value.text.trim())
+                          : (unsent != null || value.text.trim().isNotEmpty))
                   ? send
                   : null,
               icon: const Icon(Icons.arrow_upward, size: 17),
               label: Text(
                 unsent != null
-                    ? tr('重试原消息', 'Retry message')
+                    ? (widget.candidateMode
+                          ? tr('待核实', 'Pending verification')
+                          : tr('重试原消息', 'Retry message'))
                     : tr('发送', 'Send'),
               ),
             ),
@@ -2928,22 +3052,29 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
   );
 
   Widget _demoMode({required bool shortChrome, bool narrowPhone = false}) =>
-      Tooltip(
-        message: tr(
-          '本机记录：固定回执，不接入真实模型、命令或工程文件。',
-          'Local records: scripted replies; no live model, command or project file connection.',
-        ),
-        child: Text(
-          shortChrome
-              ? tr('本机记录', 'Local records')
-              : narrowPhone
-              ? tr('本机记录', 'Local records')
-              : tr('本机记录', 'Local records'),
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: type.labelSmall?.copyWith(color: colors.onSurfaceVariant),
-        ),
-      );
+      widget.candidateMode
+      ? ConversationRouteBadge(
+          route: ConversationRoutePresentation.localCandidate(
+            fresh: widget.fresh,
+          ),
+          english: widget.english,
+        )
+      : Tooltip(
+          message: tr(
+            '本机记录：固定回执，不接入真实模型、命令或工程文件。',
+            'Local records: scripted replies; no live model, command or project file connection.',
+          ),
+          child: Text(
+            shortChrome
+                ? tr('本机记录', 'Local records')
+                : narrowPhone
+                ? tr('本机记录', 'Local records')
+                : tr('本机记录', 'Local records'),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: type.labelSmall?.copyWith(color: colors.onSurfaceVariant),
+          ),
+        );
 
   Widget top(
     double width, {
@@ -3401,12 +3532,14 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
     bool sendReady() {
       final body = composer.text.trim();
       return composerFocus.hasFocus &&
-          canMutate &&
+          canSendMessage &&
           showConversation &&
           sessionBindingMatches &&
           pendingApproval == null &&
           pendingCreate == null &&
-          (unsent != null || (body.isNotEmpty && body.length <= 2000));
+          (widget.candidateMode
+              ? messageBodyValid(body)
+              : (unsent != null || (body.isNotEmpty && body.length <= 2000)));
     }
 
     if (_supportsShiftSend &&

@@ -6,6 +6,7 @@ import 'dart:math';
 import 'package:crypto/crypto.dart';
 
 import 'remote_contract.dart';
+import 'local_workbench_candidate.dart';
 import 'local_model_inventory.dart';
 import 'native_model_qa.dart';
 import 'remote_admin_v2.dart';
@@ -143,6 +144,11 @@ class AxisApi {
   bool _managedProofRequired = false;
   String? _verifiedRuntimeId, _verifiedJournalId, _verifiedInstanceId;
   String? _remoteCapabilityInstance;
+  String? _candidateInstance;
+  bool get localCandidateAvailable =>
+      _candidateInstance != null &&
+      _candidateInstance == _verifiedInstanceId &&
+      _verifiedJournalId != null;
   String? _inventoryCapabilityInstance;
   String? _nativeQACapabilityInstance;
   HttpClient? _nativeQAClient;
@@ -196,6 +202,7 @@ class AxisApi {
     Json? data,
     bool auth = true,
     int? maxResponseBytes,
+    bool requireCandidate = false,
   }) async {
     final uri = base.resolve(endpoint);
     if (uri.scheme != 'http' ||
@@ -218,6 +225,13 @@ class AxisApi {
         throw const FormatException('Connection changed');
       }
     }
+    if (requireCandidate &&
+        (!localCandidateAvailable ||
+            _token == null ||
+            !_managedProofRequired ||
+            !auth)) {
+      throw const FormatException('Candidate capability lost');
+    }
     final req = await _client
         .openUrl(method, uri)
         .timeout(const Duration(seconds: 5));
@@ -230,7 +244,13 @@ class AxisApi {
     }
     if (data != null) {
       req.headers.contentType = ContentType.json;
-      req.write(jsonEncode(data));
+      if (requireCandidate) {
+        final bytes = utf8.encode(jsonEncode(data));
+        req.contentLength = bytes.length;
+        req.add(bytes);
+      } else {
+        req.write(jsonEncode(data));
+      }
     }
     final response = await req.close().timeout(const Duration(seconds: 7));
     final String out;
@@ -261,6 +281,13 @@ class AxisApi {
         '${decoded['message'] ?? 'Request failed'}',
       );
     }
+    if (requireCandidate &&
+        method == 'POST' &&
+        endpoint.endsWith('/messages') &&
+        ((decoded['state'] == 'pending' && response.statusCode != 202) ||
+            (decoded['state'] == 'committed' && response.statusCode != 200))) {
+      throw const FormatException('Candidate response status mismatch');
+    }
     return decoded;
   }
 
@@ -274,6 +301,17 @@ class AxisApi {
     if (_verifiedRuntimeId == verified.runtime &&
         _verifiedInstanceId == verified.instance &&
         _verifiedJournalId == verified.journal) {
+      _candidateInstance =
+          health['mode'] == candidateHealthMode &&
+              (health['capabilities'] as List? ?? []).contains(
+                candidateCapability,
+              ) &&
+              (health['capabilities'] as List? ?? []).contains(
+                'journal-proof-v1',
+              ) &&
+              verified.journal != null
+          ? verified.instance
+          : null;
       _remoteCapabilityInstance = verified.instance;
       _remoteControlAdvertised = (health['capabilities'] as List? ?? [])
           .contains('remote-control-v1');
@@ -413,6 +451,7 @@ class AxisApi {
     if (_verifiedInstanceId != instance) {
       // A new instance can be an older helper or have different capabilities.
       // Reproof authenticates it but does not silently confer feature support.
+      _candidateInstance = null;
       _remoteCapabilityInstance = null;
       _remoteControlAdvertised = null;
       _inventoryCapabilityInstance = null;
@@ -545,6 +584,53 @@ class AxisApi {
         '/api/sessions/${Uri.encodeComponent(sessionId)}/messages',
         data: {'body': body, 'requestId': requestId},
       );
+  Future<Json> candidateState(String? session) => request(
+    'GET',
+    session == null
+        ? '/api/state'
+        : '/api/state?sessionId=${Uri.encodeQueryComponent(session)}',
+    requireCandidate: true,
+    maxResponseBytes: 1024 * 1024,
+  );
+  Future<CandidateReceipt> candidateSubmit(
+    String session,
+    String body,
+    String key,
+  ) async {
+    if (!candidatePromptValid(body)) {
+      throw const FormatException('Invalid candidate prompt');
+    }
+    final reply = await request(
+      'POST',
+      '/api/sessions/${Uri.encodeComponent(session)}/messages',
+      data: {'body': body, 'requestId': key},
+      requireCandidate: true,
+      maxResponseBytes: 16384,
+    );
+    return CandidateReceipt.parse(reply, session, key, submitted: true);
+  }
+
+  Future<CandidateReceipt> candidateLookup(
+    String session,
+    String key,
+    String digest,
+  ) async {
+    final reply = await request(
+      'POST',
+      '/api/recovery/lookup',
+      data: {
+        'type': 'workspace',
+        'kind': 'message',
+        'target': session,
+        'requestId': key,
+        'digest': digest,
+      },
+      requireCandidate: true,
+      maxResponseBytes: 16384,
+    );
+    return CandidateReceipt.parse(reply, session, key);
+  }
+
   Future<Json> requestDemoApproval(String sessionId, String requestId) =>
       request(
         'POST',

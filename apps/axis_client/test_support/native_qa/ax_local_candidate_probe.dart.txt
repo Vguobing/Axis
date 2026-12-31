@@ -1,0 +1,337 @@
+// QA-only source template. Copy to a disposable checkout under lib/.
+// Never build into the ordinary Axis app. No network/real credentials/model.
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:crypto/crypto.dart';
+import 'package:flutter/semantics.dart';
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+
+import 'axis_api.dart';
+import 'axis_theme.dart';
+import 'local_workbench_candidate.dart';
+import 'main.dart' as product;
+import 'outbox.dart';
+import 'workbench.dart';
+
+void phase(String value) => stdout.writeln('SYNTHETIC_CANDIDATE_AX $value');
+Future<void> wait([int ms = 400]) =>
+    Future<void>.delayed(Duration(milliseconds: ms));
+
+class _NeverHttp implements HttpClient {
+  @override
+  dynamic noSuchMethod(Invocation i) {
+    if (i.memberName == const Symbol('connectionTimeout=') ||
+        i.memberName == const Symbol('findProxy=') ||
+        i.memberName == #close) {
+      return null;
+    }
+    throw StateError('Synthetic fixture cannot access HTTP');
+  }
+}
+
+class _Store implements OutboxStore {
+  final records = <String, OutboxEntry>{};
+  @override
+  Future<List<OutboxEntry>> list() async => records.values.toList();
+  @override
+  Future<void> put(OutboxEntry entry) async {
+    records[entry.requestId] = entry;
+  }
+
+  @override
+  Future<void> remove(OutboxEntry entry) async {
+    if (records[entry.requestId] != entry) {
+      throw StateError('Synthetic scope mismatch');
+    }
+    records.remove(entry.requestId);
+  }
+}
+
+class _FixtureApi extends AxisApi {
+  _FixtureApi(this.store)
+    : super('http://127.0.0.1:61001', client: _NeverHttp());
+  final _Store store;
+  final rows = <Json>[], proofs = <Json>[];
+  final receipts = <String, Json>{};
+  int posts = 0;
+  String? active;
+  @override
+  String? get verifiedRuntimeId => '1' * 64;
+  @override
+  String? get verifiedJournalId => 'a' * 64;
+  @override
+  bool get localCandidateAvailable => true;
+  @override
+  Future<Json> health() async => {
+    'protocol': 1,
+    'mode': candidateHealthMode,
+    'capabilities': [
+      'host-proof-v1',
+      'journal-proof-v1',
+      'request-recovery-v1',
+      'workbench-v1',
+      candidateCapability,
+    ],
+  };
+  @override
+  Future<void> verifyAdminHost(String credential, Json health) async {}
+  @override
+  Future<Json> candidateState(String? id) async => {
+    'device': {'id': 'host-admin', 'name': 'Synthetic QA', 'role': 'admin'},
+    'sequence': rows.length,
+    'actions': [],
+    'events': [],
+    'workbench': {
+      'mode': 'real-local-candidate',
+      'modelCalls': active == null ? proofs.length : null,
+      'projects': [
+        {'id': 'p', 'name': 'Synthetic QA'},
+      ],
+      'sessions': [
+        {
+          'id': 's',
+          'projectId': 'p',
+          'title': 'Synthetic candidate',
+          'messageCount': rows.length,
+          'pendingCount': 0,
+        },
+      ],
+      'selectedSessionId': 's',
+      'messages': List.of(rows),
+      'actions': [],
+      'localCandidate': {
+        'state': active != null
+            ? 'pending'
+            : proofs.isEmpty
+            ? 'ready'
+            : 'completed',
+        'canSend': active == null,
+        'activeRequestId': active,
+        'modelId': candidateModel,
+        'modelDigest': candidateDigest,
+        'projectId': 'p',
+        'sessionId': 's',
+        'provenance': List.of(proofs),
+      },
+    },
+  };
+  @override
+  Future<CandidateReceipt> candidateSubmit(
+    String session,
+    String body,
+    String key,
+  ) async {
+    if (active != null ||
+        session != 's' ||
+        store.records[key]?.digest != outboxPayloadDigest(body)) {
+      throw StateError('Synthetic durable scope mismatch');
+    }
+    posts++;
+    final number = posts;
+    active = key;
+    final user = 'user$number', reply = 'reply$number';
+    rows.add({
+      'id': user,
+      'sessionId': 's',
+      'role': 'user',
+      'body': body,
+      'seq': rows.length + 1,
+      'createdAt': 1,
+      'actionId': null,
+    });
+    final pending = {
+      'state': 'pending',
+      'sessionId': 's',
+      'requestId': key,
+      'messageId': user,
+    };
+    receipts[key] = pending;
+    // Fixture-only provenance matching the parser contract, never from a
+    // model or host. The app and all logs identify the execution as synthetic.
+    Timer(const Duration(milliseconds: 1200), () {
+      final answer = 'Synthetic reply $number (no model ran)';
+      rows.add({
+        'id': reply,
+        'sessionId': 's',
+        'role': 'assistant',
+        'body': answer,
+        'seq': rows.length + 1,
+        'createdAt': 1,
+        'actionId': null,
+      });
+      proofs.add({
+        'messageId': reply,
+        'requestId': key,
+        'modelId': candidateModel,
+        'modelDigest': candidateDigest,
+        'outputDigest': sha256.convert(utf8.encode(answer)).toString(),
+        'generatedTokens': 1,
+        'doneReason': 'stop',
+        'source': 'local_ollama',
+      });
+      receipts[key] = {
+        'state': 'committed',
+        'result': {
+          'sessionId': 's',
+          'requestId': key,
+          'messageId': user,
+          'replyId': reply,
+          'replayed': true,
+        },
+      };
+      active = null;
+    });
+    return CandidateReceipt.parse(pending, session, key, submitted: true);
+  }
+
+  @override
+  Future<CandidateReceipt> candidateLookup(
+    String session,
+    String key,
+    String digest,
+  ) async => CandidateReceipt.parse(
+    receipts[key] ?? {'state': 'not_recorded'},
+    session,
+    key,
+  );
+  @override
+  void close() {}
+}
+
+const _ax = MethodChannel('axis/qa-ax');
+int previousUpdates = 0;
+Future<void> axPhase(String name) async {
+  await _ax.invokeMapMethod<String, dynamic>('ensure');
+  await wait(180);
+  final info = await _ax.invokeMapMethod<String, dynamic>('check');
+  final updates = info?['updates'];
+  if (info?['enabled'] != true ||
+      info?['observer'] != true ||
+      updates is! int ||
+      !WidgetsBinding.instance.platformDispatcher.semanticsEnabled) {
+    phase(
+      'AX_GATE_FAIL stage=$name enabled=${info?['enabled'] == true} observer=${info?['observer'] == true} platform=${WidgetsBinding.instance.platformDispatcher.semanticsEnabled} updates=$updates',
+    );
+    throw StateError('Native AX enabled/observer evidence missing');
+  }
+  if (updates < previousUpdates) {
+    throw StateError('Native AX update count regressed');
+  }
+  previousUpdates = updates;
+  phase('$name enabled=true root=${info?['root'] == true} updates=$updates');
+}
+
+State<AxisWorkbench>? findWorkbench(Element root) {
+  State<AxisWorkbench>? found;
+  void walk(Element node) {
+    if (node is StatefulElement && node.widget is AxisWorkbench) {
+      found = node.state as State<AxisWorkbench>;
+    } else {
+      node.visitChildren(walk);
+    }
+  }
+
+  walk(root);
+  return found;
+}
+
+Future<void> until(bool Function() ready, String stage) async {
+  final deadline = DateTime.now().add(const Duration(seconds: 15));
+  while (!ready() && DateTime.now().isBefore(deadline)) {
+    await wait(120);
+  }
+  if (!ready()) throw StateError('Synthetic stage failed: $stage');
+}
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  final semantics = SemanticsBinding.instance.ensureSemantics();
+  final store = _Store(), fixture = _FixtureApi(store);
+  final key = GlobalKey<State<product.AxisHome>>();
+  try {
+    runApp(
+      MaterialApp(
+        theme: AxisTheme.create(Brightness.dark),
+        home: product.AxisHome(
+          key: key,
+          english: false,
+          integratedMacChrome: true,
+          mode: ThemeMode.dark,
+          onLanguage: (_) {},
+          onTheme: (_) {},
+          apiFactory: (_) => fixture,
+          useNativeCredential: true,
+          credentialProvider: (_) async => 'fixture-not-a-secret',
+          outboxStore: store,
+          initialAddress: 'http://127.0.0.1:61001',
+          requireManagedHostProof: true,
+          autoLaunchLocalHost: false,
+          allowLocalWorkbenchCandidate: true,
+        ),
+      ),
+    );
+    await wait(900);
+    await axPhase('before-connect');
+    final initialUpdates = previousUpdates;
+    final dynamic home = key.currentState!;
+    await home.connect();
+    await until(
+      () => findWorkbench(key.currentContext! as Element) != null,
+      'normal workbench',
+    );
+    final dynamic bench = findWorkbench(key.currentContext! as Element)!;
+    await axPhase('connected');
+    for (var i = 1; i <= 2; i++) {
+      bench.composerFocus.requestFocus();
+      bench.composer.text = 'Synthetic question $i';
+      await wait(300);
+      await axPhase('composer-edit-$i');
+      await bench.send();
+      if (fixture.posts != i) throw StateError('Expected one synthetic submit');
+      await axPhase('pending-$i');
+      await until(
+        () =>
+            fixture.proofs.length == i &&
+            store.records.isEmpty &&
+            bench.composer.text == '',
+        'verified reply $i',
+      );
+      if (bench.composer.text != '') {
+        throw StateError('Original draft was not reconciled');
+      }
+      await axPhase('completed-$i');
+    }
+    // Actual wall time/native engine; no Flutter integration runner pump
+    // waits, foreground requests, model, host or application-level network.
+    final untilTime = DateTime.now().add(const Duration(seconds: 65));
+    var cycles = 0;
+    while (DateTime.now().isBefore(untilTime)) {
+      bench.composer.text = 'Synthetic unsent draft ${cycles++}';
+      await wait(1800);
+      await axPhase('stable-$cycles');
+    }
+    if (previousUpdates <= initialUpdates ||
+        fixture.posts != 2 ||
+        fixture.proofs.length != 2 ||
+        store.records.isNotEmpty) {
+      phase(
+        'FINAL_GATE_FAIL posts=${fixture.posts} replies=${fixture.proofs.length} residual=${store.records.length} updates=$previousUpdates initial=$initialUpdates',
+      );
+      throw StateError('Synthetic final evidence mismatch');
+    }
+    phase(
+      'PASS elapsed-wall>=65s synthetic-posts=2 real-model-calls=0 native-updates=$previousUpdates',
+    );
+    await stdout.flush();
+    semantics.dispose();
+    exit(0);
+  } catch (error) {
+    phase('FAIL ${error.runtimeType}');
+    await stdout.flush();
+    semantics.dispose();
+    exit(7);
+  }
+}

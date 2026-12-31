@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'axis_api.dart';
+import 'local_workbench_candidate.dart';
 import 'approval_presentation.dart';
 import 'axis_theme.dart';
 import 'conversation_export.dart';
@@ -45,9 +46,12 @@ class AxisApp extends StatefulWidget {
     ),
     this.requireManagedHostProof = true,
     this.autoLaunchLocalHost = true,
+    this.allowLocalWorkbenchCandidate = false,
   });
   final String initialAddress;
-  final bool requireManagedHostProof, autoLaunchLocalHost;
+  final bool requireManagedHostProof,
+      autoLaunchLocalHost,
+      allowLocalWorkbenchCandidate;
   final bool integratedMacChrome;
   final bool remoteMobile;
   final bool? useNativeCredential;
@@ -170,6 +174,7 @@ class _AxisAppState extends State<AxisApp> {
             initialAddress: widget.initialAddress,
             requireManagedHostProof: widget.requireManagedHostProof,
             autoLaunchLocalHost: widget.autoLaunchLocalHost,
+            allowLocalWorkbenchCandidate: widget.allowLocalWorkbenchCandidate,
           ),
   );
 }
@@ -193,9 +198,12 @@ class AxisHome extends StatefulWidget {
     required this.initialAddress,
     required this.requireManagedHostProof,
     required this.autoLaunchLocalHost,
+    this.allowLocalWorkbenchCandidate = false,
   });
   final String initialAddress;
-  final bool requireManagedHostProof, autoLaunchLocalHost;
+  final bool requireManagedHostProof,
+      autoLaunchLocalHost,
+      allowLocalWorkbenchCandidate;
   final bool useNativeCredential;
   final bool integratedMacChrome;
   final CredentialProvider? credentialProvider;
@@ -262,6 +270,89 @@ class _AxisHomeState extends State<AxisHome> {
   String credentialNotice = '';
   int credentialStatusGeneration = 0;
   bool recoverySupported = false, historySupported = false;
+  bool candidateConnection = false;
+  CandidateWorkbenchState? candidateState;
+  String? candidateSettledRequestId;
+  bool get candidateEligible =>
+      widget.allowLocalWorkbenchCandidate &&
+      Platform.isMacOS &&
+      widget.requireManagedHostProof &&
+      !widget.autoLaunchLocalHost &&
+      widget.credentialProvider != null &&
+      widget.outboxStore != null &&
+      widget.useNativeCredential;
+  bool get candidateCanSend =>
+      candidateConnection &&
+      fresh &&
+      !busy &&
+      (api?.localCandidateAvailable ?? false) &&
+      candidateState?.canSend == true &&
+      candidateState?.sessionId == selectedSessionId &&
+      outbox.ready &&
+      outbox.entries.isEmpty;
+  void clearCandidate() {
+    candidateConnection = false;
+    candidateState = null;
+    candidateSettledRequestId = null;
+  }
+
+  Future<void> reconcileCandidate(
+    AxisApi target,
+    bool Function() current,
+  ) async {
+    final local = candidateState;
+    if (!candidateConnection || local == null || !current() || !outbox.ready) {
+      return;
+    }
+    for (final entry in List.of(outbox.entries)) {
+      if (entry.kind != OutboxKind.message ||
+          entry.target != local.sessionId ||
+          !outboxCurrent(target, entry.scope)) {
+        continue;
+      }
+      try {
+        final receipt = await target.candidateLookup(
+          entry.target,
+          entry.requestId,
+          entry.digest,
+        );
+        if (!current() ||
+            !outboxCurrent(target, entry.scope) ||
+            outbox.entry(entry.requestId) != entry) {
+          return;
+        }
+        if (local.confirms(receipt, entry.requestId, entry.digest)) {
+          await finishOutbox(entry);
+          if (!current() ||
+              !outboxCurrent(target, entry.scope) ||
+              outbox.entry(entry.requestId) != null) {
+            return;
+          }
+          setState(() {
+            candidateSettledRequestId = entry.requestId;
+            message = tr(
+              '已从本机日志核实真实回复。',
+              'Verified local reply in the host journal.',
+            );
+          });
+        }
+      } catch (_) {
+        /* Retain exact intent; never repost. */
+      }
+    }
+    if (current() && outbox.ready) {
+      setState(() {
+        outbox.retryable.clear();
+        outboxNotice = outbox.entries.isNotEmpty
+            ? tr(
+                '原本机请求待核实，仅重新读取，不会再次发送。',
+                'Original local request unconfirmed; read only, never resend.',
+              )
+            : '';
+      });
+    }
+  }
+
   bool get durableRequired =>
       widget.requireManagedHostProof || widget.outboxStore != null;
   late final OutboxSession outbox = OutboxSession(
@@ -274,6 +365,7 @@ class _AxisHomeState extends State<AxisHome> {
   bool get durableBaseAllowed =>
       !durableRequired || (outbox.ready && outbox.restored.isEmpty);
   bool get newWorkspaceAllowed =>
+      !candidateConnection &&
       durableBaseAllowed &&
       (!durableRequired ||
           !outbox.entries.any((entry) => entry.kind == OutboxKind.decision));
@@ -424,6 +516,13 @@ class _AxisHomeState extends State<AxisHome> {
       return;
     }
     if (!outboxCurrent(target, scope)) return;
+    if (candidateConnection) {
+      await reconcileCandidate(
+        target,
+        () => mounted && api == target && outboxCurrent(target, scope),
+      );
+      return;
+    }
     var commits = 0, terminal = 0, staleDecision = false;
     // Only restored records are checked here. In-process drafts keep their
     // original callback key and can recover via the existing Retry control.
@@ -537,7 +636,8 @@ class _AxisHomeState extends State<AxisHome> {
   }
 
   Future<void> retryRestored(OutboxEntry entry, String? payload) async {
-    if (busy ||
+    if (candidateConnection ||
+        busy ||
         !fresh ||
         api == null ||
         !outbox.ready ||
@@ -1007,12 +1107,18 @@ class _AxisHomeState extends State<AxisHome> {
         !remoteDevicesOpen &&
         selectedSessionId == session;
     try {
-      final next = await target.stateFor(session);
+      final next = candidateConnection
+          ? await target.candidateState(session)
+          : await target.stateFor(session);
       if (!current()) return;
       final resolved = await reconcileDecisions(target, next, current);
       if (!current()) return;
       applySnapshot(next, clearNotice: !fresh);
-      await applyDecisionReconciliation(resolved, current);
+      if (candidateConnection) {
+        await reconcileCandidate(target, current);
+      } else {
+        await applyDecisionReconciliation(resolved, current);
+      }
     } catch (_) {
       if (mounted &&
           api == target &&
@@ -1129,8 +1235,11 @@ class _AxisHomeState extends State<AxisHome> {
   }
 
   Future<void> sync(AxisApi target) async {
-    final next = await target.stateFor(selectedSessionId);
-    final nextDevices = next['device']?['role'] == 'admin'
+    final next = candidateConnection
+        ? await target.candidateState(selectedSessionId)
+        : await target.stateFor(selectedSessionId);
+    final nextDevices =
+        !candidateConnection && next['device']?['role'] == 'admin'
         ? (await target.devices())['devices'] as List
         : const [];
     bool current() => mounted && api == target;
@@ -1138,7 +1247,11 @@ class _AxisHomeState extends State<AxisHome> {
     final resolved = await reconcileDecisions(target, next, current);
     if (!current()) return;
     applySnapshot(next, nextDevices: nextDevices.cast<Json>());
-    await applyDecisionReconciliation(resolved, current);
+    if (candidateConnection) {
+      await reconcileCandidate(target, current);
+    } else {
+      await applyDecisionReconciliation(resolved, current);
+    }
   }
 
   void applySnapshot(
@@ -1146,7 +1259,11 @@ class _AxisHomeState extends State<AxisHome> {
     List<Json>? nextDevices,
     bool clearNotice = true,
   }) {
+    final local = candidateConnection
+        ? CandidateWorkbenchState.parse(next)
+        : null;
     setState(() {
+      candidateState = local;
       snapshot = next;
       selectedSessionId = next['workbench']?['selectedSessionId'] as String?;
       if (nextDevices != null) devices = nextDevices;
@@ -1209,7 +1326,21 @@ class _AxisHomeState extends State<AxisHome> {
       try {
         // Do not ask the person for a secret when the local service is absent.
         final health = await target.health();
-        if (health['protocol'] != 1 || health['mode'] != 'local-demo-marker') {
+        final localCandidate = health['mode'] == candidateHealthMode;
+        if (health['protocol'] != 1 ||
+            (localCandidate
+                ? !candidateEligible ||
+                      usePairing ||
+                      !(health['capabilities'] as List? ?? []).contains(
+                        candidateCapability,
+                      ) ||
+                      !(health['capabilities'] as List? ?? []).contains(
+                        'host-proof-v1',
+                      ) ||
+                      !(health['capabilities'] as List? ?? []).contains(
+                        'journal-proof-v1',
+                      )
+                : health['mode'] != 'local-demo-marker')) {
           throw const FormatException('Wrong protocol');
         }
         if (!usePairing &&
@@ -1282,14 +1413,21 @@ class _AxisHomeState extends State<AxisHome> {
           }
           target.setToken(input);
         }
+        if (localCandidate && !target.localCandidateAvailable) {
+          throw const FormatException('Candidate proof missing');
+        }
         api?.close();
         api = target;
-        recoverySupported = (health['capabilities'] as List? ?? []).contains(
-          'request-recovery-v1',
-        );
-        historySupported = (health['capabilities'] as List? ?? []).contains(
-          'history-v1',
-        );
+        clearCandidate();
+        candidateConnection = localCandidate;
+        recoverySupported =
+            localCandidate ||
+            (health['capabilities'] as List? ?? []).contains(
+              'request-recovery-v1',
+            );
+        historySupported =
+            !localCandidate &&
+            (health['capabilities'] as List? ?? []).contains('history-v1');
         selectedSessionId = null;
         pending.clear();
         await sync(target);
@@ -1320,6 +1458,7 @@ class _AxisHomeState extends State<AxisHome> {
           api = null;
           snapshot = null;
           devices = [];
+          clearCandidate();
           recoverySupported = false;
           historySupported = false;
           outbox.reset();
@@ -1347,6 +1486,7 @@ class _AxisHomeState extends State<AxisHome> {
       developer = false;
       devices = [];
       fresh = false;
+      clearCandidate();
       recoverySupported = false;
       historySupported = false;
       outbox.reset();
@@ -1370,7 +1510,8 @@ class _AxisHomeState extends State<AxisHome> {
 
   Future<void> perform(Json action, String choice) async {
     final id = action['id'] as String;
-    if (!fresh ||
+    if (candidateConnection ||
+        !fresh ||
         busy ||
         api == null ||
         action['status'] != 'pending' ||
@@ -1930,23 +2071,90 @@ class _AxisHomeState extends State<AxisHome> {
     String session,
     String body,
     String key,
-  ) => workspaceMutation(
-    kind: 'message',
-    targetId: session,
-    payload: body,
-    key: key,
-    submit: (a) => a.sendMessage(session, body, key),
-    confirmed: (r) {
-      if (r['sessionId'] != session) {
-        throw const FormatException('Invalid message receipt');
+  ) => candidateConnection
+      ? sendCandidateMessage(session, body, key)
+      : workspaceMutation(
+          kind: 'message',
+          targetId: session,
+          payload: body,
+          key: key,
+          submit: (a) => a.sendMessage(session, body, key),
+          confirmed: (r) {
+            if (r['sessionId'] != session) {
+              throw const FormatException('Invalid message receipt');
+            }
+            receiptId(r['messageId']);
+            receiptId(r['replyId']);
+            if (selectedSessionId != session) _invalidateNativeExport();
+            selectedSessionId = session;
+            return true;
+          },
+        );
+
+  Future<MutationOutcome<bool>> sendCandidateMessage(
+    String session,
+    String body,
+    String key,
+  ) async {
+    if (!candidateCanSend ||
+        !candidatePromptValid(body) ||
+        candidateState?.sessionId != session ||
+        api == null ||
+        outbox.entry(key) != null) {
+      // This invocation has not dispatched anything. Only a known empty
+      // durable view can release the new draft; any residue stays locked.
+      return outbox.ready && outbox.entries.isEmpty
+          ? const MutationOutcome.rejected()
+          : const MutationOutcome.unknown();
+    }
+    var provedNoDispatch = false;
+    await guarded(() async {
+      final target = api!;
+      final originalScope = verifiedScope(target);
+      final digest = outboxPayloadDigest(body);
+      OutboxEntry? entry;
+      try {
+        entry = await beforeMutation(
+          target,
+          OutboxKind.message,
+          session,
+          digest,
+          key,
+        );
+      } catch (_) {
+        // The submit call has not been reached. A failing storage API may
+        // nonetheless have persisted metadata, so re-read the store before
+        // classifying a definitely rejected attempt.
+        try {
+          final records = await outbox.store!.list();
+          provedNoDispatch =
+              mounted &&
+              api == target &&
+              originalScope != null &&
+              verifiedScope(target) == originalScope &&
+              outbox.entries.isEmpty &&
+              records.isEmpty;
+        } catch (_) {
+          /* No proof; retain exact intent. */
+        }
+        if (provedNoDispatch) return;
+        rethrow;
       }
-      receiptId(r['messageId']);
-      receiptId(r['replyId']);
-      if (selectedSessionId != session) _invalidateNativeExport();
-      selectedSessionId = session;
-      return true;
-    },
-  );
+      if (entry == null || !outboxCurrent(target, entry.scope)) return;
+      // A new durable intent is dispatched once. Never POST from recovery.
+      await target.candidateSubmit(session, body, key);
+      if (!mounted || api != target || !outboxCurrent(target, entry.scope)) {
+        return;
+      }
+      await sync(target);
+    });
+    if (candidateSettledRequestId == key) {
+      return const MutationOutcome.confirmed(true);
+    }
+    return provedNoDispatch
+        ? const MutationOutcome.rejected()
+        : const MutationOutcome.unknown();
+  }
 
   Future<MutationOutcome<bool>> createWorkspaceApproval(
     String session,
@@ -2715,6 +2923,11 @@ class _AxisHomeState extends State<AxisHome> {
                               : null,
                           data: workbench!,
                           mutationsAllowed: newWorkspaceAllowed,
+                          candidateMode: candidateConnection,
+                          candidateCanSend: candidateCanSend,
+                          candidateState: candidateState?.state,
+                          candidateSettledRequestId: candidateSettledRequestId,
+                          showDeveloperTools: !candidateConnection,
                           unconfirmedDecisionIds: unconfirmedDecisionIds,
                           english: widget.english,
                           fresh: fresh,
@@ -2762,12 +2975,15 @@ class _AxisHomeState extends State<AxisHome> {
                               : null,
                           onDeveloper: () => setState(() => developer = true),
                           onRemoteDevices:
-                              Platform.isMacOS &&
+                              !candidateConnection &&
+                                  Platform.isMacOS &&
                                   admin &&
                                   (api?.remoteAvailable ?? false)
                               ? () => unawaited(openRemoteDevices())
                               : null,
-                          onExportConversation: conversationExportAvailable
+                          onExportConversation:
+                              !candidateConnection &&
+                                  conversationExportAvailable
                               ? () => unawaited(exportConversation())
                               : null,
                           onPreferences: openPreferences,
