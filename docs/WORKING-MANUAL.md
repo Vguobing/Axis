@@ -136,3 +136,5 @@
 - 20:53 固定672d87a全量895 Node+Dart+Python10 PASS、42原生专项、6明示skip；新版MCP2026-07-28合成child实际stdio discovery/list 5/5通过，默认2PASS/3新手动opt-in skip，不调用工具/用户服务器。
 
 - 20:55 设置独立关于与更新入口，现有版本验证与状态严格保留；32合成专项、大小屏/键盘/5状态通过，根审图，未实施实际自动升级/安装/原生AX。
+
+- 21:00 固定edc9aa1全量902 Node+Dart+10 Python PASS、42原生专项、9明示skip（Git/MCP实机fixture手动各5/5且历史3），更新页与MCP目录回归过，实装仍0128。
