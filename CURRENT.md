@@ -518,3 +518,9 @@
 
 - 固定官方 Node 24.24.0 arm64 原档从发行者 PGP 全指纹/签名正文独立验证后取得，实际归档SHA/长度、提取可执行与完整许可证SHA、Apple Team精确验签以及minOS13.5/4个系统dylib实际核验皆通过，非Homebrew依赖。根独立复核全部三个哈希、PGP VALID SIG 指纹和 Apple requirement；原件仍0400且未运行/安装。
 - 发现官方原件有较宽entitlements，正式Axis签名不得直接复制：最小JIT配置、可信签名/签后SHA、公证和完整主机/GUI启动/停止、私有runtime迁移依旧独立门。下一步仅独立已验签副本执行合成 host lifecycle、SQLite，用全新HOME/runtime，零用户数据/模型/账户。详 [发行流程](docs/RELEASE-PROCESS.md)。
+
+## 2026-12-31 19:39 CST：官方 Node 副本执行与最新固定源码回归通过
+
+- 固定 `9b6f7563ad8b0df414e5571735fc97d55cbb1efc` 独立 archive 完整 `scripts/verify.sh` exit0：Node 463总计/460 PASS/3已知SKIP/0 FAIL，Flutter415 PASS，analyze0，38个原生专项脚本通过（便携清单29个 malformed、6 mismatch、5 encoding/shape均符合预期）；共875普通PASS。异网新增测试在全量并发下亦通过。
+- 官方已验签24.24.0 arm64原件不动；独立0700目录验签副本、前后SHA/Apple Team相符，执行 `--version` 得 v24.24.0、实际SQLite3.54.1；内存回滚、私有合成SQLite写入/关闭/只读重开/integrity_check均真。固定9b6f756仅运行 host-manager真实生命周期+macOS封包模块闭包两项，2/2 PASS，实际独立127.0.0.1 host启动/受信复用/重启/停止，不依赖系统Homebrew Node、不访问真实数据/模型。仅清理自有 fixture，临时HOME/TMP空，副本恢复0400，精确副本进程0。当前macOS27.2.1实测；最低13.5为Mach-O及官方声明，非13.5实机验收。
+- 下一步新离线便携 staging：固定官方批准的签名/字节/版本、只取21生产模块完整闭包及官方LICENSE，明确源提交/源与最终签名哈希分离，不启动任何主机、不猜测Team/不生成伪生产授权。正式签名、最小entitlements、全包resolver/GUI、同一用户库无损迁移与AX/真实安装门仍未过。
