@@ -95,3 +95,5 @@
 - 09:01 原生本机聊天唯一SQLite权威源码已落地、5组根复验及真实3子进程中断恢复、纳入verify。只允许合成test宏，openProduction硬拒；下一步原生XPC peer身份及单独签名原生QA，见 docs/LOCAL_CHAT_NATIVE_TRUST.md。
 
 - 12-31 14:29 原生 XPC 互相精确身份需求及双向有界 wire 源码、4组根复验；生产 manifest loader 仍恒拒，实际服务/签名/模型均未启用。详 docs/LOCAL_CHAT_NATIVE_TRUST.md。安装包待办与实际旧包盘点：docs/RELEASE-COMPLIANCE-TODO.md；用户确认手机已连，未验证新版真机或异网。
+
+- 14:30 固定 8e998d0 隔离 Release 再现 SIGSEGV(-11)，非已经证明与原 startEditing 同根；发布仍拒绝，用户旧安装不动。便携 host 纯 manifest/metadata 校验已完成源码和独立原生测试（production 恒拒），无实际 Node 安装/迁移。见 docs/MACOS-AX-REGRESSION.md 和 docs/RELEASE-PROCESS.md。

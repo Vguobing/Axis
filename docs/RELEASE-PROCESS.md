@@ -35,3 +35,9 @@ Mac 生成包的嵌入式 AxisHost helper 不再使用独立硬编码版本。�
 - 产品展示用已验签版本清单，真正安装用签名 appcast/归档与 Apple 签名、公证；单一固定发行记录绑定版本/构建/源码/渠道/bundle ID/平台/架构/minOS/实际 SHA256 和长度，任一不一致停止。采用支持 signed-feed、bundle ID 授权、解包前验签的版本，禁自动下载安装、外部脚本/HTML、pkg 安装及签名失败过期降级。无可信渠道不联网，不从 public main 或源码 tag 自动升级。
 - Mac 沙盒保留，使用 Sparkle Installer Launcher XPC，现已有 network.client 不增无谓 downloader XPC；正式签名单独签嵌套 app/helper/XPC，再验证公证及装订。参照 [Apple macOS notarization](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution)。当前 helper 仍含开发机的 Node/runtime 绝对路径；可移植 Node、私有 Application Support、安装前核对经认证的后台进程/待确认操作、有一致 SQLite 备份、迁移/恢复/凭据状态与实际独立升级测试均属正式发行硬门。不得自动反迁移。
 - iPhone 用 [Apple TestFlight](https://developer.apple.com/testflight/) 测试后走 [App Store Connect](https://developer.apple.com/help/app-store-connect/get-started/app-store-connect-workflow/)；不自签替换 IPA。发布主体、Apple 已有团队/签名角色、正式 bundle identity/平台最低版本、可信更新域/费用/隐私、密钥管理分别由所有者在实际发行前集中确认；不要求分享账号密码、验证码或签名私钥。发布、部署、付费与真实密钥操作保持独立授权。
+
+## 2026-12-31 便携 host 源码门（正式发行仍关闭）
+
+保留现有本机调试安装脚本及绝对路径模式，未来独立 portable-release 包只允许固定内嵌 Node、固定 host entry、经验证的版本/架构/最低 OS/Team/完整应用及 helper ID/源 revision、SHA256/长度和依赖闭包；不从 PATH 查找或退回外置 Node。`scripts/AxisPortableHostConfig.swift` 目前只实现纯 canonical ASCII 18 字段 ≤4096 字节的精确元数据匹配；production factory 恒拒，test macro 才允许 syntheticFixture，不读取任何文件、不验证实际签名或启动。真实签名清单验证、嵌入 Node 24 固定 patch 的来源及 NOTICE、Mach-O 依赖闭包、原生私有 Application Support root/文件及锁身份仍未完成。
+
+未来真实迁移需独立授权：原主机已核验停止、旧/新独占锁、同卷私有 staging、SQLite 一致备份和完整性/原日志 identity/审批期望/凭据及设备信任验证、fsync 原子切换，防原 host 再启动及双份 journal；不同卷、未知文件、符号/硬链接、身份不匹配或失败时关闭，不自动回滚数据或重派请求。Mac app 仅在数据 schema/identity 兼容时回退；如有不确定数据保留快照待恢复。GUI sandbox 保留，必要时仅一次既有 PowerBox 选择，严禁广泛提权。正式 launch policy 与迁移不得凭纯 manifest shape 验收代替。

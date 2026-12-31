@@ -129,3 +129,9 @@ Flutter 3.50.1 本机 engine 原始源码显示：
 独立QA Release真实strict/deep签名、actual entitlement仅sandbox、LSUIElement=true、不同bundle org.axis.synthetictest.axisBottomGearQa、无真实主机和网络。12轮连续72.188秒，进程exit0总74.83秒、opens=closes=12，每轮实际 IconButton onPressed/真实设置→快捷键→常规→完成 原native成功返回+2/+1/+1/+3，累计84，所有flags=true；root=false，不声称真实VoiceOver或旧事故恢复，未进行物理鼠标/键盘或生产窗口截图；组件另证悬停/Tab/Enter，widget默认图标字体无实际glyph证据。实际安装未修改。
 
 复现使用同前文独立临时Flutter壳，固定6eb0f51并叠加实际workbench blob；将 ax_gear_probe.dart.txt 和 MainFlutterWindow.gear.swift.txt 复制至独立probe入口及Runner，使用LSUIElement和仅app-sandbox，Release后核对实际签名/entitlement。仅单独获批后复制 run_gear_qa.py.txt 并启动自己的QA子进程。禁止自动在生产Runner或现有用户客户端复现。
+
+### 2026-12-31 14:29 固定 8e998d0 再现原生崩溃，发布仍拒绝
+
+独立 Agent 在临时隔离 Release QA、app sandbox、ad-hoc strict/deep、原 Flutter 3.50.1 framework ae9b586f34a8443573f82ef57c3bf914a908cbf7 / engine 4d35714800b9266b6693a58e1225ecd7e9e45ed7 下运行合成 composer 聚焦与发送，fake send 延迟 1800ms 暴露真实锁帧，第 4 次 native update 后应用 SIGSEGV(-11)。外部 AX client 已有系统 trust（没有请求授权），只见该 QA app 1 窗口/8 个原生节点，未读到 Flutter 产品 marker/composer，root=false。此为实际候选故障，不是原始 startEditing SIGABRT 同因已证；未取得精确崩溃堆栈，不能将另一原生故障归为同一原因。隔离 FlutterMacOS SHA256 41359bec75ae74be45f4974d5db9d64bbabf3e69eb92b3021ac5ad0418b5a285。
+
+风险路径 `workbench.dart` 发送过程中 TextField readOnly 状态变换与后续 composer.clear，须普通 UI 状态审查、widget 回归及真实可访问 Flutter tree 复验；当前观察发生在锁帧，不能靠仅改清空顺序就宣称修复。没有改生产 app、全局 AX 设置或 SDK。继续保留稳定安装。Flutter #196761 / PR #198980 尚未通过本项目实际对应修复资格验证，后续用明确修复版本的隔离包验证，不禁用 accessibility 绕行。
