@@ -12,6 +12,8 @@
 
 **14:08 手机续期纵切一阶段：** `b47ad2b` 桌面过期引导 14/14；`88327c8` 原生续期（真实 P-256 算法＋合成存储/网络，iPhoneOS 类型检查）及手机文案；`af46db5` 隔离真实 HTTPS/SQLite 同 actor 跨24h续期、代次、撤销、失回执与并发通过。Swift/Node 相同固定 transcript 摘要。仍仅候选：手机0129、Mac0128不变，真实V1授权全部过期；没有启用生产续期、真实Keychain、真实监听、重新配对或WAN。下一步正在完善真实 managed host 明确管理员授权路径和 generation-aware add-only vault；之后才实际绑定/恢复与实机验收。详见[今日日志](docs/work-log/2027-01-01.md)。
 
+**14:14 续期纵切二阶段：** `e20fb7a` 真实 Swift/Apple TLS→Node 跨期互通；`2f0956d` 代次 add-only持久化假存储通过；`e264ffe` 兼容精确续期 capability；`b09fd28` 真实 managed host锁/备份/HMAC grant与loopback通过。当前仅候选，手机0129/Mac0128实装不变，旧V1仍失效。下一轮聚焦真正连接UI/持久选择、旧代次定点回收与可重开管理主机，具备条件后集中请所有者一次新绑定/真机验收；[今日工作日志](docs/work-log/2027-01-01.md)保留完整验收证据与限制。
+
 ## 接手先看：当前可操作状态（2026-12-31 21:10 CST）
 
 | 事项 | 当前事实与下一关 |
