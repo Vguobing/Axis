@@ -162,9 +162,13 @@ class AxisApi {
   bool _remoteBusy = false;
   String? get verifiedRuntimeId => _verifiedRuntimeId;
   String? get verifiedJournalId => _verifiedJournalId;
-  AxisApi(String address, {HttpClient? client})
-    : base = _validated(address),
-      _client = client ?? HttpClient() {
+  final bool renewalFixtureEnabled;
+  AxisApi(
+    String address, {
+    HttpClient? client,
+    this.renewalFixtureEnabled = false,
+  }) : base = _validated(address),
+       _client = client ?? HttpClient() {
     _client.connectionTimeout = const Duration(seconds: 5);
     _client.findProxy = (_) => 'DIRECT';
   }
@@ -819,8 +823,25 @@ class AxisApi {
       _remoteCall<RemoteDeviceAuthorizationListV2>(
         'POST',
         '/api/host/remote/devices-v2',
-        v2DeviceList: true,
+        v2Consent: RemoteAdminV2Consent.readDevices(),
       );
+
+  /// Explicit injected test lane; a production AxisApi cannot use it even if
+  /// a host advertises the fixture capability. Every action re-proves identity.
+  Future<T> remoteRenewalFixture<T>(RemoteAdminV2Consent consent) {
+    if (!renewalFixtureEnabled || !consent.renewalFixture) {
+      throw const AxisApiError(
+        403,
+        'remote_unverified',
+        'Renewal fixture unavailable.',
+      );
+    }
+    return _remoteCall<T>(
+      'POST',
+      '/api/host/remote/${consent.action}',
+      v2Consent: consent,
+    );
+  }
 
   Future<T> _remoteAction<T>(
     String action,
@@ -848,7 +869,7 @@ class AxisApi {
     Json? params,
     List<Object>? binding,
     T Function(Json, _ManagedIdentity)? parse,
-    bool v2DeviceList = false,
+    RemoteAdminV2Consent? v2Consent,
   }) async {
     if (!remoteAvailable) {
       throw const AxisApiError(
@@ -896,7 +917,7 @@ class AxisApi {
       // capability claims or re-use the V1 action grammar.
       final _ManagedIdentity fresh;
       RemoteAdminV2Request? v2Request;
-      if (v2DeviceList) {
+      if (v2Consent != null) {
         direct = _newRemoteDirectClient();
         _remoteControlClient = direct;
         final attempt = RemoteAdminV2Attempt(
@@ -906,7 +927,7 @@ class AxisApi {
             journalId: initial.journal!,
             port: initial.port,
           ),
-          consent: RemoteAdminV2Consent.readDevices(),
+          consent: v2Consent,
           confirmedAt: DateTime.now().millisecondsSinceEpoch,
         );
         final health = await _remoteV2PublicJson(direct, attempt.healthUri);
@@ -1003,7 +1024,13 @@ class AxisApi {
       request.headers.set('X-Axis-Journal-Id', fresh.journal!);
       if (payload != null) {
         request.headers.set(HttpHeaders.contentTypeHeader, 'application/json');
-        request.write(payload);
+        if (v2Consent?.renewalFixture == true) {
+          final bytes = utf8.encode(payload);
+          request.contentLength = bytes.length;
+          request.add(bytes);
+        } else {
+          request.write(payload);
+        }
       }
       final response = await request.close().timeout(
         const Duration(seconds: 7),
@@ -1040,7 +1067,7 @@ class AxisApi {
           // retain that rejection rather than downgrading a supported host.
           if (response.statusCode == 404 &&
               code == 'not_found' &&
-              v2DeviceList) {
+              v2Consent != null) {
             // Missing V2 list does not discredit or disable existing V1
             // capabilities. A later explicit list request must reprove.
             throw const AxisApiError(

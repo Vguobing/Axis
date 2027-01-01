@@ -106,6 +106,136 @@ final class RemoteAdminV2Consent {
   factory RemoteAdminV2Consent.readDevices() =>
       RemoteAdminV2Consent._('devices-v2', {'pairingVersion': 2}, [2]);
 
+  /// Test-only managed renewal lane. The actual adapter requires both explicit
+  /// injection and fresh isolated host capability before any dispatch.
+  factory RemoteAdminV2Consent.renewalStatus() =>
+      RemoteAdminV2Consent._('status', {}, [], null, true);
+  factory RemoteAdminV2Consent.prepareRenewal({required bool confirmed}) {
+    if (!confirmed) _invalid();
+    return RemoteAdminV2Consent._(
+      'prepare-renewal-v1',
+      {'confirm': true},
+      [true],
+      null,
+      true,
+    );
+  }
+  factory RemoteAdminV2Consent.prepareRenewalEnrollment({
+    required bool confirmed,
+  }) {
+    if (!confirmed) _invalid();
+    return RemoteAdminV2Consent._(
+      'prepare-v2',
+      {'confirm': true, 'pairingVersion': 2},
+      [true, 2],
+      null,
+      true,
+    );
+  }
+  factory RemoteAdminV2Consent.startRenewal({
+    required bool confirmed,
+    required String interfaceName,
+    required int port,
+  }) {
+    if (!confirmed ||
+        !_match(_interface, interfaceName) ||
+        (port != 0 && !_port(port))) {
+      _invalid();
+    }
+    return RemoteAdminV2Consent._(
+      'start-renewal-v1',
+      {
+        'interfaceName': interfaceName,
+        'address': '127.0.0.1',
+        'port': port,
+        'confirm': true,
+      },
+      [interfaceName, '127.0.0.1', port, true],
+      null,
+      true,
+    );
+  }
+  factory RemoteAdminV2Consent.stopRenewal({required bool confirmed}) {
+    if (!confirmed) _invalid();
+    return RemoteAdminV2Consent._(
+      'stop',
+      {'confirm': true},
+      [true],
+      null,
+      true,
+    );
+  }
+  factory RemoteAdminV2Consent.inviteRenewal({
+    required bool confirmed,
+    required RemoteScope scope,
+  }) {
+    if (!confirmed || scope.host != '127.0.0.1') _invalid();
+    return RemoteAdminV2Consent._(
+      'invite',
+      {'confirm': true, 'pairingVersion': 2, 'mode': 'enroll', 'target': null},
+      [true, 2, 'enroll', null],
+      scope,
+      true,
+    );
+  }
+  factory RemoteAdminV2Consent.renewalDevices(RemoteScope scope) {
+    if (scope.host != '127.0.0.1') _invalid();
+    return RemoteAdminV2Consent._(
+      'renewal-devices-v1',
+      {'scope': Map<String, dynamic>.unmodifiable(scope.toJson())},
+      [scope.endpoint, scope.tlsFingerprint, scope.runtimeId, scope.journalId],
+      scope,
+      true,
+    );
+  }
+  factory RemoteAdminV2Consent.renewalGrant({
+    required String actor,
+    required String fingerprint,
+    required RemoteScope scope,
+    int? expiresAt,
+    int? epoch,
+    bool confirmed = false,
+  }) {
+    if (!_match(_actor, actor) ||
+        !_match(_hex, fingerprint) ||
+        scope.host != '127.0.0.1' ||
+        (expiresAt != null && epoch != null) ||
+        ((expiresAt != null || epoch != null) && !confirmed) ||
+        (expiresAt != null && !_time(expiresAt)) ||
+        (epoch != null && (epoch < 1 || epoch > 9007199254740991))) {
+      _invalid();
+    }
+    final action = expiresAt != null
+        ? 'grant-renewal-v1'
+        : epoch != null
+        ? 'disable-renewal-v1'
+        : 'grant-status-renewal-v1';
+    final scopeMap = Map<String, dynamic>.unmodifiable(scope.toJson());
+    return RemoteAdminV2Consent._(
+      action,
+      {
+        'actor': actor,
+        'keyFingerprint': fingerprint,
+        'scope': scopeMap,
+        if (expiresAt != null || epoch != null) 'confirm': true,
+        'expiresAt': ?expiresAt,
+        'grantEpoch': ?epoch,
+      },
+      [
+        actor,
+        fingerprint,
+        scope.endpoint,
+        scope.tlsFingerprint,
+        scope.runtimeId,
+        scope.journalId,
+        if (expiresAt != null || epoch != null) true,
+        ?expiresAt,
+        ?epoch,
+      ],
+      scope,
+      true,
+    );
+  }
   factory RemoteAdminV2Consent.prepare({required bool confirmed}) {
     if (!confirmed) _invalid();
     return RemoteAdminV2Consent._(
@@ -178,12 +308,14 @@ final class RemoteAdminV2Consent {
     RemoteAdminJson params,
     List<Object?> binding, [
     this.activeScope,
+    this.renewalFixture = false,
   ]) : params = Map.unmodifiable(params),
        _binding = List.unmodifiable(binding);
   final String action;
   final RemoteAdminJson params;
   final List<Object?> _binding;
   final RemoteScope? activeScope;
+  final bool renewalFixture;
   bool _consumed = false;
 }
 
@@ -247,6 +379,7 @@ final class RemoteAdminV2Attempt {
           'remote-control-v1',
           'remote-control-v2',
           if (consent.action == 'devices-v2') 'remote-device-list-v2',
+          if (consent.renewalFixture) 'remote-credential-renewal-fixture-v1',
         })) {
       _unverified();
     }
@@ -368,6 +501,35 @@ final class RemoteAdminV2Request {
     _replied = true;
     if (source != uri || !_time(now)) _unknown();
     switch (_consent.action) {
+      case 'status':
+      case 'stop':
+      case 'start-renewal-v1':
+        if (!_consent.renewalFixture) _unknown();
+        final state = RemoteRenewalFixtureStatus.parse(response, identity);
+        if (_consent.action == 'stop' && state.active ||
+            _consent.action == 'start-renewal-v1' &&
+                (!state.active ||
+                    state.interfaceName != _consent.params['interfaceName'] ||
+                    (_consent.params['port'] != 0 &&
+                        state.scope?.port != _consent.params['port']))) {
+          _unknown();
+        }
+        return state;
+      case 'prepare-renewal-v1':
+        if (!_keys(response, {'preparation'}) ||
+            !_keys(response['preparation'], {'prepared', 'renewalFixture'}) ||
+            response['preparation']['prepared'] != true ||
+            response['preparation']['renewalFixture'] != true) {
+          _unknown();
+        }
+        return const RemoteAdminV2Prepared();
+      case 'renewal-devices-v1':
+        return RemoteRenewalDevice.parseList(response);
+      case 'grant-status-renewal-v1':
+      case 'grant-renewal-v1':
+      case 'disable-renewal-v1':
+        return RemoteRenewalGrant.parse(response, _consent);
+
       case 'devices-v2':
         return RemoteDeviceAuthorizationListV2.parse(
           response,
@@ -399,6 +561,7 @@ final class RemoteAdminV2Request {
         try {
           final invite = RemoteInvitationV2.parse(
             jsonEncode(response['invitation']),
+            allowTestLoopback: _consent.renewalFixture,
           );
           if (invite.scope != _consent.activeScope ||
               invite.mode != _consent.params['mode'] ||
@@ -464,4 +627,220 @@ final class RemoteAdminV2Active {
   const RemoteAdminV2Active._(this.interfaceName, this.scope);
   final String interfaceName;
   final RemoteScope scope;
+}
+
+final class RemoteRenewalFixtureStatus {
+  const RemoteRenewalFixtureStatus._(this.scope, this.interfaceName);
+  final RemoteScope? scope;
+  final String? interfaceName;
+  bool get active => scope != null;
+  factory RemoteRenewalFixtureStatus.parse(
+    RemoteAdminJson response,
+    RemoteAdminV2Identity identity,
+  ) {
+    if (!_keys(response, {'status'}) ||
+        response['status'] is! RemoteAdminJson) {
+      _unknown();
+    }
+    final s = response['status'] as RemoteAdminJson;
+    if (s['state'] == 'closed' &&
+        _keys(s, {'state', if (s.containsKey('reason')) 'reason'}) &&
+        (!s.containsKey('reason') || _match(_reason, s['reason']))) {
+      return const RemoteRenewalFixtureStatus._(null, null);
+    }
+    if (!_keys(s, {
+          'state',
+          'interfaceName',
+          'address',
+          'port',
+          'pairingVersion',
+          'renewalFixture',
+          'scope',
+          if (s.containsKey('reason')) 'reason',
+        }) ||
+        s['state'] != 'active' ||
+        s['pairingVersion'] != 2 ||
+        s['pairingVersion'] is! int ||
+        s['renewalFixture'] != true ||
+        s['address'] != '127.0.0.1' ||
+        !_match(_interface, s['interfaceName']) ||
+        s['port'] is! int ||
+        (s.containsKey('reason') && !_match(_reason, s['reason']))) {
+      _unknown();
+    }
+    try {
+      final scope = RemoteScope.fromJson(
+        s['scope'] as RemoteAdminJson,
+        allowTestLoopback: true,
+      );
+      if (!identity.matchesScope(scope) ||
+          scope.host != '127.0.0.1' ||
+          scope.port != s['port']) {
+        _unknown();
+      }
+      return RemoteRenewalFixtureStatus._(scope, s['interfaceName'] as String);
+    } catch (_) {
+      _unknown();
+    }
+  }
+}
+
+final class RemoteRenewalGrant {
+  const RemoteRenewalGrant._(
+    this.actor,
+    this.state,
+    this.epoch,
+    this.expiresAt,
+  );
+  final String actor, state;
+  final int? epoch, expiresAt;
+  factory RemoteRenewalGrant.parse(
+    RemoteAdminJson response,
+    RemoteAdminV2Consent c,
+  ) {
+    if (!_keys(response, {'grant'}) || response['grant'] is! RemoteAdminJson) {
+      _unknown();
+    }
+    final g = response['grant'] as RemoteAdminJson;
+    if (g['v'] is! int || g['v'] != 1 || g['actor'] != c.params['actor']) {
+      _unknown();
+    }
+    final epoch = g['grantEpoch'], expires = g['expiresAt'];
+    if (epoch != null &&
+            (epoch is! int || epoch < 1 || epoch > 9007199254740991) ||
+        expires != null && (expires is! int || !_time(expires))) {
+      _unknown();
+    }
+    if (c.action == 'grant-renewal-v1') {
+      if (!_keys(g, {'v', 'actor', 'grantEpoch', 'expiresAt'}) ||
+          epoch == null ||
+          expires != c.params['expiresAt']) {
+        _unknown();
+      }
+      return RemoteRenewalGrant._(
+        g['actor'] as String,
+        'active',
+        epoch as int,
+        expires as int,
+      );
+    }
+    if (c.action == 'disable-renewal-v1') {
+      if (!_keys(g, {'v', 'actor', 'grantEpoch', 'disabled'}) ||
+          epoch != c.params['grantEpoch'] ||
+          g['disabled'] != true) {
+        _unknown();
+      }
+      return RemoteRenewalGrant._(
+        g['actor'] as String,
+        'disabled',
+        epoch as int,
+        null,
+      );
+    }
+    if (!_keys(g, {'v', 'actor', 'state', 'grantEpoch', 'expiresAt'}) ||
+        ![
+          'not_granted',
+          'active',
+          'disabled',
+          'expired',
+          'superseded',
+        ].contains(g['state']) ||
+        (g['state'] == 'not_granted'
+            ? epoch != null || expires != null
+            : epoch == null || expires == null)) {
+      _unknown();
+    }
+    return RemoteRenewalGrant._(
+      g['actor'] as String,
+      g['state'] as String,
+      epoch as int?,
+      expires as int?,
+    );
+  }
+}
+
+final class RemoteRenewalDevice {
+  const RemoteRenewalDevice._(
+    this.actor,
+    this.name,
+    this.fingerprint,
+    this.generation,
+    this.issuedAt,
+    this.expiresAt,
+    this.grantState,
+    this.grantEpoch,
+    this.grantExpiresAt,
+  );
+  final String actor, name, fingerprint, grantState;
+  final int generation, issuedAt, expiresAt;
+  final int? grantEpoch, grantExpiresAt;
+  static List<RemoteRenewalDevice> parseList(RemoteAdminJson response) {
+    if (!_keys(response, {'devices', 'v'}) ||
+        response['v'] is! int ||
+        response['v'] != 1 ||
+        response['devices'] is! List) {
+      _unknown();
+    }
+    final rows = response['devices'] as List;
+    if (rows.length > 1000) _unknown();
+    final ids = <String>{};
+    final result = <RemoteRenewalDevice>[];
+    for (final row in rows) {
+      if (!_keys(row, {
+            'actor',
+            'name',
+            'keyFingerprint',
+            'generation',
+            'credentialIssuedAt',
+            'expiresAt',
+            'grantState',
+            'grantEpoch',
+            'grantExpiresAt',
+          }) ||
+          !_match(_actor, row['actor']) ||
+          !ids.add(row['actor'] as String) ||
+          !RemoteV2WireValues.name(row['name']) ||
+          !_match(_hex, row['keyFingerprint']) ||
+          row['generation'] is! int ||
+          row['generation'] < 1 ||
+          row['generation'] > 9007199254740991 ||
+          row['credentialIssuedAt'] is! int ||
+          !_time(row['credentialIssuedAt']) ||
+          row['expiresAt'] is! int ||
+          row['expiresAt'] - row['credentialIssuedAt'] != 86400000 ||
+          ![
+            'not_granted',
+            'active',
+            'disabled',
+            'expired',
+            'superseded',
+          ].contains(row['grantState'])) {
+        _unknown();
+      }
+      final e = row['grantEpoch'], x = row['grantExpiresAt'];
+      if (row['grantState'] == 'not_granted'
+          ? e != null || x != null
+          : e is! int ||
+                e < 1 ||
+                e > 9007199254740991 ||
+                x is! int ||
+                !_time(x)) {
+        _unknown();
+      }
+      result.add(
+        RemoteRenewalDevice._(
+          row['actor'],
+          row['name'],
+          row['keyFingerprint'],
+          row['generation'],
+          row['credentialIssuedAt'],
+          row['expiresAt'],
+          row['grantState'],
+          e,
+          x,
+        ),
+      );
+    }
+    return List.unmodifiable(result);
+  }
 }

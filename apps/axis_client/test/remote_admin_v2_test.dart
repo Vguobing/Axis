@@ -109,6 +109,129 @@ Json invitation({
   },
 };
 void main() {
+  test('renewal fixture requires exact capability, scope, current actor proof and explicit grant', () {
+    final fixtureScope = RemoteScope.fromJson({
+      ...scope.toJson(),
+      'endpoint': 'https://127.0.0.1:8799',
+    }, allowTestLoopback: true);
+    RemoteAdminV2Consent consent() => RemoteAdminV2Consent.renewalGrant(
+      actor: actor,
+      fingerprint: 'e' * 64,
+      scope: fixtureScope,
+      expiresAt: now + 86400000,
+      confirmed: true,
+    );
+    expect(
+      () => RemoteAdminV2Consent.renewalGrant(
+        actor: actor,
+        fingerprint: 'e' * 64,
+        scope: fixtureScope,
+        expiresAt: now + 86400000,
+      ),
+      throwsA(errorCode('remote_v2_invalid_input')),
+    );
+    expect(
+      () => authorize(attempt(consent())),
+      throwsA(errorCode('remote_v2_unverified')),
+    );
+    final caps = {
+      ...health,
+      'capabilities': [
+        ...health['capabilities'],
+        'remote-credential-renewal-fixture-v1',
+      ],
+    };
+    final r = authorize(attempt(consent()), h: caps);
+    final body = r.takeBody(destination: r.uri, now: now);
+    expect(
+      body['proof'],
+      sign([
+        'axis/host-remote-control/v1',
+        ident.runtimeId,
+        ident.instanceId,
+        ident.port,
+        ident.journalId,
+        body['nonce'],
+        body['issuedAt'],
+        'grant-renewal-v1',
+        [
+          actor,
+          'e' * 64,
+          fixtureScope.endpoint,
+          fixtureScope.tlsFingerprint,
+          fixtureScope.runtimeId,
+          fixtureScope.journalId,
+          true,
+          now + 86400000,
+        ],
+      ]),
+    );
+    expect(
+      () => r.acceptReply(
+        source: r.uri,
+        response: {
+          'grant': {
+            'v': 1,
+            'actor': actor,
+            'grantEpoch': 1,
+            'expiresAt': now + 86400001,
+          },
+        },
+        now: now,
+      ),
+      throwsA(errorCode('remote_v2_outcome_unknown')),
+    );
+    expect(
+      () => RemoteInvitationV2.parse(
+        jsonEncode(
+          invitation(
+            mode: 'enroll',
+            target: null,
+            s: fixtureScope,
+          )['invitation'],
+        ),
+      ),
+      throwsFormatException,
+    );
+  });
+  test('renewal device rows reject duplicate actors and false grant state', () {
+    final row = {
+      'actor': actor,
+      'name': 'Fixture phone',
+      'keyFingerprint': 'e' * 64,
+      'generation': 1,
+      'credentialIssuedAt': now,
+      'expiresAt': now + 86400000,
+      'grantState': 'not_granted',
+      'grantEpoch': null,
+      'grantExpiresAt': null,
+    };
+    expect(
+      RemoteRenewalDevice.parseList({
+        'v': 1,
+        'devices': [row],
+      }).single.actor,
+      actor,
+    );
+    for (final rows in [
+      [row, row],
+      [
+        {...row, 'grantState': 'active'},
+      ],
+      [
+        {...row, 'generation': 0},
+      ],
+      [
+        {...row, 'expiresAt': now + 1},
+      ],
+    ]) {
+      expect(
+        () => RemoteRenewalDevice.parseList({'v': 1, 'devices': rows}),
+        throwsA(errorCode('remote_v2_outcome_unknown')),
+      );
+    }
+  });
+
   test('exact V2 actions share the original HMAC domain and strict binding; single use', () {
     final cases = [
       (prepare(), <Object?>[true, 2]),

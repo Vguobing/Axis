@@ -13,6 +13,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'axis_api.dart';
 import 'remote_contract.dart';
+import 'remote_renewal_fixture_dialog.dart';
 
 Future<void> showRemoteDevicesDialog({
   required BuildContext context,
@@ -22,8 +23,17 @@ Future<void> showRemoteDevicesDialog({
 }) => showDialog<void>(
   context: context,
   barrierDismissible: true,
-  builder: (_) =>
-      AxisRemoteDevicesDialog(api: api, english: english, isCurrent: isCurrent),
+  builder: (_) => api.renewalFixtureEnabled
+      ? RemoteRenewalFixtureDialog(
+          api: api,
+          english: english,
+          isCurrent: isCurrent,
+        )
+      : AxisRemoteDevicesDialog(
+          api: api,
+          english: english,
+          isCurrent: isCurrent,
+        ),
 );
 
 class AxisRemoteDevicesDialog extends StatefulWidget {

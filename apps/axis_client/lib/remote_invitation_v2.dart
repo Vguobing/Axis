@@ -74,8 +74,12 @@ abstract final class RemoteV2WireValues {
     invalid();
   }
 
-  static RemoteScope scope(Map<String, dynamic> data) =>
-      RemoteScope.fromJson({for (final k in scopeKeys) k: data[k]});
+  static RemoteScope scope(
+    Map<String, dynamic> data, {
+    bool allowTestLoopback = false,
+  }) => RemoteScope.fromJson({
+    for (final k in scopeKeys) k: data[k],
+  }, allowTestLoopback: allowTestLoopback);
   static String fingerprint(String publicKey) {
     final raw = bytes(publicKey, 65);
     if (raw.first != 4) invalid();
@@ -85,7 +89,10 @@ abstract final class RemoteV2WireValues {
 }
 
 final class RemoteInvitationV2 {
-  factory RemoteInvitationV2.parse(String raw) {
+  factory RemoteInvitationV2.parse(
+    String raw, {
+    bool allowTestLoopback = false,
+  }) {
     final data = RemoteV2WireValues.decode(raw);
     if (!RemoteV2WireValues.keys(data, {
           'v',
@@ -109,7 +116,7 @@ final class RemoteInvitationV2 {
     }
     RemoteV2WireValues.bytes(data['code'], 32);
     return RemoteInvitationV2._(
-      RemoteV2WireValues.scope(data),
+      RemoteV2WireValues.scope(data, allowTestLoopback: allowTestLoopback),
       mode as String,
       target as String?,
       data['code'] as String,
