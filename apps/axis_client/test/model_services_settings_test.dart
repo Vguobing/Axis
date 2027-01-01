@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:axis_client/axis_theme.dart';
 import 'package:axis_client/local_model_settings_presentation.dart';
 import 'package:axis_client/local_model_status.dart';
@@ -97,6 +99,45 @@ void main() {
         findsNothing,
       );
       await tester.pumpWidget(const SizedBox());
+      inventory.dispose();
+    },
+  );
+
+  testWidgets(
+    'native availability is route-scoped and late result after close is discarded',
+    (tester) async {
+      const native = MethodChannel('axis/native-local-provider-v1');
+      final methods = <String>[];
+      final response = Completer<Object?>();
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(native, (call) {
+        methods.add(call.method);
+        return response.future;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(native, null));
+      final inventory = LocalModelStatusController();
+      await openModelSettings(tester, inventory: inventory);
+      await tester.tap(find.byKey(section));
+      await tester.pumpAndSettle();
+      expect(methods, ['availability']);
+      await tester.tap(
+        find.byKey(const ValueKey('axis-settings-section-appearance')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(section));
+      await tester.pumpAndSettle();
+      expect(methods, ['availability']);
+      await tester.pumpWidget(const SizedBox());
+      response.complete({
+        'version': 1,
+        'source': 'mac-local-provider-registry-v1',
+        'value': {'state': 'unavailable', 'reason': 'profileUnverified'},
+      });
+      await tester.pumpAndSettle();
+      expect(find.text('待系统权限验证'), findsNothing);
+      expect(tester.takeException(), isNull);
+      expect(methods, ['availability']);
       inventory.dispose();
     },
   );
