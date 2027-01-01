@@ -148,3 +148,13 @@ test('generated persisted private certificate provider integrates with managed s
   assert.equal(safe.status,200);assert.equal(safe.body.journalId,f.store.journalId);
   await f.stop();const again=await f.start({...validBinding,port:started.port});assert.deepEqual(again.scope,started.scope);await f.stop();
 });
+
+test('retiring manager cannot confirm close while underlying certificate acquisition is unresolved',async t=>{
+  let release;const material=new Promise(resolve=>release=resolve);
+  const f=fixture(t,{provider:()=>material,certificateTimeoutMs:500});
+  const pending=f.start(),failure=assert.rejects(pending,fault('remote_scope_unavailable'));
+  await until(()=>f.counts().providerCount===1);
+  try{await assert.rejects(f.manager.close(),fault('remote_close_unconfirmed'));await failure;assert.equal(f.status().state,'closed');}
+  finally{release(f.cert);await new Promise(resolve=>setImmediate(resolve));}
+  assert.equal((await f.manager.close()).state,'closed');
+});

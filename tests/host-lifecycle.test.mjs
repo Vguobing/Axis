@@ -8,8 +8,9 @@ import { spawn } from 'node:child_process';
 import { createServer as tcpServer } from 'node:net';
 import http from 'node:http';
 import { start } from '../services/host/server.mjs';
-import { ensure,status,stop } from '../services/host/host-manager.mjs';
-import { challenge,verifyHostProof,makeStopProof } from '../services/host/lifecycle.mjs';
+import { AxisStore } from '../services/host/store.mjs';
+import { ensure,status,stop,stopOwnedForMaintenanceEvidence } from '../services/host/host-manager.mjs';
+import { challenge,verifyHostProof,makeStopProof,acquireRuntimeLock } from '../services/host/lifecycle.mjs';
 
 async function freePort(){
   const s=tcpServer();s.listen(0,'127.0.0.1');await once(s,'listening');
@@ -116,4 +117,125 @@ test('runtime proof cannot be mimicked by fake service even when private runtime
   assert.equal((await ensure({runtimeDir:dir,port})).state,'unknown_listener');
   assert.equal((await stop({runtimeDir:dir,port})).state,'unknown_listener');
   assert.equal(fake.listening,true);
+});
+
+const failureWorker=new URL('./managed_host_close_failure_worker.mjs',import.meta.url).pathname;
+const managerFile=new URL('../services/host/host-manager.mjs',import.meta.url).pathname;
+async function runChild(file,args){
+  const p=spawn(process.execPath,[file,...args],{stdio:['ignore','pipe','pipe']});let out='';
+  p.stdout.on('data',d=>out+=d);p.stderr.resume();
+  const timer=setTimeout(()=>p.kill('SIGKILL'),10000);
+  try{const [code]=await once(p,'close');return {code,out:out.trim()};}finally{clearTimeout(timer);}
+}
+async function lockProbe(root){return (await runChild(failureWorker,['lock-probe',root])).out;}
+function nextMessage(child){
+  return new Promise((resolve,reject)=>{
+    const timer=setTimeout(()=>{cleanup();reject(Error('isolated worker message timeout'));},8000);
+    const data=message=>{cleanup();resolve(message);},ended=()=>{cleanup();reject(Error('isolated worker exited early'));};
+    const cleanup=()=>{clearTimeout(timer);child.off('message',data);child.off('exit',ended);};
+    child.once('message',data);child.once('exit',ended);
+  });
+}
+test('owned child clean-close IPC plus actual exit and retained same runtime SQLite lock are required for maintenance evidence',async t=>{
+  const root=temp(t),port=await freePort(),opts={runtimeDir:root,port};
+  const ready=await ensure(opts);assert.equal(ready.state,'ready');assert.equal(ready.started,true);
+  t.after(async()=>{await stop(opts);});
+  const wrong=await stopOwnedForMaintenanceEvidence({...opts,instanceId:challenge()});
+  assert.equal(wrong.state,'maintenance_unconfirmed');assert.equal((await status(opts)).state,'ready');
+  const lease=await stopOwnedForMaintenanceEvidence({...opts,instanceId:ready.instanceId});
+  assert.equal(lease.state,'owned_exit_verified');assert.equal(lease.exitConfirmed,true);assert.equal(lease.cleanCloseConfirmed,true);
+  assert.equal(lease.maintenanceAllowed,false);assert.equal(lease.migrationAllowed,false);assert.equal(lease.journalId,ready.journalId);
+  try{
+    assert.equal(lease.lockHeld,true);assert.equal((await status(opts)).state,'stopped');
+    assert.equal(await lockProbe(root),'busy');
+    const again=await stopOwnedForMaintenanceEvidence({...opts,instanceId:ready.instanceId});
+    assert.equal(again.state,'maintenance_unconfirmed');
+  }finally{lease.release();}
+  assert.equal(lease.lockHeld,false);assert.equal(await lockProbe(root),'acquired');
+});
+test('cross-CLI detached host and port-free are never actual owned exit or maintenance proof',async t=>{
+  const root=temp(t),port=await freePort(),opts={runtimeDir:root,port};
+  t.after(async()=>{await stop(opts);});
+  const result=await runChild(managerFile,['ensure','--runtime',root,'--port',String(port)]);
+  assert.equal(result.code,0);const ready=JSON.parse(result.out);assert.equal(ready.state,'ready');
+  const denied=await stopOwnedForMaintenanceEvidence({...opts,instanceId:ready.instanceId});
+  assert.equal(denied.state,'maintenance_unconfirmed');assert.equal((await status(opts)).state,'ready');
+  const stopped=await stop({...opts,instanceId:ready.instanceId});
+  assert.equal(stopped.state,'stopped');assert.equal(stopped.exitConfirmed,false);assert.equal(stopped.cleanCloseConfirmed,false);
+  assert.equal(stopped.maintenanceAllowed,false);
+  const free=await stopOwnedForMaintenanceEvidence({...opts,instanceId:ready.instanceId});
+  assert.equal(free.state,'maintenance_unconfirmed');
+  // Only a test-owned runtime; wait for the separate normal host to finish
+  // releasing its lock rather than deleting the directory as soon as port frees.
+  const deadline=Date.now()+3000;for(;;){if(await lockProbe(root)==='acquired')break;
+    if(Date.now()>deadline)throw Error('isolated ordinary host did not release lock');await new Promise(r=>setTimeout(r,40));}
+});
+for(const mode of ['controller','controller-async','controller-unknown','sqlite'])test('unconfirmed '+mode+' close retains the actual lock while the old process is alive',async t=>{
+  const root=temp(t),port=await freePort(),opts={runtimeDir:root,port};
+  const worker=spawn(process.execPath,[failureWorker,mode,root,String(port)],{stdio:['ignore','ignore','pipe','ipc']});worker.stderr.resume();
+  let stopped=false;
+  try{
+    const ready=await nextMessage(worker);assert.equal(ready.kind,'ready');
+    const failure=nextMessage(worker);
+    const result=await stop({...opts,instanceId:ready.instanceId});
+    assert.equal(result.state,'stopped');assert.equal(result.exitConfirmed,false);assert.equal(result.maintenanceAllowed,false);
+    const event=await failure;assert.equal(event.kind,'unconfirmed');assert.equal(event.instanceId,ready.instanceId);assert.equal(event.dbOpen,true);
+    assert.equal(worker.exitCode,null);assert.equal(await lockProbe(root),'busy');
+    const denied=await stopOwnedForMaintenanceEvidence({...opts,instanceId:ready.instanceId});
+    assert.equal(denied.state,'maintenance_unconfirmed');
+    const exited=once(worker,'close');worker.send('terminate-test-worker');const [code]=await exited;stopped=true;
+    assert.equal(code,77);assert.equal(await lockProbe(root),'acquired');
+  }finally{if(!stopped&&worker.exitCode===null&&worker.signalCode===null){const exited=once(worker,'close');worker.kill('SIGKILL');await exited;}}
+});
+test('slow ordinary POST and pair body begun before accepted stop cannot mutate after retirement',{timeout:15000},async t=>{
+  const root=temp(t),host=start({runtimeDir:root,port:0});await once(host.server,'axis-ready');
+  const port=host.server.address().port,token=fs.readFileSync(join(root,'admin-token'),'utf8').trim(),actor=host.store.auth(token);
+  const projects=host.store.db.prepare('SELECT count(*) AS n FROM workspace_projects').get().n;
+  const devices=host.store.db.prepare('SELECT count(*) AS n FROM devices').get().n;
+  const pair=host.store.pairCode(actor),pairCode=pair.code;
+  assert.equal(typeof pairCode,'string');
+  const gate=[];let seen=0;const heard=new Promise(resolve=>host.server.on('request',req=>{
+    if(['/api/projects','/api/pair'].includes(req.url)&&++seen===2)resolve();
+  }));
+  function slow(path,value){
+    const text=JSON.stringify(value),split=Math.floor(text.length/2);
+    let req;const result=new Promise(resolve=>{
+      req=http.request({hostname:'127.0.0.1',port,path,method:'POST',agent:false,
+        headers:{authorization:'Bearer '+token,'content-type':'application/json','content-length':Buffer.byteLength(text)}},
+        res=>{res.resume();res.once('end',()=>resolve(res.statusCode));});
+      req.once('error',()=>resolve('socket_closed'));req.write(text.slice(0,split));
+    });
+    gate.push(()=>req.end(text.slice(split)));return result;
+  }
+  const p=slow('/api/projects',{requestId:'slow-project-request-0001',name:'No late creation'});
+  const q=slow('/api/pair',{code:pairCode,name:'No late pairing'});
+  const closed=once(host.server,'axis-closed');
+  try{
+    await heard;
+    const nonce=challenge(),proof=await probe(port,nonce);assert.equal(verifyHostProof(token,port,nonce,proof),true);
+    const stopResponse=await postStop(port,makeStopProof(token,proof));assert.equal(stopResponse.status,200);
+    assert.equal(await lockProbe(root),'busy');
+    gate.forEach(f=>f());
+    for(const code of await Promise.all([p,q]))assert.ok(code===503||code==='socket_closed');
+    await closed;
+    assert.equal(host.store.db.isOpen,false);
+    const reopened=new AxisStore(join(root,'axis.sqlite'),token);
+    try{
+      assert.equal(reopened.db.prepare('SELECT count(*) AS n FROM workspace_projects').get().n,projects);
+      assert.equal(reopened.db.prepare('SELECT count(*) AS n FROM devices').get().n,devices);
+      assert.equal(reopened.db.prepare('SELECT used_at FROM pair_codes').get().used_at,null);
+    }finally{reopened.close();}
+  }finally{gate.forEach(f=>{try{f();}catch{}});if(host.server.listening)host.server.close();}
+});
+test('async controller close must settle successfully before managed SQLite close and runtime lock release',async t=>{
+  const root=temp(t);let resolve;
+  const pending=new Promise(r=>resolve=r);
+  const host=start({runtimeDir:root,port:0,localModelInventoryAdmin:{supportsStatus:false,dispatch(){throw Error('unused');},close(){return pending;}}});
+  await once(host.server,'axis-ready');
+  let confirmed=false;const closed=once(host.server,'axis-closed').then(()=>{confirmed=true;});
+  host.server.close();
+  try{
+    assert.equal(await lockProbe(root),'busy');assert.equal(confirmed,false);assert.equal(host.store.db.isOpen,true);
+  }finally{resolve();}
+  await closed;assert.equal(host.store.db.isOpen,false);assert.equal(await lockProbe(root),'acquired');
 });

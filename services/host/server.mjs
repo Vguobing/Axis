@@ -161,6 +161,20 @@ function reply(res,status,obj){
   res.writeHead(status,{'content-type':'application/json; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff'});
   res.end(JSON.stringify(obj));
 }
+// A controller close failure is evidence of an unconfirmed stop, not a
+// successful resolution. Preserve synchronous outcomes and observe async
+// failures without unhandled rejections or leaking controller data.
+function closeOutcome(close,label){
+  // Existing controller close() completes with void or an explicit true.
+  // An unknown object/false is not a positive close acknowledgement.
+  const confirmed=value=>{const ok=value===undefined||value===true;if(!ok)console.error(label);return ok;};
+  try{
+    const value=close();
+    if(value&&typeof value.then==='function')
+      return Promise.resolve(value).then(confirmed,()=>{console.error(label);return false;});
+    return confirmed(value);
+  }catch{console.error(label);return false;}
+}
 export function createServer(storeOrProvider,{identity:identityProvider=()=>null,onStopBegin=()=>{},onStop=()=>{},remoteManager:remoteManagerProvider=null,remoteClock=Date.now,enableEnrollmentV2=false,remoteRenewalAdmission=null,directoryProjectAdmin=null,directoryClock=Date.now,localModelInventoryAdmin=null,nativeModelController=null,nativeModelClock=Date.now,providerAccountController=null,providerAccountClock=Date.now,providerRecoveryController=null,providerRecoveryClock=Date.now}={}){
   if(typeof enableEnrollmentV2!=='boolean'||(enableEnrollmentV2&&typeof remoteManagerProvider!=='function'))throw TypeError('Invalid enrollment control configuration');
   if(directoryProjectAdmin!==null&&(typeof directoryProjectAdmin.dispatch!=='function'||typeof directoryProjectAdmin.close!=='function'))
@@ -172,19 +186,19 @@ export function createServer(storeOrProvider,{identity:identityProvider=()=>null
     try{return enableRenewalFixture&&remoteRenewalAdmission.current(store,identity)===true;}catch{return false;}
   }
   const directoryGate=createDirectoryProjectAdminGate({clock:directoryClock});
-  let directoryClosed=false;
+  let directoryClosed=false,directoryClose=null;
   const closeDirectory=()=>{
-    if(directoryClosed||!directoryProjectAdmin)return;
+    if(directoryClosed||!directoryProjectAdmin)return directoryClose;
     directoryClosed=true;
-    try{directoryProjectAdmin.close();}catch{console.error('Axis directory registry shutdown could not be confirmed');}
+    return directoryClose=closeOutcome(()=>directoryProjectAdmin.close(),'Axis directory registry shutdown could not be confirmed');
   };
   if(localModelInventoryAdmin!==null&&(typeof localModelInventoryAdmin.dispatch!=='function'||typeof localModelInventoryAdmin.close!=='function'))
     throw TypeError('Invalid local model inventory admin configuration');
-  let inventoryClosed=false;
+  let inventoryClosed=false,inventoryClose=null;
   const closeInventory=()=>{
-    if(inventoryClosed||!localModelInventoryAdmin)return;
+    if(inventoryClosed||!localModelInventoryAdmin)return inventoryClose;
     inventoryClosed=true;
-    try{localModelInventoryAdmin.close();}catch{console.error('Axis model inventory shutdown could not be confirmed');}
+    return inventoryClose=closeOutcome(()=>localModelInventoryAdmin.close(),'Axis model inventory shutdown could not be confirmed');
   };
   if(nativeModelController!==null&&['dispatch','close','interrupt','supportsHost'].some(k=>typeof nativeModelController[k]!=='function'))
     throw TypeError('Invalid native model QA controller');
@@ -192,9 +206,7 @@ export function createServer(storeOrProvider,{identity:identityProvider=()=>null
   const closeNative=()=>{
     if(nativeClosed||!nativeModelController)return nativeClose;
     nativeClosed=true;
-    try{nativeClose=Promise.resolve(nativeModelController.close());}
-    catch(error){nativeClose=Promise.reject(error);}
-    nativeClose=nativeClose.catch(()=>console.error('Axis native QA shutdown could not be confirmed'));return nativeClose;
+    return nativeClose=closeOutcome(()=>nativeModelController.close(),'Axis native QA shutdown could not be confirmed');
   };
   const nativeSupports=store=>!nativeClosed&&nativeModelController?.supportsStatus===true&&nativeModelController.supportsHost(store)===true;
   // Default-off account control. The managed application and CLI never
@@ -208,9 +220,7 @@ export function createServer(storeOrProvider,{identity:identityProvider=()=>null
     const bound=providerFixtureStarts.get(providerAccountController);
     if(bound&&bound.server!==server)return providerClose;
     providerFixtureStarts.delete(providerAccountController);
-    try{providerClose=Promise.resolve(providerAccountController.close());}
-    catch(error){providerClose=Promise.reject(error);}
-    providerClose=providerClose.catch(()=>console.error('Axis account control shutdown could not be confirmed'));return providerClose;
+    return providerClose=closeOutcome(()=>providerAccountController.close(),'Axis account control shutdown could not be confirmed');
   };
   const providerSupports=store=>{
     if(providerClosed||!providerAccountController)return false;
@@ -230,8 +240,7 @@ export function createServer(storeOrProvider,{identity:identityProvider=()=>null
     const bound=providerRecoveryFixtureStarts.get(providerRecoveryController);
     if(bound&&bound.server!==server)return recoveryClose;
     providerRecoveryFixtureStarts.delete(providerRecoveryController);
-    try{recoveryClose=Promise.resolve(providerRecoveryController.close());}catch(error){recoveryClose=Promise.reject(error);}
-    recoveryClose=recoveryClose.catch(()=>console.error('Axis recovery fixture shutdown could not be confirmed'));return recoveryClose;
+    return recoveryClose=closeOutcome(()=>providerRecoveryController.close(),'Axis recovery fixture shutdown could not be confirmed');
   };
   const recoverySupports=store=>{
     if(recoveryClosed||!providerRecoveryController)return false;
@@ -240,9 +249,19 @@ export function createServer(storeOrProvider,{identity:identityProvider=()=>null
       providerRecoveryController.supportsStatus===true&&providerRecoveryController.supportsHost(store)===true;}catch{return false;}
   };
   const remoteGate=createRemoteControlGate({clock:remoteClock,enableEnrollmentV2,enableRenewalFixture});
+  let accepting=true,activeRequests=0,drainWaiters=[];
+  const retireRequests=()=>{accepting=false;};
+  const settleRequests=()=>{if(activeRequests===0){const waiting=drainWaiters;drainWaiters=[];for(const resolve of waiting)resolve(true);}};
+  const requestDrain=()=>!accepting?(activeRequests===0?true:new Promise(resolve=>drainWaiters.push(resolve))):false;
+  const closeControls=()=>{retireRequests();return [closeDirectory(),closeInventory(),closeNative(),closeProvider(),closeRecovery()].filter(v=>v!==null&&v!==undefined);};
   const server=http.createServer({requestTimeout:10000,headersTimeout:5000,maxHeaderSize:8192}, async(req,res)=>{
+    activeRequests++;
     try{
+      if(!accepting)throw new Fault(503,'host_stopping','Host control unavailable');
       const store=typeof storeOrProvider==='function'?storeOrProvider():storeOrProvider;
+      const isAdmitted=()=>accepting&&(typeof storeOrProvider==='function'?storeOrProvider():storeOrProvider)===store;
+      const requireAdmitted=()=>{if(!isAdmitted())throw new Fault(503,'host_stopping','Host control unavailable');};
+      const readCurrentBody=async(options)=>{const data=await body(req,options);requireAdmitted();return data;};
       if(!store)throw new Fault(503,'host_starting','Host has not finished starting');
       // Native clients only; this milestone intentionally denies browser cross-origin calls and arbitrary Host headers.
       if(req.headers.origin || req.headers['sec-fetch-site'])throw new Fault(403,'browser_origin','Only native clients at this milestone');
@@ -276,8 +295,8 @@ export function createServer(storeOrProvider,{identity:identityProvider=()=>null
            req.headers['content-type']!=='application/json'||!/^([1-9][0-9]{0,3})$/.test(req.headers['content-length']??'')||
            Number(req.headers['content-length'])>4096)denied();
         const header=req.headers.authorization;if(typeof header!=='string'||header.length!==50||!header.startsWith('Bearer '))denied();
-        const data=await body(req,{canonical:true}),token=header.slice(7),action=match[1];
-        const isHostCurrent=()=>!recoveryClosed&&identityProvider()===identity&&(typeof storeOrProvider==='function'?storeOrProvider():storeOrProvider)===store;
+        const data=await readCurrentBody({canonical:true}),token=header.slice(7),action=match[1];
+        const isHostCurrent=()=>isAdmitted()&&!recoveryClosed&&identityProvider()===identity&&(typeof storeOrProvider==='function'?storeOrProvider():storeOrProvider)===store;
         const isRequestCurrent=()=>isHostCurrent()&&!req.aborted&&!res.destroyed;
         if(!isRequestCurrent())denied();
         const params=recoveryGate.authorize({token,identity,store,action,data});
@@ -304,8 +323,8 @@ export function createServer(storeOrProvider,{identity:identityProvider=()=>null
            req.headers['content-type']!=='application/json'||!/^([1-9][0-9]{0,3})$/.test(req.headers['content-length']??'')||
            Number(req.headers['content-length'])>4096)denied();
         const header=req.headers.authorization;if(typeof header!=='string'||header.length!==50||!header.startsWith('Bearer '))denied();
-        const data=await body(req,{canonical:true}),token=header.slice(7),action=match[1];
-        const isHostCurrent=()=>!providerClosed&&identityProvider()===identity&&(typeof storeOrProvider==='function'?storeOrProvider():storeOrProvider)===store;
+        const data=await readCurrentBody({canonical:true}),token=header.slice(7),action=match[1];
+        const isHostCurrent=()=>isAdmitted()&&!providerClosed&&identityProvider()===identity&&(typeof storeOrProvider==='function'?storeOrProvider():storeOrProvider)===store;
         const isRequestCurrent=()=>isHostCurrent()&&!req.aborted&&!res.destroyed;
         if(!isRequestCurrent())denied();
         const params=providerGate.authorize({token,identity,store,action,data});
@@ -326,16 +345,13 @@ export function createServer(storeOrProvider,{identity:identityProvider=()=>null
         // Stop is instance-bound and authenticated without transmitting the
         // admin token or trusting any health JSON/PID claim.
         if(!identity)throw new Fault(404,'not_found','Managed host control unavailable');
-        const data=await body(req);
+        const data=await readCurrentBody();
         if(!identity.authorizeStop(data))throw new Fault(403,'stop_denied','Invalid or stale host stop proof');
         // Invalidate remote scope immediately on accepted host stop, before
         // HTTP response/draining sockets. No new remote start during drain.
-        closeDirectory();
-        closeInventory();
-        closeNative();
-        closeProvider();
-        closeRecovery();
-        onStopBegin();
+        retireRequests(); // synchronous admission retirement before any cleanup
+        onStopBegin(); // invalidate remote scope immediately
+        closeControls();
         let shutdownRequested=false;
         const shutdown=()=>{if(!shutdownRequested){shutdownRequested=true;onStop();}};
         res.once('finish',shutdown);res.once('close',shutdown);
@@ -359,8 +375,8 @@ export function createServer(storeOrProvider,{identity:identityProvider=()=>null
            Number(req.headers['content-length'])>4096)inventoryDenied();
         const header=req.headers.authorization;
         if(typeof header!=='string'||header.length!==50||!header.startsWith('Bearer '))inventoryDenied();
-        const data=await body(req,{canonical:true});
-        const isHostCurrent=()=>!inventoryClosed&&!req.aborted&&!res.destroyed&&identityProvider()===identity&&
+        const data=await readCurrentBody({canonical:true});
+        const isHostCurrent=()=>isAdmitted()&&!inventoryClosed&&!req.aborted&&!res.destroyed&&identityProvider()===identity&&
           (typeof storeOrProvider==='function'?storeOrProvider():storeOrProvider)===store;
         if(!isHostCurrent())inventoryDenied();
         const result=await localModelInventoryAdmin.dispatch({token:header.slice(7),identity,store,action:match[1],data,isHostCurrent});
@@ -382,8 +398,8 @@ export function createServer(storeOrProvider,{identity:identityProvider=()=>null
            req.headers['content-type']!=='application/json'||!/^([1-9][0-9]{0,3})$/.test(req.headers['content-length']??'')||
            Number(req.headers['content-length'])>4096)denied();
         const header=req.headers.authorization;if(typeof header!=='string'||header.length!==50||!header.startsWith('Bearer '))denied();
-        const data=await body(req,{canonical:true}),token=header.slice(7),action=match[1];
-        const isHostCurrent=()=>!nativeClosed&&identityProvider()===identity&&(typeof storeOrProvider==='function'?storeOrProvider():storeOrProvider)===store;
+        const data=await readCurrentBody({canonical:true}),token=header.slice(7),action=match[1];
+        const isHostCurrent=()=>isAdmitted()&&!nativeClosed&&identityProvider()===identity&&(typeof storeOrProvider==='function'?storeOrProvider():storeOrProvider)===store;
         const isRequestCurrent=()=>isHostCurrent()&&!req.aborted&&!res.destroyed;
         if(!isRequestCurrent())denied();
         const params=nativeGate.authorize({token,identity,store,action,data});
@@ -409,7 +425,7 @@ export function createServer(storeOrProvider,{identity:identityProvider=()=>null
            req.headers['content-type']!=='application/json')throw new Fault(403,'directory_admin_denied','Verified local project directory authorization required');
         const header=req.headers.authorization;
         if(typeof header!=='string'||header.length!==50||!header.startsWith('Bearer '))throw new Fault(403,'directory_admin_denied','Verified local project directory authorization required');
-        const data=await body(req,{canonical:true}),currentIdentity=identityProvider();
+        const data=await readCurrentBody({canonical:true}),currentIdentity=identityProvider();
         if(directoryClosed||currentIdentity!==identity)throw new Fault(403,'directory_admin_denied','Verified local project directory authorization required');
         const action=match[1],token=header.slice(7),params=directoryGate.authorize({token,identity:currentIdentity,store,action,data});
         // Controller independently checks current local admin and actual project;
@@ -433,7 +449,7 @@ export function createServer(storeOrProvider,{identity:identityProvider=()=>null
           countHeader('content-length')!==1||['origin','sec-fetch-site','proxy-authorization','expect','transfer-encoding'].some(k=>countHeader(k)!==0)||
           !/^[1-9][0-9]{0,3}$/.test(req.headers['content-length']??'')||Number(req.headers['content-length'])>4096))
           throw new Fault(403,'remote_control_denied','Local verified administrator confirmation required');
-        const data=await body(req,{canonical:true});
+        const data=await readCurrentBody({canonical:true});
         // Recheck actual current instance after body receipt. Proof is
         // consumed before invoking any manager operation, including invite.
         const currentIdentity=identityProvider();
@@ -446,14 +462,15 @@ export function createServer(storeOrProvider,{identity:identityProvider=()=>null
         const action=match[1],token=header.slice(7),params=remoteGate.authorize({token,identity:currentIdentity,store,action,data});
         if(action==='devices-v2')return reply(res,200,readRemoteDeviceAuthorizationsV2(store,token));
         const result=await executeRemoteControl(remoteManagerProvider?.(),token,action,params);
+        requireAdmitted();
         if(enableRenewalFixture&&(!renewalCurrent(store,currentIdentity)||identityProvider()!==currentIdentity||req.aborted||res.destroyed))
           throw new Fault(503,'scope_unavailable','Remote control outcome must be reviewed');
         return reply(res,200,result);
       }
-      if(m==='POST'&&p==='/api/pair')return reply(res,201,store.pair(await body(req)));
+      if(m==='POST'&&p==='/api/pair')return reply(res,201,store.pair(await readCurrentBody()));
       const header=req.headers.authorization??'';
       // POST data read before auth: re-evaluate expiry/revocation after an async request body.
-      const data=m==='POST'?await body(req):null;
+      const data=m==='POST'?await readCurrentBody():null;
       const actor=store.auth(header.startsWith('Bearer ')?header.slice(7):null);
       // Legacy clients may omit the field. A new managed client pins its
       // authenticated request to the exact verified SQLite journal. Reject
@@ -491,22 +508,22 @@ export function createServer(storeOrProvider,{identity:identityProvider=()=>null
       throw new Fault(404,'not_found','Endpoint not found');
     }catch(err){
       if(res.headersSent){res.end();return;}
-      if(err instanceof Fault)return reply(res,err.status,{error:err.code,message:err.message});
+      if(err instanceof Fault){if(!res.destroyed&&!res.writableEnded)return reply(res,err.status,{error:err.code,message:err.message});return;}
       // Avoid printing request bodies or credentials, even on error.
       console.error('Axis internal error:',err?.name??'Error');
-      reply(res,500,{error:'internal',message:'Host state could not be confirmed; refresh before taking any further action'});
-    }
+      if(!res.destroyed&&!res.writableEnded)reply(res,500,{error:'internal',message:'Host state could not be confirmed; refresh before taking any further action'});
+    }finally{activeRequests--;settleRequests();}
   });
   // Optional local controls release before server drain and remain unavailable
   // to in-flight requests. Directory registration is opt-in; managed model
   // inventory is inert until a separately authenticated explicit refresh.
-  if(directoryProjectAdmin||localModelInventoryAdmin||nativeModelController||providerAccountController||providerRecoveryController){
-    const closeControls=()=>{closeDirectory();closeInventory();closeNative();closeProvider();closeRecovery();};
-    const closeLocal=server.close.bind(server);
-    server.close=(...args)=>{closeControls();return closeLocal(...args);};
-    server.once('error',closeControls);
-    server.once('close',closeControls);
-  }
+  const closeLocal=server.close.bind(server);
+  server.close=(...args)=>{closeControls();return closeLocal(...args);};
+  server.once('error',closeControls);
+  server.once('close',closeControls);
+  Object.defineProperty(server,'retireRequests',{value:retireRequests});
+  Object.defineProperty(server,'requestDrain',{value:requestDrain});
+  Object.defineProperty(server,'controlCloseOutcomes',{value:closeControls});
   Object.defineProperty(server,'nativeModelClose',{value:()=>nativeClose});
   Object.defineProperty(server,'providerAccountClose',{value:()=>providerClose});
   Object.defineProperty(server,'providerRecoveryClose',{value:()=>recoveryClose});
@@ -519,7 +536,7 @@ function startManaged({runtimeDir,port=8788,instanceId,enableEnrollmentV2=false,
   // A test owner may inject a fixture controller or explicitly disable it;
   // CLI/HTTP callers cannot supply a daemon address or source configuration.
   const modelInventory=localModelInventoryAdmin===undefined?createLocalModelInventoryAdmin():localModelInventoryAdmin;
-  let store=null,lock=null,identity=null,runtime=null,remote=null,closing=false,remoteClose=null;
+  let store=null,lock=null,identity=null,runtime=null,remote=null,closing=false,remoteClose=null,shutdownSettled=false;
   // Snapshot fixed fixture-only paths after opening. Recheck the same
   // files, root and OS lock before each local proof and every HTTPS scope use.
   let fixtureDB=null,fixtureToken=null;
@@ -568,25 +585,36 @@ function startManaged({runtimeDir,port=8788,instanceId,enableEnrollmentV2=false,
   const beginClosing=()=>{
     if(closing)return;
     closing=true;
+    server.retireRequests();
     if(remote){
-      // Manager.close immediately invalidates scope, including pending start,
-      // and cancels its owned listener. Keep the promise for final cleanup.
-      // Never wait to do this until the local HTTP server has drained.
-      try{remoteClose=Promise.resolve(remote.close());}
-      catch(error){remoteClose=Promise.reject(error);}
-      remoteClose=remoteClose.catch(()=>console.error('Axis remote shutdown could not be confirmed'));
+      // Invalidate the remote scope before local HTTP drain. A failed remote
+      // close or outstanding owned work must not become a success signal.
+      remoteClose=closeOutcome(async()=>{const result=await remote.close();return result?.state==='closed';},'Axis remote shutdown could not be confirmed');
     }
   };
   const server=createServer(()=>store,{identity:()=>identity,onStopBegin:beginClosing,onStop:()=>server.close(),remoteManager,enableEnrollmentV2,...(renewalFixture?{remoteRenewalAdmission:{marker:RENEWAL_FIXTURE_ADMISSION,current:fixtureCurrent}}:{}),localModelInventoryAdmin:modelInventory,nativeModelController,nativeModelClock,providerAccountController,providerAccountClock});
   const closeLocal=server.close.bind(server);
   server.close=(...args)=>{beginClosing();return closeLocal(...args);};
+  const lifecycleEvidence=()=>identity?.journalId?Object.freeze({instanceId:identity.instanceId,runtimeId:identity.runtimeId,
+    journalId:identity.journalId,port:identity.port}):null;
   server.on('close',()=>{
     beginClosing();
-    const finish=()=>{try{store?.close();}finally{lock?.release();server.emit('axis-closed');}};
-    const nativeClose=server.nativeModelClose(),providerClose=server.providerAccountClose();
-    if(!remoteClose&&!nativeClose&&!providerClose){finish();return;}
-    // Keep SQLite and lock until optional owned listeners have drained.
-    Promise.allSettled([remoteClose,nativeClose,providerClose]).finally(finish);
+    if(shutdownSettled)return;
+    shutdownSettled=true;
+    const unconfirmed=()=>server.emit('axis-close-unconfirmed',lifecycleEvidence());
+    const finish=outcomes=>{
+      if(outcomes.some(value=>value!==true)){unconfirmed();return;}
+      try{
+        if(store){store.close();if(store.db.isOpen!==false)throw Error();}
+        // Do not finally-release this actual lock if close failed. A dying
+        // owned process releases the OS lock; a live uncertain process keeps it.
+        if(lock){lock.release();lock=null;}
+      }catch{unconfirmed();return;}
+      server.emit('axis-closed',lifecycleEvidence());
+    };
+    const outcomes=[...server.controlCloseOutcomes(),server.requestDrain(),...(remoteClose===null?[]:[remoteClose])];
+    if(outcomes.every(value=>typeof value==='boolean')){finish(outcomes);return;}
+    Promise.all(outcomes).then(finish,unconfirmed);
   });
   // Bind BEFORE touching runtime files; lock BEFORE token/DB migration.
   server.listen(port,'127.0.0.1',()=>{
@@ -646,7 +674,7 @@ function startManaged({runtimeDir,port=8788,instanceId,enableEnrollmentV2=false,
       }
       if(providerAccountController)providerFixtureStarts.set(providerAccountController,{server,store,identity});
       console.log('Axis local demo host: http://127.0.0.1:'+server.address().port+' (admin token stored privately in runtime directory)');
-      server.emit('axis-ready');
+      server.emit('axis-ready',lifecycleEvidence());
     }catch(err){server.close();server.emit('error',err);}
   });
   return {server,get store(){return store;}};
@@ -744,5 +772,20 @@ if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.ur
   if(!Number.isSafeInteger(port)||port<1024||port>65535)throw Error('Invalid local port');
   const {server}=start({runtimeDir:path.resolve(get('--runtime',path.join(root,'.axis-runtime'))),port,instanceId:get('--instance-id',undefined)});
   server.on('error',err=>{console.error('Axis host startup failed:',err?.code??err?.name);process.exitCode=1;});
+  // The spawning supervisor can observe its own ChildProcess and these
+  // private IPC receipts. Disconnected/legacy launchers receive no evidence;
+  // this is never exposed as an HTTP proof or persistent PID.
+  let pendingReceipts=0;
+  function notify(phase,evidence){
+    if(!evidence||typeof process.send!=='function'||!process.connected)return;
+    const channel=process.channel;if(pendingReceipts++===0)channel?.ref();
+    let completed=false;
+    const done=()=>{if(completed)return;completed=true;if(--pendingReceipts===0)channel?.unref();};
+    try{process.send({kind:'axis-managed-host-lifecycle-v1',phase,...evidence},done);}catch{done();}
+  }
+  process.channel?.unref();
+  server.on('axis-ready',e=>notify('ready',e));
+  server.on('axis-closed',e=>notify('closed',e));
+  server.on('axis-close-unconfirmed',e=>{console.error('Axis host close unconfirmed; runtime lock retained until process exit');process.exitCode=1;notify('close_unconfirmed',e);});
   for(const sig of ['SIGINT','SIGTERM'])process.on(sig,()=>server.close());
 }

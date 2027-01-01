@@ -76,12 +76,12 @@ export function createRemoteListenerManager({store,certificateProvider,networkIn
   if(!store||typeof certificateProvider!=='function'||typeof networkInterfaces!=='function'||typeof allowTestLoopback!=='boolean'||!Number.isInteger(checkIntervalMs)||checkIntervalMs<25||checkIntervalMs>5000||!Number.isInteger(certificateTimeoutMs)||certificateTimeoutMs<25||certificateTimeoutMs>10000||typeof enableEnrollmentV2!=='boolean'||(enableEnrollmentV2&&typeof backupBeforeV2Migration!=='function'))throw new TypeError('Invalid remote listener configuration');
   if(typeof enableRenewalFixture!=='boolean'||(enableRenewalFixture&&(!enableEnrollmentV2||!allowTestLoopback||store.remoteCredentialRenewalFixture!==true||
     typeof backupBeforeRenewalMigration!=='function'||typeof renewalRuntimeCurrent!=='function')))throw TypeError('Invalid renewal fixture configuration');
-  let current=null,providerFlight=null,retired=false,lastReason='not_started',v2PreparedSchema=null,renewalPrepared=false;
+  let current=null,providerFlight=null,retired=false,shutdownFailed=false,lastReason='not_started',v2PreparedSchema=null,renewalPrepared=false;
   function fixtureCurrent(){
     if(!enableRenewalFixture)return false;
     try{return renewalRuntimeCurrent()===true;}catch{return false;}
   }
-  function requireFixture(){if(!fixtureCurrent()||retired)reject(403,'remote_protocol_denied','Renewal fixture unavailable');}
+  function requireFixture(){if(!fixtureCurrent()||retired||shutdownFailed)reject(403,'remote_protocol_denied','Renewal fixture unavailable');}
 
   const authorize=token=>{const actor=store.auth(token);store.admin(actor);return actor;};
   // Durable marker/table presence means this journal has selected v2-only
@@ -96,7 +96,7 @@ export function createRemoteListenerManager({store,certificateProvider,networkIn
     return enableEnrollmentV2&&store.db.prepare('PRAGMA user_version').get().user_version===3&&v2PreparedSchema!==null&&schema?.type==='table'&&schema.sql===v2PreparedSchema&&v2Marker()?.value==='1';
   }
   function prepareEnrollmentV2(token){
-    authorize(token);if(retired)unavailable();
+    authorize(token);if(retired||shutdownFailed)unavailable();
     if(enableRenewalFixture)requireFixture();
     if(!enableEnrollmentV2)reject(403,'remote_protocol_denied','V2 enrollment is not enabled');
     if(current||providerFlight)reject(409,'remote_listener_busy','Stop the remote listener before preparing V2');
@@ -138,7 +138,8 @@ export function createRemoteListenerManager({store,certificateProvider,networkIn
   }
   async function release(slot){
     if(slot.interval){clearInterval(slot.interval);slot.interval=null;}
-    if(slot.bridge){slot.bridge.closeEnrollment();await closeRemoteTransport(slot.bridge.server);}
+    if(slot.bridge)try{slot.bridge.closeEnrollment();await closeRemoteTransport(slot.bridge.server);}
+    catch(error){shutdownFailed=true;throw error;}
   }
   function shutdown(slot,reason){
     if(slot.stopPromise)return slot.stopPromise;
@@ -156,6 +157,7 @@ export function createRemoteListenerManager({store,certificateProvider,networkIn
     const stopping=wasActive&&slot.bridge?closeRemoteTransport(slot.bridge.server):null;
     slot.stopPromise=(async()=>{
       try{if(stopping)await stopping;else{await slot.startPromise?.catch(()=>{});await release(slot);}}
+      catch(error){shutdownFailed=true;throw error;}
       finally{if(current===slot){current=null;lastReason=reason;}}
       return observed();
     })();
@@ -209,7 +211,7 @@ export function createRemoteListenerManager({store,certificateProvider,networkIn
     }finally{clearTimeout(timer);slot.cancelAcquire=null;}
   }
   function start(token,input){
-    authorize(token);if(retired)unavailable();
+    authorize(token);if(retired||shutdownFailed)unavailable();
     const binding=selection(input,allowTestLoopback);
     if(enableRenewalFixture||binding.renewalFixture===true){
       requireFixture();
@@ -287,7 +289,16 @@ export function createRemoteListenerManager({store,certificateProvider,networkIn
     if(typeof deviceId!=='string'||!/^remote-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(deviceId)||deviceId.length!==43)reject(400,'invalid_remote_device','Expected remote device identity');
     return store.revoke(actor,deviceId);
   }
-  function close(){retired=true;return current?shutdown(current,'host_closing'):Promise.resolve(observed());}
+  async function close(){
+    retired=true;
+    const result=await (current?shutdown(current,'host_closing'):Promise.resolve(observed()));
+    // An aborted start can leave the underlying certificate provider still
+    // working, even though the socket is closed. Ordinary stop remains
+    // bounded; host retirement cannot claim all owned work has settled.
+    if(shutdownFailed||providerFlight||result.state!=='closed')
+      reject(503,'remote_close_unconfirmed','Remote listener shutdown could not be confirmed');
+    return result;
+  }
   return Object.freeze({start,stop,status,interfaces,issueInvitation,revoke,close,prepareEnrollmentV2,prepareRenewalFixture,startRenewalFixture,
     grantRenewal:(...args)=>renewalAction('grantRenewal',...args),disableRenewal:(...args)=>renewalAction('disableRenewal',...args),readRenewalGrant:(...args)=>renewalAction('readRenewalGrant',...args),readRenewalDevices:(...args)=>renewalAction('readRenewalDevices',...args)});
 }

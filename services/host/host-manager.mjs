@@ -7,11 +7,60 @@ import net from 'node:net';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { privateDirectory,privateFile,challenge,verifyHostProof,verifyJournalProof,makeStopProof } from './lifecycle.mjs';
+import { privateDirectory,privateFile,challenge,verifyHostProof,verifyJournalProof,makeStopProof,acquireRuntimeLock,isCurrentRuntimeLock,runtimeIdentity } from './lifecycle.mjs';
 
 const ROOT=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../..');
 const serverFile=fileURLToPath(new URL('./server.mjs',import.meta.url));
 const err=(code,message)=>Object.assign(new Error(message),{code});
+// Only this live supervisor's actual ChildProcess objects are evidence.
+// No PID discovery, log file, port status, or cross-CLI reconstruction can
+// create an owned record. The ordinary detached launcher remains compatible.
+const ownedChildren=new Map();
+const ownedKey=(runtimeDir,port)=>path.resolve(runtimeDir)+'\0'+String(port);
+const hex=v=>typeof v==='string'&&/^[0-9a-f]{64}$/.exec(v)?.[0]===v;
+function trackOwnedChild(child,requestedInstance,port){
+  const record={child,requestedInstance,port,ready:null,terminal:null,invalid:false,exit:null,closed:null};
+  child.on('message',message=>{
+    const keys=['kind','phase','instanceId','runtimeId','journalId','port'];
+    if(!message||typeof message!=='object'||Object.keys(message).length!==keys.length||!keys.every(k=>Object.hasOwn(message,k))||
+      message.kind!=='axis-managed-host-lifecycle-v1'||message.instanceId!==requestedInstance||message.port!==port||
+      !hex(message.runtimeId)||!hex(message.journalId)||!['ready','closed','close_unconfirmed'].includes(message.phase)){
+      record.invalid=true;return;
+    }
+    const value=Object.freeze({instanceId:message.instanceId,runtimeId:message.runtimeId,journalId:message.journalId,port:message.port,phase:message.phase});
+    if(message.phase==='ready'){
+      if(record.ready||record.terminal)record.invalid=true;else record.ready=value;
+    }else{
+      if(!record.ready||record.terminal||!sameIdentity(record.ready,value))record.invalid=true;else record.terminal=value;
+    }
+  });
+  child.once('exit',(code,signal)=>{record.exit={code,signal};});
+  child.once('close',(code,signal)=>{record.closed={code,signal};});
+  child.once('error',()=>{record.invalid=true;});
+  return record;
+}
+function sameIdentity(a,b){return !!a&&!!b&&['instanceId','runtimeId','journalId','port'].every(k=>a[k]===b[k]);}
+function cleanOwnedExit(record,identity){
+  return !!record&&!record.invalid&&sameIdentity(record.ready,identity)&&sameIdentity(record.terminal,identity)&&record.terminal.phase==='closed'&&
+    record.exit?.code===0&&record.exit.signal===null&&record.closed?.code===0&&record.closed.signal===null;
+}
+const monotonic=()=>performance.now();
+const maintenanceDenied=reason=>Object.freeze({state:'maintenance_unconfirmed',reason,maintenanceAllowed:false,migrationAllowed:false});
+function stoppedState(port,record=null,identity=null){
+  const confirmed=cleanOwnedExit(record,identity);
+  return {state:'stopped',port,exitConfirmed:confirmed,cleanCloseConfirmed:confirmed,maintenanceAllowed:false};
+}
+function lockWitness(runtimeDir){
+  const dir=privateDirectory(runtimeDir,{create:false}),file=path.join(dir,'.host-lock.sqlite');
+  const tokenPath=path.join(dir,'admin-token');privateFile(file);privateFile(tokenPath);
+  const root=fs.lstatSync(dir,{bigint:true}),lock=fs.lstatSync(file,{bigint:true}),token=fs.lstatSync(tokenPath,{bigint:true});
+  if(!root.isDirectory()||!lock.isFile()||!token.isFile()||lock.nlink!==1n||token.nlink!==1n||root.dev!==lock.dev||root.dev!==token.dev||
+    (process.getuid&&(root.uid!==BigInt(process.getuid())||lock.uid!==BigInt(process.getuid())||token.uid!==BigInt(process.getuid())))||
+    (process.platform!=='win32'&&((root.mode&0o777n)!==0o700n||(lock.mode&0o777n)!==0o600n||(token.mode&0o777n)!==0o600n)))
+      throw err('UNSAFE_RUNTIME','Runtime lock witness unavailable');
+  return Object.freeze({dir,rootDev:root.dev,rootIno:root.ino,lockDev:lock.dev,lockIno:lock.ino,tokenDev:token.dev,tokenIno:token.ino});
+}
+function sameLockWitness(a,b){return !!a&&!!b&&['dir','rootDev','rootIno','lockDev','lockIno','tokenDev','tokenIno'].every(k=>a[k]===b[k]);}
 function validatePort(port){
   if(!Number.isSafeInteger(port)||port<1024||port>65535)throw err('INVALID_PORT','Invalid loopback port');
 }
@@ -80,48 +129,106 @@ export async function ensure({runtimeDir,port=8788,timeoutMs=6000}){
   if(before.state!=='stopped')return before; // No takeover, no runtime write.
   const requestedInstance=challenge();
   const child=spawn(process.execPath,[serverFile,'--port',String(port),'--runtime',path.resolve(runtimeDir),'--instance-id',requestedInstance],{
-    detached:true,stdio:'ignore',windowsHide:true
+    detached:true,stdio:['ignore','ignore','ignore','ipc'],windowsHide:true
   });
+  const owned=trackOwnedChild(child,requestedInstance,port),key=ownedKey(runtimeDir,port);
   let spawnFailed=false;
   child.once('error',()=>{spawnFailed=true;});
-  child.unref();
+  child.unref();child.channel?.unref();
+  function ready(current){
+    const started=current.instanceId===requestedInstance;
+    if(started)ownedChildren.set(key,owned);
+    return {...current,started};
+  }
   const deadline=Date.now()+timeoutMs;
   while(Date.now()<deadline){
     const current=await status({runtimeDir,port});
-    if(current.state==='ready')return {...current,started:current.instanceId===requestedInstance};
+    if(current.state==='ready')return ready(current);
     if(spawnFailed||child.exitCode!==null||child.signalCode!==null)break;
     await sleep(100);
   }
   // A concurrent ensure may have won the port and runtime lock. Reverify,
   // but never claim an unrelated listener or restart automatically.
   const after=await status({runtimeDir,port});
-  if(after.state==='ready')return {...after,started:false};
+  if(after.state==='ready')return ready(after);
   return {state:after.state==='unknown_listener'?'unknown_listener':
     (spawnFailed||child.exitCode!==null||child.signalCode!==null?'start_failed':'start_unknown'),port};
 }
-export async function stop({runtimeDir,port=8788,instanceId,timeoutMs=6000}){
-  // No process signals: even a reused PID is irrelevant.
-  const before=await portState(port);
-  if(before==='free')return {state:'stopped',port};
-  let verified;
-  try{verified=await verify({runtimeDir,port});}catch{return {state:'unknown_listener',port};}
-  if(instanceId&&verified.identity.instanceId!==instanceId)return {state:'instance_changed',port};
+async function requestVerifiedStop(verified,port){
   const signed=makeStopProof(verified.token,verified.identity);
   try{
     const reply=await requestJSON(port,'/api/host/stop',{
       method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(signed)
     });
-    if(reply.accepted!==true||reply.instanceId!==verified.identity.instanceId)return {state:'stop_unknown',port};
-  }catch{return {state:'stop_unknown',port};}
-  const deadline=Date.now()+timeoutMs;
-  while(Date.now()<deadline){
+    return reply.accepted===true&&reply.instanceId===verified.identity.instanceId;
+  }catch{return false;}
+}
+export async function stop({runtimeDir,port=8788,instanceId,timeoutMs=6000}){
+  // Ordinary UX compatibility: 'stopped' still means the port is no longer
+  // serving this host. It is NOT process termination or maintenance proof.
+  const before=await portState(port);
+  if(before==='free')return stoppedState(port);
+  let verified;
+  try{verified=await verify({runtimeDir,port});}catch{return {state:'unknown_listener',port};}
+  if(instanceId&&verified.identity.instanceId!==instanceId)return {state:'instance_changed',port};
+  if(!await requestVerifiedStop(verified,port))return {state:'stop_unknown',port};
+  const record=ownedChildren.get(ownedKey(runtimeDir,port)),deadline=monotonic()+timeoutMs;
+  while(monotonic()<deadline){
     const current=await status({runtimeDir,port});
-    if(current.state==='stopped')return current;
+    if(current.state==='stopped')return stoppedState(port,record,verified.identity);
     if(current.state==='ready'&&current.instanceId!==verified.identity.instanceId)
       return {state:'instance_changed',port};
     await sleep(100);
   }
   return {state:'stop_unknown',port};
+}
+
+// Internal source evidence only, not a migration or listener authority.
+// Requires the *same live supervisor* that spawned the actual child. The
+// resulting OS lock is retained in this process until explicit release.
+export async function stopOwnedForMaintenanceEvidence({runtimeDir,port=8788,instanceId,timeoutMs=6000}){
+  let lock=null;
+  try{
+    validatePort(port);
+    if(!hex(instanceId)||!Number.isSafeInteger(timeoutMs)||timeoutMs<1||timeoutMs>30000)return maintenanceDenied('invalid_request');
+    const key=ownedKey(runtimeDir,port),record=ownedChildren.get(key),deadline=monotonic()+timeoutMs;
+    if(!record||record.requestedInstance!==instanceId||record.exit||record.invalid)return maintenanceDenied('owned_instance_unavailable');
+    let verified=await verify({runtimeDir,port});
+    if(verified.identity.instanceId!==instanceId||!hex(verified.identity.journalId))return maintenanceDenied('instance_unconfirmed');
+    const witness=lockWitness(runtimeDir);
+    while(!record.ready&&!record.invalid&&!record.exit&&monotonic()<deadline)await sleep(10);
+    if(record.invalid||record.exit||!sameIdentity(record.ready,verified.identity)||monotonic()>=deadline)
+      return maintenanceDenied('owned_receipt_unavailable');
+    // Fresh HMAC proof, then one exact stop. No resend or PID signal.
+    const current=await verify({runtimeDir,port});
+    if(!sameIdentity(current.identity,verified.identity)||current.token!==verified.token||monotonic()>=deadline||
+      !sameLockWitness(witness,lockWitness(runtimeDir)))return maintenanceDenied('instance_unconfirmed');
+    verified=current;
+    if(!await requestVerifiedStop(verified,port))return maintenanceDenied('stop_unconfirmed');
+    while(!record.closed&&!record.invalid&&monotonic()<deadline)await sleep(20);
+    if(!cleanOwnedExit(record,verified.identity))return maintenanceDenied('close_or_exit_unconfirmed');
+    if(monotonic()>=deadline||await portState(port)!=='free'||!sameLockWitness(witness,lockWitness(runtimeDir)))
+      return maintenanceDenied('runtime_unconfirmed');
+    try{lock=acquireRuntimeLock(witness.dir,{existingOnly:true});}catch{return maintenanceDenied('runtime_lock_unavailable');}
+    const checkCurrent=()=>{try{
+      return lock!==null&&isCurrentRuntimeLock(lock,witness.dir)&&sameLockWitness(witness,lockWitness(runtimeDir))&&
+        runtimeIdentity(localToken(runtimeDir))===verified.identity.runtimeId;
+    }catch{return false;}};
+    if(!checkCurrent()||monotonic()>=deadline||await portState(port)!=='free'||!checkCurrent()){
+      lock.release();lock=null;return maintenanceDenied('runtime_unconfirmed');
+    }
+    ownedChildren.delete(key);
+    // Keep the real lock until released, not a probe-then-release proof.
+    // No arbitrary product/open flag or raw DB/credential escapes this lease.
+    return Object.freeze({state:'owned_exit_verified',instanceId:verified.identity.instanceId,runtimeId:verified.identity.runtimeId,
+      journalId:verified.identity.journalId,port,exitConfirmed:true,cleanCloseConfirmed:true,maintenanceAllowed:false,migrationAllowed:false,
+      get lockHeld(){return checkCurrent();},
+      release(){if(lock){const held=lock;lock=null;held.release();}}
+    });
+  }catch{
+    if(lock){try{lock.release();}catch{}lock=null;}
+    return maintenanceDenied('runtime_unconfirmed');
+  }
 }
 
 if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url)){
