@@ -31,6 +31,27 @@ class InventoryTests(unittest.TestCase):
             with self.subTest(bad=bad[:100]), self.assertRaises(ValueError):
                 module.parse_pub_lock(bad)
 
+    def test_known_license_text_not_inferred_from_header(self):
+        axis = (ROOT/'LICENSE').read_bytes()
+        orca = (ROOT/'apps/axis_client/assets/licenses/ORCA-MIT.txt').read_bytes()
+        self.assertEqual(module.license_declaration(axis, module.AXIS_MIT_SHA), 'MIT')
+        self.assertEqual(module.license_declaration(orca, module.ORCA_MIT_SHA), 'MIT')
+        self.assertIsNone(module.license_declaration(b'MIT License\nChanged obligations\n', module.AXIS_MIT_SHA))
+        self.assertIsNone(module.license_declaration(orca, module.AXIS_MIT_SHA))
+        self.assertIsNone(module.license_declaration(axis + b'\nExtra', module.AXIS_MIT_SHA))
+
+    def test_direct_manifest_drift_is_refused(self):
+        text = (ROOT/'apps/axis_client/pubspec.yaml').read_text()
+        packages = module.parse_pub_lock((ROOT/'apps/axis_client/pubspec.lock').read_text())['packages']
+        self.assertIn('full_graph_unverified', module.validate_direct_manifest(text, packages))
+        for bad in (text.replace('  crypto:', '  renamed:'),
+                    text.replace('  crypto: ^3.0.8','  crypto: ^4.0.0'),
+                    text.replace('  crypto: ^3.0.8','  crypto: ^3.0.8\n  crypto: ^3.0.8'),
+                    text.replace('  crypto: ^3.0.8','  crypto: any'),
+                    text.replace('  crypto: ^3.0.8','  crypto: ^3.0.9')):
+            with self.assertRaises(ValueError):
+                module.validate_direct_manifest(bad, packages)
+
     def test_host_new_dependency_needs_review(self):
         data = json.loads((ROOT/'services/host/package.json').read_text())
         data['dependencies'] = {'new-dep':'1.0.0'}

@@ -10,6 +10,11 @@ ROOT = Path(__file__).resolve().parent.parent
 NAME = r'[a-z][a-z0-9_]*'
 VERSION = r'[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?'
 SHA = r'[0-9a-f]{64}'
+# Exact known repository texts; changed texts require explicit review, never
+# infer a license from a filename, first line, or prior inventory.
+AXIS_MIT_SHA = '1e78b209ee8d149dac6dab028eac4f5b0220bc42fbfefd5fb04c59fe239977e7'
+ORCA_MIT_SHA = 'ff1b611f80580d49f4b97e93a97b24eb050b0671b26b8afe16341fab699112f3'
+
 
 
 def fail():
@@ -64,6 +69,62 @@ def parse_pub_lock(text):
     return {'packages': [packages[key] for key in sorted(packages)], 'sdk_constraints': constraints}
 
 
+def license_declaration(text, known_sha):
+    return 'MIT' if hashlib.sha256(text).hexdigest() == known_sha else None
+
+
+def validate_direct_manifest(text, packages):
+    # Recognize only the direct hosted ^x.y.z and Flutter SDK forms in the
+    # current manifest. This does not establish full dependency graph reachability.
+    lines = text.splitlines()
+    declarations = {}
+    for section, role in [('dependencies', 'direct main'), ('dev_dependencies', 'direct dev')]:
+        indexes = [i for i, line in enumerate(lines) if line == section + ':']
+        if len(indexes) != 1:
+            fail()
+        i = indexes[0] + 1
+        while i < len(lines):
+            line = lines[i]
+            if not line.strip() or line.lstrip().startswith('#'):
+                i += 1
+                continue
+            if not line.startswith(' '):
+                break
+            match = re.fullmatch(r'  (' + NAME + r'):(?: \^([0-9]+\.[0-9]+\.[0-9]+))?', line)
+            if not match:
+                fail()
+            name, version = match.groups()
+            if name in declarations:
+                fail()
+            if version is None:
+                i += 1
+                if i >= len(lines) or lines[i] != '    sdk: flutter':
+                    fail()
+                declarations[name] = (role, 'flutter_sdk', None)
+            else:
+                declarations[name] = (role, 'pub.dev', tuple(map(int, version.split('.'))))
+            i += 1
+    locked = {p['name']: p for p in packages if p['declared_role'] != 'transitive'}
+    if set(locked) != set(declarations):
+        fail()
+    for name, (role, source, lower) in declarations.items():
+        p = locked[name]
+        if p['declared_role'] != role or p['source'] != source:
+            fail()
+        if lower is None:
+            continue
+        # Stable numeric caret supported only; reject new prerelease syntax or
+        # noncanonical version components pending explicit review.
+        if not re.fullmatch(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)', p['locked_version']):
+            fail()
+        actual = tuple(map(int, p['locked_version'].split('.')))
+        major, minor, patch = lower
+        upper = (major + 1, 0, 0) if major else ((0, minor + 1, 0) if minor else (0, 0, patch + 1))
+        if not lower <= actual < upper:
+            fail()
+    return 'direct_names_roles_and_supported_constraints_checked_full_graph_unverified'
+
+
 def unique_pairs(pairs):
     result = {}
     for key, value in pairs:
@@ -91,7 +152,8 @@ def parse_host(text):
 def inventory(root=ROOT):
     paths = ('apps/axis_client/pubspec.lock', 'services/host/package.json', 'LICENSE',
              'THIRD_PARTY_NOTICES.md', 'apps/axis_client/assets/licenses/ORCA-MIT.txt',
-             'docs/RELEASE-PROCESS.md', 'docs/RELEASE-COMPLIANCE-TODO.md')
+             'docs/RELEASE-PROCESS.md', 'docs/RELEASE-COMPLIANCE-TODO.md',
+             'apps/axis_client/pubspec.yaml')
     files = {}
     root = root.resolve(strict=True)
     for p in paths:
@@ -99,16 +161,20 @@ def inventory(root=ROOT):
         if fixed.resolve(strict=True) != fixed or not fixed.is_file() or fixed.stat().st_size > 1024 * 1024:
             fail()
         files[p] = fixed.read_bytes()
+    dart = parse_pub_lock(files[paths[0]].decode('utf-8'))
+    dart['manifest_consistency'] = validate_direct_manifest(files[paths[7]].decode('utf-8'), dart['packages'])
     return {
         'format': 'axis-source-dependency-inventory-v1',
         'release_ready': False,
         'scope': 'source_declarations_only',
         'input_sha256': {p: hashlib.sha256(files[p]).hexdigest() for p in paths},
-        'dart': parse_pub_lock(files[paths[0]].decode('utf-8')),
+        'dart': dart,
         'node_host': parse_host(files[paths[1]].decode('utf-8')),
         'node_runtime_candidate_evidence': 'docs/RELEASE-PROCESS.md',
-        'notice_evidence': {'axis_license_declared': 'MIT', 'orca_notice_declared': 'MIT',
-                            'evidence_status': 'repository_declarations_not_legal_approval'},
+        'notice_evidence': {
+            'axis_license_declared': license_declaration(files[paths[2]], AXIS_MIT_SHA),
+            'orca_notice_declared': license_declaration(files[paths[4]], ORCA_MIT_SHA),
+            'evidence_status': 'exact_known_repository_text_or_unknown_not_legal_approval'},
         'additional_review_required': ['actual bundled Flutter/Dart SDK and notices',
             'actual runtime/dev package reachability and dependency licenses',
             'actual Node runtime and its bundled dependency notices',

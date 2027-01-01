@@ -8,6 +8,7 @@
     "final signed platform artifact contents, licensing and distribution obligations"
   ],
   "dart": {
+    "manifest_consistency": "direct_names_roles_and_supported_constraints_checked_full_graph_unverified",
     "packages": [
       {
         "artifact_inclusion": "unverified",
@@ -431,7 +432,8 @@
     "THIRD_PARTY_NOTICES.md": "4890362367adf64b7fe1f8209aa99dc5fdf97c4d5b0f5f07eb6300ba2571fa3f",
     "apps/axis_client/assets/licenses/ORCA-MIT.txt": "ff1b611f80580d49f4b97e93a97b24eb050b0671b26b8afe16341fab699112f3",
     "apps/axis_client/pubspec.lock": "50681737de9d4c846a09746c5466390da56ccc6276aa7bb45b3e9341989b9285",
-    "docs/RELEASE-COMPLIANCE-TODO.md": "0821a3d2049020ab8941831cab17fe635808566dfcb08467ef2841292b12bb9b",
+    "apps/axis_client/pubspec.yaml": "a70939d8bebcc1a277e37b5b89e4fdf929989b3742c8521bc1c449a9a3617a18",
+    "docs/RELEASE-COMPLIANCE-TODO.md": "6f5555248708986a8e9ba64641f3ca7a558dab9a4511b5e6cab06a54323da5b1",
     "docs/RELEASE-PROCESS.md": "d643e92934c43200b3c112f552ba17fc6e6d2a9703705c24dc14dab266a45d1c",
     "services/host/package.json": "897844536ac2ff77f2aa7ec259343f1d57cd65464820bc2d4d3f9b5295b8971a"
   },
@@ -444,7 +446,7 @@
   "node_runtime_candidate_evidence": "docs/RELEASE-PROCESS.md",
   "notice_evidence": {
     "axis_license_declared": "MIT",
-    "evidence_status": "repository_declarations_not_legal_approval",
+    "evidence_status": "exact_known_repository_text_or_unknown_not_legal_approval",
     "orca_notice_declared": "MIT"
   },
   "release_ready": false,

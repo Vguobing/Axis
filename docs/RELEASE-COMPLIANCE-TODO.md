@@ -44,3 +44,5 @@
 `python3 -B scripts/source-dependency-inventory.py` 使用 Python 标准库仅从固定仓内源码清单和通知文件读取，输出确定性 JSON；不读取 pub cache、绝对路径、用户数据、不联网、不安装或执行 App。当前固定快照见 [SOURCE-DEPENDENCY-INVENTORY.json](SOURCE-DEPENDENCY-INVENTORY.json)：41 条 pub 锁记录（34 hosted、7 Flutter SDK；直接运行3、直接开发3、间接35）。SDK 锁记录的 `0.0.0` 不是实际 SDK 版本；记录的 SDK 约束亦非实际版本。host `package.json` 未声明 npm 第三方依赖，仅 Node 版本约束；固定 Node 官方原件及完整许可验签证据沿用 [RELEASE-PROCESS](RELEASE-PROCESS.md)，非当前包已嵌入证明。Orca/自有 MIT 为现有仓内声明；Gravitas/PCAK/Tabula UI 仅当确有实际分发证据才进入实际包清单。
 
 清单包含相对证据文件 SHA-256、锁定来源/版本/内容 SHA、依赖角色及未知项。所有 pub 条目的实际授权许可证与包内包含情况均明确 `unverified` / `null`。间接依赖尚不能区分仅测试与运行分发；必须在最终固定平台产物中进一步验证 SDK 实际版本、资产/原生库、实际包含组件、许可证全文、版权和分发义务，并把未确认组件隔离/替换、完成正式签名/安装验收。脚本 `release_ready:false` 恒定，不代替最终 SBOM、发行预检或法律审核。遇新的锁文件来源/字段或新增 npm 依赖先拒绝生成并扩展证据语法，不阻断日常开发流程。快照为本次固定源证据，依赖或通知文件变化后重新运行脚本并核对差异；正式发行时必须生成最新快照，不把本快照当持续自动审核。离线验证：`python3 -B tests/source-dependency-inventory.test.py`。
+
+复审补强：根 MIT/Orca MIT 只有实际完整字节 SHA 与已知固定文本一致才声明 MIT；任何变化标记 `null` 待复审，不从标题或文件名猜许可证。清单新增 `pubspec.yaml` 摘要，并对当前有限语法直接依赖名称、主/开发角色、来源及稳定数字 caret 约束与锁记录逐项匹配；不支持的直接依赖语法/漂移拒绝生成。这不验证完整依赖图或最终包达致关系，保留 `full_graph_unverified`。
