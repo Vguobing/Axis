@@ -88,6 +88,7 @@ class AxisWorkbench extends StatefulWidget {
     this.layoutStore,
     this.workspaceSettings,
     this.localModelStatus,
+    this.onModelPreferences,
     required this.approvalTile,
   });
   final Json data;
@@ -119,6 +120,7 @@ class AxisWorkbench extends StatefulWidget {
   final WorkspaceLayoutStore? layoutStore;
   final WorkspaceSettingsController? workspaceSettings;
   final LocalModelStatusController? localModelStatus;
+  final VoidCallback? onModelPreferences;
   final Widget Function(Json) approvalTile;
   @override
   State<AxisWorkbench> createState() => _AxisWorkbenchState();
@@ -3772,6 +3774,7 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
                     controller: widget.localModelStatus!,
                     english: widget.english,
                     drawDivider: false,
+                    onModelPreferences: widget.onModelPreferences,
                   ),
                 )
               else

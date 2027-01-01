@@ -107,10 +107,12 @@ class LocalModelStatusBar extends StatelessWidget {
     required this.controller,
     required this.english,
     this.drawDivider = true,
+    this.onModelPreferences,
   });
   final bool drawDivider;
   final LocalModelStatusController controller;
   final bool english;
+  final VoidCallback? onModelPreferences;
   String tr(String zh, String en) => english ? en : zh;
   String label() {
     final i = controller.inventory;
@@ -130,7 +132,13 @@ class LocalModelStatusBar extends StatelessWidget {
     listenable: controller,
     builder: (ctx, _) {
       final scope = controller.identity;
-      if (!controller.isCurrent(scope)) return const SizedBox.shrink();
+      if (!controller.isCurrent(scope)) {
+        // No current proof: do not construct a verified catalogue entry or retain
+        // its old count. A local Settings destination remains honest and usable.
+        return onModelPreferences == null
+            ? const SizedBox.shrink()
+            : _unknown(ctx);
+      }
       final entry = ProviderUsageEntry.verifiedCatalogue(
         inventory: controller.inventory,
         loading: controller.loading,
@@ -151,9 +159,71 @@ class LocalModelStatusBar extends StatelessWidget {
       );
     },
   );
-  void _details(BuildContext context, Object? scope) {
+  Widget _unknown(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final status = tr('本机模型 · 状态未知', 'Local models · Unknown');
+    final tip = tr(
+      '本机模型状态未知 · 打开模型与服务设置',
+      'Local model status unknown · Open Models & services settings',
+    );
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (drawDivider) const Divider(height: 1),
+        LayoutBuilder(
+          builder: (ctx, constraints) {
+            final compact =
+                constraints.maxWidth < MediaQuery.textScalerOf(ctx).scale(190);
+            final style = Theme.of(ctx).textTheme.labelSmall;
+            final height =
+                (MediaQuery.textScalerOf(ctx).scale(style?.fontSize ?? 11) + 14)
+                    .clamp(31.0, 52.0)
+                    .toDouble();
+            return Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                child: Tooltip(
+                  message: tip,
+                  child: TextButton(
+                    key: const ValueKey('axis-local-model-unknown'),
+                    onPressed: onModelPreferences,
+                    style: TextButton.styleFrom(
+                      minimumSize: Size(0, height),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      foregroundColor: colors.onSurfaceVariant,
+                      padding: const EdgeInsets.symmetric(horizontal: 7),
+                    ),
+                    child: compact
+                        ? const Icon(Icons.memory_outlined, size: 15)
+                        : Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(Icons.memory_outlined, size: 15),
+                              const SizedBox(width: 5),
+                              Flexible(
+                                child: Text(
+                                  status,
+                                  style: style,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            ],
+                          ),
+                  ),
+                ),
+              ),
+            );
+          },
+        ),
+      ],
+    );
+  }
+
+  Future<void> _details(BuildContext context, Object? scope) async {
     if (!controller.isCurrent(scope)) return;
-    showDialog<void>(
+    final openSettings = await showDialog<bool>(
       context: context,
       barrierColor: Colors.black.withValues(alpha: 0.22),
       builder: (ctx) => ListenableBuilder(
@@ -181,6 +251,16 @@ class LocalModelStatusBar extends StatelessWidget {
                             style: Theme.of(inner).textTheme.titleMedium,
                           ),
                         ),
+                        if (onModelPreferences != null)
+                          IconButton(
+                            key: const ValueKey('axis-local-model-settings'),
+                            tooltip: tr(
+                              '模型与服务设置',
+                              'Models & services settings',
+                            ),
+                            onPressed: () => Navigator.pop(ctx, true),
+                            icon: const Icon(Icons.settings_outlined, size: 18),
+                          ),
                         IconButton(
                           tooltip: tr('关闭', 'Close'),
                           onPressed: () => Navigator.pop(ctx),
@@ -386,6 +466,7 @@ class LocalModelStatusBar extends StatelessWidget {
         },
       ),
     );
+    if (openSettings == true && context.mounted) onModelPreferences?.call();
   }
 
   Future<void> _confirm(BuildContext context, Object? scope) async {

@@ -116,13 +116,14 @@ class AxisPreferences extends StatefulWidget {
     required this.onTheme,
     required this.isMac,
     this.storageFailed = false,
+    this.initialModels = false,
     this.appearanceListenable,
     this.appearanceFailureListenable,
     this.workspaceSettings,
     this.localModelStatus,
     this.candidateModelStatus,
   });
-  final bool english, isMac, storageFailed;
+  final bool english, isMac, storageFailed, initialModels;
   final WorkspaceSettingsController? workspaceSettings;
   final LocalModelStatusController? localModelStatus;
   final ValueListenable<CandidateModelSettingsState>? candidateModelStatus;
@@ -163,7 +164,9 @@ class _AxisPreferencesState extends State<AxisPreferences> {
     });
   }
 
-  _SettingsSection section = _SettingsSection.appearance;
+  late _SettingsSection section = widget.initialModels
+      ? _SettingsSection.models
+      : _SettingsSection.appearance;
   List<_SettingsSection> get _sections => [
     _SettingsSection.appearance,
     if (widget.workspaceSettings?.snapshot?.layoutAvailable == true)

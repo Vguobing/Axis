@@ -36,11 +36,13 @@ class Fake extends DurableFake {
     };
   }
   bool initialFresh;
+  bool advertiseInventory = true;
   final calls = <String>[];
   int cancels = 0;
   Completer<LocalModelInventory>? wait;
   @override
-  LocalInventoryScope? get localInventoryScope => fixtureScope();
+  LocalInventoryScope? get localInventoryScope =>
+      advertiseInventory ? fixtureScope() : null;
   @override
   void cancelLocalModelInventory() {
     cancels++;
@@ -129,6 +131,18 @@ void main() {
       await tester.tap(chip);
       await tester.pumpAndSettle();
       expect(api.calls, ['status']);
+      await tester.tap(find.byKey(const ValueKey('axis-local-model-settings')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('axis-settings-page-models')),
+        findsOneWidget,
+      );
+      expect(api.calls, ['status']);
+      await tester.tap(find.widgetWithText(FilledButton, '完成'));
+      await tester.pumpAndSettle();
+      await tester.tap(chip);
+      await tester.pumpAndSettle();
+
       await tester.tap(refresh);
       await tester.pumpAndSettle();
       await tester.tap(find.widgetWithText(TextButton, '取消'));
@@ -161,6 +175,99 @@ void main() {
     },
     skip: !Platform.isMacOS,
   );
+  testWidgets(
+    'ordinary Mac without inventory proof shows unknown, routes to real model settings only',
+    (tester) async {
+      tester.view.physicalSize = const Size(1250, 850);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final api = Fake()..advertiseInventory = false;
+      await tester.pumpWidget(
+        AxisApp(
+          integratedMacChrome: true,
+          apiFactory: (_) => api,
+          outboxStore: api.store,
+          autoLaunchLocalHost: false,
+          useNativeCredential: false,
+        ),
+      );
+      await tester.enterText(find.byType(TextField).at(1), 'synthetic-token');
+      await tester.tap(find.widgetWithText(FilledButton, '连接'));
+      await tester.pumpAndSettle();
+      final unknown = find.byKey(const ValueKey('axis-local-model-unknown'));
+      expect(unknown.hitTestable(), findsOneWidget);
+      expect(find.text('本机模型 · 状态未知'), findsOneWidget);
+      expect(chip, findsNothing);
+      expect(api.calls, isEmpty);
+      await tester.tap(unknown);
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('axis-settings-page-models')),
+        findsOneWidget,
+      );
+      expect(find.text('未连接目录'), findsOneWidget);
+      expect(find.text('未知'), findsOneWidget);
+      expect(find.text('alpha:7b'), findsNothing);
+      expect(api.calls, isEmpty);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump();
+    },
+    skip: !Platform.isMacOS,
+  );
+
+  testWidgets(
+    'compact unknown chip has a truthful tooltip and is keyboard reachable without a host',
+    (tester) async {
+      final controller = LocalModelStatusController();
+      var opens = 0;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Center(
+              child: SizedBox(
+                width: 120,
+                child: LocalModelStatusBar(
+                  controller: controller,
+                  english: true,
+                  onModelPreferences: () => opens++,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(
+        find.byTooltip(
+          'Local model status unknown · Open Models & services settings',
+        ),
+        findsOneWidget,
+      );
+      final unknown = find.byKey(const ValueKey('axis-local-model-unknown'));
+      expect(unknown.hitTestable(), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pumpAndSettle();
+      var focused = false;
+      FocusManager.instance.primaryFocus?.context?.visitAncestorElements((
+        element,
+      ) {
+        if (element.widget.key == const ValueKey('axis-local-model-unknown')) {
+          focused = true;
+          return false;
+        }
+        return true;
+      });
+      expect(focused, isTrue);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(opens, 1);
+      expect(controller.inventory, isNull);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+      controller.dispose();
+    },
+  );
+
   test(
     'same target/scope rebind never authorizes an old detail token',
     () async {
@@ -251,6 +358,7 @@ void main() {
                   onRefresh: () {},
                   onDeveloper: () {},
                   onPreferences: () {},
+                  onModelPreferences: () {},
                   approvalTile: (_) => const SizedBox(),
                 ),
               ),
@@ -299,6 +407,14 @@ void main() {
         expect(find.text('alpha:7b'), findsNothing);
         expect(api.calls, ['status', 'refresh']);
         expect(api.cancels, isPositive);
+        await tester.tap(find.byTooltip(english ? 'Close' : '关闭'));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('axis-local-model-unknown')).hitTestable(),
+          findsOneWidget,
+        );
+        expect(chip, findsNothing);
+        await shot(tester, key, 'unknown-${theme.name}');
         await tester.pumpWidget(const SizedBox());
         controller.dispose();
         await tester.pump();

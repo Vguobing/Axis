@@ -904,7 +904,7 @@ class _AxisHomeState extends State<AxisHome> {
     ),
   };
 
-  Future<void> openPreferences() async {
+  Future<void> openPreferences({bool models = false}) async {
     if (!mounted ||
         preferencesOpen ||
         ModalRoute.of(context)?.isCurrent != true) {
@@ -921,6 +921,7 @@ class _AxisHomeState extends State<AxisHome> {
           onLanguage: widget.onLanguage,
           onTheme: widget.onTheme,
           isMac: Platform.isMacOS,
+          initialModels: models,
           storageFailed: widget.appearanceStorageFailed,
           appearanceListenable: widget.appearanceListenable,
           appearanceFailureListenable: widget.appearanceFailureListenable,
@@ -2945,8 +2946,15 @@ class _AxisHomeState extends State<AxisHome> {
                         key: const ValueKey('workbench-content'),
                         child: AxisWorkbench(
                           integratedMacChrome: widget.integratedMacChrome,
-                          localModelStatus: localModels.bound
+                          localModelStatus:
+                              localModels.bound ||
+                                  (widget.integratedMacChrome &&
+                                      !candidateConnection)
                               ? localModels
+                              : null,
+                          onModelPreferences:
+                              widget.integratedMacChrome && !candidateConnection
+                              ? () => openPreferences(models: true)
                               : null,
                           data: workbench!,
                           mutationsAllowed: newWorkspaceAllowed,
