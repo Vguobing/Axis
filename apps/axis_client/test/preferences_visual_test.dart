@@ -200,6 +200,32 @@ void main() {
           await shot('models-scroll');
         }
       }
+      if (mac) {
+        await tester.tap(
+          find.byKey(const ValueKey('axis-settings-search-open')),
+        );
+        await tester.pumpAndSettle();
+        final search = find.byKey(const ValueKey('axis-settings-search-input'));
+        await tester.enterText(search, en ? 'model' : '模型');
+        await tester.pumpAndSettle();
+        await shot('search-results');
+        await tester.enterText(search, 'no_such_setting');
+        await tester.pumpAndSettle();
+        await shot('search-empty');
+        await tester.enterText(search, en ? 'check for updates' : '检查更新');
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey('axis-settings-search-result-update')),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find
+              .widgetWithText(OutlinedButton, en ? 'Check for updates' : '检查更新')
+              .hitTestable(),
+          findsOneWidget,
+        );
+        await shot('search-target');
+      }
       final done = find.widgetWithText(FilledButton, en ? 'Done' : '完成');
       expect(done.hitTestable(), findsOneWidget);
       await tester.tap(done);

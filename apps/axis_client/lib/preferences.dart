@@ -98,6 +98,14 @@ enum _SettingsSection {
   about,
 }
 
+typedef _SettingsSearchItem = ({
+  String id,
+  _SettingsSection section,
+  String zh,
+  String en,
+  String terms,
+});
+
 /// View preferences without destroying the current chat or mutating host state.
 class AxisPreferences extends StatefulWidget {
   const AxisPreferences({
@@ -173,6 +181,291 @@ class _AxisPreferencesState extends State<AxisPreferences> {
   ];
   _SettingsSection get _activeSection =>
       _sections.contains(section) ? section : _SettingsSection.appearance;
+  final _search = TextEditingController();
+  final _searchFocus = FocusNode(debugLabel: 'Settings search');
+  final _searchTriggerFocus = FocusNode(debugLabel: 'Open settings search');
+  final _searchAnchors = <String, GlobalKey>{};
+  bool _searchOpen = false;
+  int _searchNavigationEpoch = 0;
+
+  List<_SettingsSearchItem> get _searchItems {
+    final state = widget.workspaceSettings?.snapshot;
+    return [
+      (
+        id: 'theme',
+        section: _SettingsSection.appearance,
+        zh: '主题',
+        en: 'Theme',
+        terms: '外观 深色 浅色 跟随系统 dark light appearance system',
+      ),
+      (
+        id: 'language',
+        section: _SettingsSection.appearance,
+        zh: '语言',
+        en: 'Language',
+        terms: '简体中文 英文 english chinese',
+      ),
+      if (state?.layoutAvailable == true) ...[
+        if (state!.sidebarsAvailable) ...[
+          (
+            id: 'projects',
+            section: _SettingsSection.layout,
+            zh: '项目与会话侧栏',
+            en: 'Projects & chats sidebar',
+            terms: '布局 左栏 cmd+option+1 ⌥⌘1',
+          ),
+          (
+            id: 'approvals',
+            section: _SettingsSection.layout,
+            zh: '审批面板',
+            en: 'Approval panel',
+            terms: '布局 右栏 cmd+option+2 ⌥⌘2',
+          ),
+        ],
+        (
+          id: 'focus',
+          section: _SettingsSection.layout,
+          zh: '专注模式',
+          en: 'Focus mode',
+          terms: '布局 隐藏侧栏 cmd+option+3 ⌥⌘3',
+        ),
+        (
+          id: 'reset',
+          section: _SettingsSection.layout,
+          zh: '恢复默认布局',
+          en: 'Restore default layout',
+          terms: '重置 面板 reset',
+        ),
+      ],
+      if (state?.devicesVisible == true)
+        (
+          id: 'devices',
+          section: _SettingsSection.connection,
+          zh: '手机与设备',
+          en: 'Phone & devices',
+          terms: '配对 授权 iphone pairing mobile',
+        ),
+      if (state?.developerVisible == true)
+        (
+          id: 'developer',
+          section: _SettingsSection.connection,
+          zh: '连接与开发者工具',
+          en: 'Connection & developer tools',
+          terms: '主机 审计 令牌 host audit token',
+        ),
+      if (_sections.contains(_SettingsSection.models)) ...[
+        (
+          id: 'runtime',
+          section: _SettingsSection.models,
+          zh: '当前运行',
+          en: 'Current runtime',
+          terms: '本机模型 Ollama local model 状态',
+        ),
+        (
+          id: 'quota',
+          section: _SettingsSection.models,
+          zh: '剩余额度',
+          en: 'Remaining quota',
+          terms: '用量 usage limits balance',
+        ),
+        (
+          id: 'catalogue',
+          section: _SettingsSection.models,
+          zh: '本机模型目录',
+          en: 'Local model catalogue',
+          terms: '目录状态 model inventory',
+        ),
+      ],
+      (
+        id: 'send',
+        section: _SettingsSection.keyboard,
+        zh: '在输入框发送消息',
+        en: 'Send from composer',
+        terms: '快捷键 shift+enter cmd+enter 回车',
+      ),
+      (
+        id: 'edit',
+        section: _SettingsSection.keyboard,
+        zh: '复制 / 粘贴 / 剪切',
+        en: 'Copy / Paste / Cut',
+        terms: '快捷键 cmd+c cmd+v cmd+x',
+      ),
+      (
+        id: 'quit',
+        section: _SettingsSection.keyboard,
+        zh: '连续按两次退出（主机继续运行）',
+        en: 'Press twice to quit (host continues)',
+        terms: '快捷键 cmd+q command+q 退出',
+      ),
+      (
+        id: 'help',
+        section: _SettingsSection.guide,
+        zh: '使用指南',
+        en: 'Workspace guide',
+        terms: '帮助 操作 help',
+      ),
+      (
+        id: 'version',
+        section: _SettingsSection.about,
+        zh: '版本',
+        en: 'Version',
+        terms: '构建 build 关于',
+      ),
+      (
+        id: 'update',
+        section: _SettingsSection.about,
+        zh: '检查更新',
+        en: 'Check for updates',
+        terms: '升级 新版 update',
+      ),
+    ];
+  }
+
+  String _sectionSearchTerms(_SettingsSection value) => switch (value) {
+    _SettingsSection.appearance => '通用 General',
+    _SettingsSection.layout => '布局 Layout',
+    _SettingsSection.connection => '连接与设备 Connections',
+    _SettingsSection.models => '模型与服务 Models services',
+    _SettingsSection.keyboard => '快捷键 Shortcuts',
+    _SettingsSection.guide => '帮助 Help',
+    _SettingsSection.about => '关于与更新 About updates',
+  };
+
+  List<_SettingsSearchItem> get _searchMatches {
+    final query = _search.text.trim().toLowerCase();
+    if (query.isEmpty) return const [];
+    final words = query.split(RegExp(r'\s+'));
+    return [
+      for (final item in _searchItems)
+        if (words.every(
+          (word) =>
+              '${item.zh} ${item.en} ${item.terms} ${_sectionSearchTerms(item.section)}'
+                  .toLowerCase()
+                  .contains(word),
+        ))
+          item,
+    ];
+  }
+
+  Widget _at(String id, Widget child) => KeyedSubtree(
+    key: _searchAnchors.putIfAbsent(id, GlobalKey.new),
+    child: child,
+  );
+
+  void _openSearch() {
+    _searchNavigationEpoch++;
+    setState(() => _searchOpen = true);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _searchOpen) _searchFocus.requestFocus();
+    });
+  }
+
+  void _closeSearch({_SettingsSearchItem? target}) {
+    final current =
+        target != null && _searchItems.any((item) => item.id == target.id);
+    if (target != null && !current) return;
+    final epoch = ++_searchNavigationEpoch;
+    _searchFocus.unfocus();
+    _search.clear();
+    setState(() {
+      _searchOpen = false;
+      if (target != null) section = target.section;
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _searchOpen || epoch != _searchNavigationEpoch) return;
+      if (target == null) {
+        _searchTriggerFocus.requestFocus();
+        return;
+      }
+      if (_activeSection != target.section ||
+          !_searchItems.any((item) => item.id == target.id)) {
+        return;
+      }
+      final targetContext = _searchAnchors[target.id]?.currentContext;
+      if (targetContext != null) {
+        Scrollable.ensureVisible(targetContext, alignment: 0.10);
+      }
+    });
+  }
+
+  Widget _searchInput() {
+    final label = tr('搜索设置', 'Search settings');
+    return TextField(
+      key: const ValueKey('axis-settings-search-input'),
+      controller: _search,
+      focusNode: _searchFocus,
+      decoration: InputDecoration(
+        prefixIcon: const Icon(Icons.search, size: 18),
+        prefixIconConstraints: const BoxConstraints(
+          minWidth: 32,
+          minHeight: 36,
+        ),
+        hintText: label,
+        labelText: label,
+        floatingLabelBehavior: FloatingLabelBehavior.never,
+        isDense: true,
+        suffixIconConstraints: const BoxConstraints(
+          minWidth: 32,
+          minHeight: 36,
+        ),
+        suffixIcon: IconButton(
+          tooltip: tr('关闭搜索', 'Close search'),
+          onPressed: _closeSearch,
+          icon: const Icon(Icons.close, size: 18),
+        ),
+        border: const OutlineInputBorder(),
+      ),
+      onChanged: (_) => setState(() {}),
+      onSubmitted: (_) {
+        final matches = _searchMatches;
+        if (matches.isNotEmpty) _closeSearch(target: matches.first);
+      },
+    );
+  }
+
+  Widget _searchResults() {
+    final matches = _searchMatches;
+    final type = Theme.of(context).textTheme;
+    return ListView(
+      key: const ValueKey('axis-settings-search-results'),
+      padding: const EdgeInsets.all(16),
+      children: [
+        Text(
+          _search.text.trim().isEmpty
+              ? tr(
+                  '搜索主题、快捷键、连接等设置。',
+                  'Search themes, shortcuts, connections and more.',
+                )
+              : matches.isEmpty
+              ? tr('没有找到相关设置', 'No matching settings')
+              : tr(
+                  '找到 ${matches.length} 项设置',
+                  '${matches.length} matching settings',
+                ),
+          style: type.bodySmall,
+        ),
+        if (matches.isNotEmpty)
+          Text(
+            tr(
+              '回车打开首项 · Tab 选择结果',
+              'Enter opens the first result · Tab to choose',
+            ),
+            style: type.bodySmall,
+          ),
+        const SizedBox(height: 10),
+        for (final item in matches)
+          ListTile(
+            key: ValueKey('axis-settings-search-result-${item.id}'),
+            leading: Icon(_sectionIcon(item.section), size: 18),
+            title: Text(tr(item.zh, item.en)),
+            subtitle: Text(_sectionLabel(item.section)),
+            trailing: const Icon(Icons.chevron_right_rounded, size: 18),
+            onTap: () => _closeSearch(target: item),
+          ),
+      ],
+    );
+  }
+
   final _themeFocus = FocusNode(debugLabel: 'Settings theme');
   final _languageFocus = FocusNode(debugLabel: 'Settings language');
   final _contentScroll = ScrollController();
@@ -185,6 +478,9 @@ class _AxisPreferencesState extends State<AxisPreferences> {
 
   @override
   void dispose() {
+    _search.dispose();
+    _searchFocus.dispose();
+    _searchTriggerFocus.dispose();
     _themeFocus.dispose();
     _languageFocus.dispose();
     _contentScroll.dispose();
@@ -386,33 +682,39 @@ class _AxisPreferencesState extends State<AxisPreferences> {
         ),
         _groupLabel(tr('界面偏好', 'Interface')),
         _group([
-          _settingRow(
-            tr('主题', 'Theme'),
-            tr('深浅色可随系统变化。', 'Choose light, dark or follow the system.'),
-            _select(
-              key: const ValueKey('axis-settings-theme'),
-              focusNode: _themeFocus,
-              label: tr('主题', 'Theme'),
-              text: _themeLabel,
-              value: mode,
-              values: ThemeMode.values,
-              onChanged: _selectTheme,
+          _at(
+            'theme',
+            _settingRow(
+              tr('主题', 'Theme'),
+              tr('深浅色可随系统变化。', 'Choose light, dark or follow the system.'),
+              _select(
+                key: const ValueKey('axis-settings-theme'),
+                focusNode: _themeFocus,
+                label: tr('主题', 'Theme'),
+                text: _themeLabel,
+                value: mode,
+                values: ThemeMode.values,
+                onChanged: _selectTheme,
+              ),
             ),
           ),
-          _settingRow(
-            tr('语言', 'Language · 语言'),
-            tr(
-              '只改变界面，不改变消息原文。',
-              'Changes the interface, not message contents.',
-            ),
-            _select(
-              key: const ValueKey('axis-settings-language'),
-              focusNode: _languageFocus,
-              label: tr('语言', 'Language · 语言'),
-              text: _languageLabel,
-              value: english,
-              values: const [false, true],
-              onChanged: _selectLanguage,
+          _at(
+            'language',
+            _settingRow(
+              tr('语言', 'Language · 语言'),
+              tr(
+                '只改变界面，不改变消息原文。',
+                'Changes the interface, not message contents.',
+              ),
+              _select(
+                key: const ValueKey('axis-settings-language'),
+                focusNode: _languageFocus,
+                label: tr('语言', 'Language · 语言'),
+                text: _languageLabel,
+                value: english,
+                values: const [false, true],
+                onChanged: _selectLanguage,
+              ),
             ),
           ),
         ]),
@@ -469,13 +771,16 @@ class _AxisPreferencesState extends State<AxisPreferences> {
       String shortcut,
       bool value,
       WorkspaceLayoutSetting action,
-    ) => SwitchListTile(
-      key: ValueKey(key),
-      contentPadding: const EdgeInsets.symmetric(horizontal: 12),
-      title: Text(label),
-      subtitle: Text(shortcut, style: type.bodySmall),
-      value: value,
-      onChanged: (_) => controller.layout(action),
+    ) => _at(
+      action.name,
+      SwitchListTile(
+        key: ValueKey(key),
+        contentPadding: const EdgeInsets.symmetric(horizontal: 12),
+        title: Text(label),
+        subtitle: Text(shortcut, style: type.bodySmall),
+        value: value,
+        onChanged: (_) => controller.layout(action),
+      ),
     );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -522,11 +827,14 @@ class _AxisPreferencesState extends State<AxisPreferences> {
             state.focusActive,
             WorkspaceLayoutSetting.focus,
           ),
-          ListTile(
-            key: const ValueKey('axis-settings-layout-reset'),
-            title: Text(tr('恢复默认布局', 'Restore default layout')),
-            trailing: const Icon(Icons.restore),
-            onTap: () => controller.layout(WorkspaceLayoutSetting.reset),
+          _at(
+            'reset',
+            ListTile(
+              key: const ValueKey('axis-settings-layout-reset'),
+              title: Text(tr('恢复默认布局', 'Restore default layout')),
+              trailing: const Icon(Icons.restore),
+              onTap: () => controller.layout(WorkspaceLayoutSetting.reset),
+            ),
           ),
         ]),
         const SizedBox(height: 12),
@@ -559,18 +867,21 @@ class _AxisPreferencesState extends State<AxisPreferences> {
       required String detail,
       required bool enabled,
       required WorkspaceSettingsDestination target,
-    }) => ListTile(
-      key: ValueKey(key),
-      enabled: enabled,
-      title: Text(label),
-      subtitle: Text(detail),
-      trailing: const Icon(Icons.chevron_right_rounded),
-      onTap: enabled
-          ? () {
-              final ticket = widget.workspaceSettings?.prepare(target);
-              if (ticket != null) Navigator.of(context).pop(ticket);
-            }
-          : null,
+    }) => _at(
+      target.name,
+      ListTile(
+        key: ValueKey(key),
+        enabled: enabled,
+        title: Text(label),
+        subtitle: Text(detail),
+        trailing: const Icon(Icons.chevron_right_rounded),
+        onTap: enabled
+            ? () {
+                final ticket = widget.workspaceSettings?.prepare(target);
+                if (ticket != null) Navigator.of(context).pop(ticket);
+              }
+            : null,
+      ),
     );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -696,7 +1007,7 @@ class _AxisPreferencesState extends State<AxisPreferences> {
             'View the local model catalogue and current verified runtime state.',
           ),
         ),
-        _groupLabel(tr('当前运行', 'Current runtime')),
+        _at('runtime', _groupLabel(tr('当前运行', 'Current runtime'))),
         _group([
           _settingRow(
             candidate == CandidateModelSettingsState.none
@@ -724,10 +1035,13 @@ class _AxisPreferencesState extends State<AxisPreferences> {
                   candidate == CandidateModelSettingsState.recoveryUnconfirmed,
             ),
           ),
-          _settingRow(
-            tr('剩余额度', 'Remaining quota'),
-            tr('尚无权威额度数据。', 'No authoritative quota data.'),
-            _modelStatusChip(tr('未知', 'Unknown'), warning: true),
+          _at(
+            'quota',
+            _settingRow(
+              tr('剩余额度', 'Remaining quota'),
+              tr('尚无权威额度数据。', 'No authoritative quota data.'),
+              _modelStatusChip(tr('未知', 'Unknown'), warning: true),
+            ),
           ),
         ]),
         const SizedBox(height: 8),
@@ -744,7 +1058,7 @@ class _AxisPreferencesState extends State<AxisPreferences> {
           style: type.bodySmall?.copyWith(color: colors.onSurfaceVariant),
         ),
         const SizedBox(height: 20),
-        _groupLabel(tr('本机模型目录', 'Local model catalogue')),
+        _at('catalogue', _groupLabel(tr('本机模型目录', 'Local model catalogue'))),
         _group([
           _settingRow(
             tr('目录状态', 'Catalogue state'),
@@ -877,16 +1191,22 @@ class _AxisPreferencesState extends State<AxisPreferences> {
         else ...[
           _groupLabel(tr('消息与编辑', 'Messages & editing')),
           _group([
-            _shortcut(tr('在输入框发送消息', 'Send from composer'), [
-              'Cmd+Enter',
-              'Shift+Enter',
-            ]),
+            _at(
+              'send',
+              _shortcut(tr('在输入框发送消息', 'Send from composer'), [
+                'Cmd+Enter',
+                'Shift+Enter',
+              ]),
+            ),
             _shortcut(tr('在输入框换行', 'New line in composer'), ['Enter']),
-            _shortcut(tr('复制 / 粘贴 / 剪切', 'Copy / Paste / Cut'), [
-              'Cmd+C',
-              'Cmd+V',
-              'Cmd+X',
-            ]),
+            _at(
+              'edit',
+              _shortcut(tr('复制 / 粘贴 / 剪切', 'Copy / Paste / Cut'), [
+                'Cmd+C',
+                'Cmd+V',
+                'Cmd+X',
+              ]),
+            ),
             _shortcut(tr('全选 / 撤销', 'Select all / Undo'), ['Cmd+A', 'Cmd+Z']),
           ]),
           const SizedBox(height: 15),
@@ -903,9 +1223,12 @@ class _AxisPreferencesState extends State<AxisPreferences> {
             ],
             _shortcut(tr('打开设置', 'Open settings'), ['Cmd+,']),
             _shortcut(tr('关闭对话框', 'Close dialog'), ['Esc']),
-            _shortcut(
-              tr('连续按两次退出（主机继续运行）', 'Press twice to quit (host continues)'),
-              ['Cmd+Q'],
+            _at(
+              'quit',
+              _shortcut(
+                tr('连续按两次退出（主机继续运行）', 'Press twice to quit (host continues)'),
+                ['Cmd+Q'],
+              ),
             ),
           ]),
         ],
@@ -934,9 +1257,12 @@ class _AxisPreferencesState extends State<AxisPreferences> {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _heading(
-          tr('使用指南', 'Workspace guide'),
-          tr('了解这台设备上的操作与边界。', 'Understand what this device can do.'),
+        _at(
+          'help',
+          _heading(
+            tr('使用指南', 'Workspace guide'),
+            tr('了解这台设备上的操作与边界。', 'Understand what this device can do.'),
+          ),
         ),
         _groupLabel(tr('工作区', 'Workspace')),
         _group([
@@ -1047,32 +1373,38 @@ class _AxisPreferencesState extends State<AxisPreferences> {
         ),
         _groupLabel(tr('版本与更新', 'Version & updates')),
         _group([
-          FutureBuilder<AxisBuildInfo>(
-            future: _buildInfo,
-            builder: (context, snapshot) {
-              final info = snapshot.data;
-              final version = info?.displayVersion ?? tr('未知', 'Unknown');
-              final build = info?.build ?? tr('未知', 'Unknown');
-              final channel = switch (info?.channel) {
-                'local-development' => tr('本地开发版', 'Local development build'),
-                'preview' => tr('预览渠道', 'Preview channel'),
-                'stable' => tr('稳定渠道', 'Stable channel'),
-                _ => tr('渠道未知', 'Unknown channel'),
-              };
-              return _guideItem(
-                tr('版本', 'Version'),
-                '$version · ${tr('构建', 'Build')} $build · $channel${info?.revision == null ? '' : '\n${tr('源码', 'Source')} ${info!.revision!.substring(0, 12)}'}',
-              );
-            },
+          _at(
+            'version',
+            FutureBuilder<AxisBuildInfo>(
+              future: _buildInfo,
+              builder: (context, snapshot) {
+                final info = snapshot.data;
+                final version = info?.displayVersion ?? tr('未知', 'Unknown');
+                final build = info?.build ?? tr('未知', 'Unknown');
+                final channel = switch (info?.channel) {
+                  'local-development' => tr('本地开发版', 'Local development build'),
+                  'preview' => tr('预览渠道', 'Preview channel'),
+                  'stable' => tr('稳定渠道', 'Stable channel'),
+                  _ => tr('渠道未知', 'Unknown channel'),
+                };
+                return _guideItem(
+                  tr('版本', 'Version'),
+                  '$version · ${tr('构建', 'Build')} $build · $channel${info?.revision == null ? '' : '\n${tr('源码', 'Source')} ${info!.revision!.substring(0, 12)}'}',
+                );
+              },
+            ),
           ),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                OutlinedButton(
-                  onPressed: _checkingUpdate ? null : _checkUpdate,
-                  child: Text(tr('检查更新', 'Check for updates')),
+                _at(
+                  'update',
+                  OutlinedButton(
+                    onPressed: _checkingUpdate ? null : _checkUpdate,
+                    child: Text(tr('检查更新', 'Check for updates')),
+                  ),
                 ),
                 Text(
                   _checkingUpdate
@@ -1120,6 +1452,7 @@ class _AxisPreferencesState extends State<AxisPreferences> {
 
   void _selectSection(_SettingsSection value) {
     if (value == section || !_sections.contains(value)) return;
+    _searchNavigationEpoch++;
     if (_contentScroll.hasClients) _contentScroll.jumpTo(0);
     setState(() => section = value);
   }
@@ -1377,97 +1710,126 @@ class _AxisPreferencesState extends State<AxisPreferences> {
                 ),
               ),
             );
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Padding(
-                  padding: EdgeInsets.symmetric(
-                    horizontal: vertical ? 18 : 12,
-                    vertical: compact ? 4 : 10,
-                  ),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          tr('设置', 'Settings'),
-                          style: type.titleLarge,
-                        ),
-                      ),
-                      FilledButton.tonal(
-                        onPressed: () => Navigator.of(context).pop(),
-                        style: FilledButton.styleFrom(
-                          minimumSize: Size(58, compact ? 36 : 42),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 5,
-                          ),
-                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        ),
-                        child: Text(tr('完成', 'Done')),
-                      ),
-                    ],
-                  ),
-                ),
-                const Divider(height: 1),
-                if (vertical)
-                  Expanded(
+            return Focus(
+              onKeyEvent: (_, event) {
+                if (_searchOpen &&
+                    event is KeyDownEvent &&
+                    event.logicalKey == LogicalKeyboardKey.escape) {
+                  _closeSearch();
+                  return KeyEventResult.handled;
+                }
+                return KeyEventResult.ignored;
+              },
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Padding(
+                    padding: EdgeInsets.symmetric(
+                      horizontal: vertical ? 18 : 12,
+                      vertical: compact ? 4 : 10,
+                    ),
                     child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        SizedBox(
-                          width: 168,
-                          child: SingleChildScrollView(
-                            padding: const EdgeInsets.fromLTRB(10, 12, 10, 12),
-                            child: _navigation(vertical: true),
+                        Expanded(
+                          child: _searchOpen
+                              ? _searchInput()
+                              : Text(
+                                  tr('设置', 'Settings'),
+                                  style: type.titleLarge,
+                                ),
+                        ),
+                        if (widget.isMac && !_searchOpen)
+                          IconButton(
+                            key: const ValueKey('axis-settings-search-open'),
+                            focusNode: _searchTriggerFocus,
+                            tooltip: tr('搜索设置', 'Search settings'),
+                            onPressed: _openSearch,
+                            icon: const Icon(Icons.search, size: 20),
                           ),
+                        if (_searchOpen) const SizedBox(width: 8),
+                        FilledButton.tonal(
+                          onPressed: () => Navigator.of(context).pop(),
+                          style: FilledButton.styleFrom(
+                            minimumSize: Size(58, compact ? 36 : 42),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 5,
+                            ),
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          ),
+                          child: Text(tr('完成', 'Done')),
                         ),
-                        VerticalDivider(
-                          width: 1,
-                          thickness: 1,
-                          color: colors.outlineVariant,
-                        ),
-                        Expanded(child: content),
                       ],
                     ),
-                  )
-                else ...[
-                  if (availableHeight >= 155)
-                    ConstrainedBox(
-                      constraints: BoxConstraints(
-                        maxHeight: constraints.maxHeight * 0.40,
+                  ),
+                  const Divider(height: 1),
+                  if (_searchOpen)
+                    Expanded(child: _searchResults())
+                  else if (vertical)
+                    Expanded(
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          SizedBox(
+                            width: 168,
+                            child: SingleChildScrollView(
+                              padding: const EdgeInsets.fromLTRB(
+                                10,
+                                12,
+                                10,
+                                12,
+                              ),
+                              child: _navigation(vertical: true),
+                            ),
+                          ),
+                          VerticalDivider(
+                            width: 1,
+                            thickness: 1,
+                            color: colors.outlineVariant,
+                          ),
+                          Expanded(child: content),
+                        ],
                       ),
-                      child: Scrollbar(
-                        controller: navigationController,
-                        thumbVisibility: compactNav,
-                        thickness: 3,
-                        radius: const Radius.circular(3),
-                        child: SingleChildScrollView(
-                          key: ValueKey(
-                            compactNav
-                                ? 'axis-settings-compact-navigation-scroll'
-                                : 'axis-settings-narrow-navigation-scroll',
-                          ),
-                          scrollDirection: compactNav
-                              ? Axis.horizontal
-                              : Axis.vertical,
+                    )
+                  else ...[
+                    if (availableHeight >= 155)
+                      ConstrainedBox(
+                        constraints: BoxConstraints(
+                          maxHeight: constraints.maxHeight * 0.40,
+                        ),
+                        child: Scrollbar(
                           controller: navigationController,
-                          padding: EdgeInsets.fromLTRB(
-                            7,
-                            compactNav ? 3 : 5,
-                            7,
-                            compactNav ? 7 : 5,
-                          ),
-                          child: _navigation(
-                            vertical: false,
-                            horizontalCompact: compactNav,
+                          thumbVisibility: compactNav,
+                          thickness: 3,
+                          radius: const Radius.circular(3),
+                          child: SingleChildScrollView(
+                            key: ValueKey(
+                              compactNav
+                                  ? 'axis-settings-compact-navigation-scroll'
+                                  : 'axis-settings-narrow-navigation-scroll',
+                            ),
+                            scrollDirection: compactNav
+                                ? Axis.horizontal
+                                : Axis.vertical,
+                            controller: navigationController,
+                            padding: EdgeInsets.fromLTRB(
+                              7,
+                              compactNav ? 3 : 5,
+                              7,
+                              compactNav ? 7 : 5,
+                            ),
+                            child: _navigation(
+                              vertical: false,
+                              horizontalCompact: compactNav,
+                            ),
                           ),
                         ),
                       ),
-                    ),
-                  const Divider(height: 1),
-                  Expanded(child: content),
+                    const Divider(height: 1),
+                    Expanded(child: content),
+                  ],
                 ],
-              ],
+              ),
             );
           },
         ),
