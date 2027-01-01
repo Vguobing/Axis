@@ -7,6 +7,7 @@
 #include <limits.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <crt_externs.h>
 #include "local_chat_xpc_transport.h"
 #include "local_chat_xpc_manifest_store.h"
 #define REAL_HELPER "com.axis.local.chatRealPreview"
@@ -73,12 +74,20 @@ done:close(fd);axis_chat_zero(bytes,sizeof(bytes));return ok;
 // Strict sandbox claims in addition to exact Apple anchor, full identifier,
 // Team and CDHash. No general mach exception, network, user file, debugger,
 // app group, inherited access or unknown entitlement can enter this fixture.
+static bool no_dyld_environment(void){
+    char **env=*_NSGetEnviron();if(!env)return false;
+    for(char **p=env;*p;p++)if(!strncmp(*p,"DYLD_",5))return false;
+    return true;
+}
 static bool self_entitlements(const struct axis_xpc_pin *own){
-    SecCodeRef current=NULL;SecStaticCodeRef code=NULL;CFDictionaryRef info=NULL;bool ok=false;
+    SecStaticCodeRef code=NULL;CFDictionaryRef info=NULL;bool ok=false;
     NSDictionary *entitlements=nil;NSString *team=nil,*identifier=nil;
-    if(SecCodeCopySelf(kSecCSDefaultFlags,&current)!=errSecSuccess||!current)goto done;
-    if(SecCodeCopyStaticCode(current,kSecCSDefaultFlags,&code)!=errSecSuccess||!code)goto done;
+    // Validate the explicit running bundle and nested sealed resources, not
+    // merely a detached executable. Dynamic self is checked separately.
+    if(!no_dyld_environment()||SecStaticCodeCreateWithPath((__bridge CFURLRef)NSBundle.mainBundle.bundleURL,kSecCSDefaultFlags,&code)!=errSecSuccess||!code)goto done;
     if(SecCodeCopySigningInformation(code,kSecCSSigningInformation,&info)!=errSecSuccess||!info)goto done;
+    CFTypeRef flags=CFDictionaryGetValue(info,kSecCodeInfoFlags);int64_t signingFlags=0;
+    if(!flags||CFGetTypeID(flags)!=CFNumberGetTypeID()||!CFNumberGetValue((CFNumberRef)flags,kCFNumberSInt64Type,&signingFlags)||signingFlags<0||!(signingFlags&kSecCodeSignatureRuntime))goto done;
     CFTypeRef raw=CFDictionaryGetValue(info,kSecCodeInfoEntitlementsDict);
     if(!raw||CFGetTypeID(raw)!=CFDictionaryGetTypeID())goto done;
     entitlements=(__bridge NSDictionary *)raw;
@@ -93,7 +102,7 @@ static bool self_entitlements(const struct axis_xpc_pin *own){
         goto done;
     }
     ok=true;
-done:if(info)CFRelease(info);if(code)CFRelease(code);if(current)CFRelease(current);return ok;
+done:if(info)CFRelease(info);if(code)CFRelease(code);return ok;
 }
 static bool verify_self(const struct axis_xpc_manifest *m,bool receiver){
     const struct axis_xpc_pin *pin=receiver?&m->receiver:&m->helper;char own[512];

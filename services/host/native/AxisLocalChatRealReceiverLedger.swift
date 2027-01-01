@@ -296,15 +296,18 @@ private final class AxisLocalChatRealReceiverLedger {
             }
         }
     }
-    private func transaction<T>(_ body:() throws -> T) throws -> T {
+    private func transaction<T>(authority:(() throws -> Void)?=nil,_ body:() throws -> T) throws -> T {
         lock.lock();defer { lock.unlock() }
+        try authority?()
         try directory.check()
         try sql.exec("BEGIN IMMEDIATE")
         do {
             let current=try sql.rows("SELECT * FROM meta")
             guard current==[[chatScopeKind,chatLedgerSource]+scope.values+[directory.dirID.value,directory.fileID.value]] else { throw AxisRealChatLedgerError.scope }
             let value=try body()
+            try authority?()
             try directory.check()
+            try authority?()
             try sql.exec("COMMIT")
             return value
         } catch { try? sql.exec("ROLLBACK"); throw error }
@@ -330,11 +333,11 @@ private final class AxisLocalChatRealReceiverLedger {
         try sql.change("INSERT INTO messages(request,role,body) VALUES(?,?,?)",[req,role,text])
         return String(sqlite3_last_insert_rowid(sql.db))
     }
-    func decide(_ b:AxisRealChatBinding,_ decision:AxisRealChatDecision,prompt:Data) throws -> AxisRealChatSnapshot {
+    func decide(_ b:AxisRealChatBinding,_ decision:AxisRealChatDecision,prompt:Data,authority:@escaping ()throws->Void) throws -> AxisRealChatSnapshot {
         try check(b)
         let text=try chatText(prompt,prompt:true)
         guard chatHash(prompt)==b.inputDigest else { throw AxisRealChatLedgerError.scope }
-        return try transaction {
+        return try transaction(authority:authority) {
             guard try sql.rows("SELECT request FROM requests WHERE request=? OR approval=?",[b.request,b.approval]).isEmpty else { throw AxisRealChatLedgerError.duplicate }
             guard let count=try sql.rows("SELECT count(*) FROM requests").first?.first ?? nil,let n=Int(count),n<128,
                   try sql.rows("SELECT request FROM requests WHERE state IN('prepared','claimed','dispatch_committed')").isEmpty else { throw AxisRealChatLedgerError.capacity }
@@ -344,9 +347,9 @@ private final class AxisLocalChatRealReceiverLedger {
             return try snapshotInTransaction(b)
         }
     }
-    func claim(_ b:AxisRealChatBinding) throws -> AxisRealChatClaimTicket {
+    func claim(_ b:AxisRealChatBinding,authority:@escaping ()throws->Void) throws -> AxisRealChatClaimTicket {
         try check(b)
-        return try transaction {
+        return try transaction(authority:authority) {
             let row=try record(b)
             guard row[4]=="approve",row[5]==nil,row[6]==AxisRealChatState.prepared.rawValue else { throw AxisRealChatLedgerError.state }
             let ticket=AxisRealChatClaimTicket(binding:b,nonce:chatID())
@@ -358,9 +361,9 @@ private final class AxisLocalChatRealReceiverLedger {
             return ticket
         }
     }
-    func burnRun(_ ticket:AxisRealChatClaimTicket) throws -> AxisRealChatDispatch {
+    func burnRun(_ ticket:AxisRealChatClaimTicket,authority:@escaping ()throws->Void) throws -> AxisRealChatDispatch {
         try check(ticket.binding)
-        return try transaction {
+        return try transaction(authority:authority) {
             let b=ticket.binding,row=try record(b)
             let owner=ObjectIdentifier(ticket)
             guard active[owner]===ticket,row[5]==ticket.nonce,row[6]=="claimed",!burnAttempts.contains(owner) else { throw AxisRealChatLedgerError.stale }
@@ -375,9 +378,9 @@ private final class AxisLocalChatRealReceiverLedger {
             return AxisRealChatDispatch(binding:b,nonce:ticket.nonce,prompt:Data(prompt.utf8))
         }
     }
-    func settleVerified(_ ticket:AxisRealChatClaimTicket,_ result:AxisRealChatResult) throws -> AxisRealChatSnapshot {
+    func settleVerified(_ ticket:AxisRealChatClaimTicket,_ result:AxisRealChatResult,authority:@escaping ()throws->Void) throws -> AxisRealChatSnapshot {
         try check(ticket.binding)
-        return try transaction {
+        return try transaction(authority:authority) {
             let b=ticket.binding,row=try record(b)
             guard active[ObjectIdentifier(ticket)]===ticket,row[5]==ticket.nonce,row[6]=="dispatch_committed",
                   result.bindingDigest==b.digest,result.nonce==ticket.nonce else { throw AxisRealChatLedgerError.stale }
@@ -466,8 +469,9 @@ private final class RealLease {
         guard admitted(admission,manifest,1) else{throw AxisRealChatLedgerError.unavailable}
         ledger=try AxisLocalChatRealReceiverLedger.openTrusted(admission,manifest:manifest)
         binding=try ledger.prepare(prompt)
-        _=try ledger.decide(binding,.approve,prompt:prompt)
-        ticket=try ledger.claim(binding)
+        let gate={guard admitted(admission,manifest,1) else{throw AxisRealChatLedgerError.unavailable}}
+        _=try ledger.decide(binding,.approve,prompt:prompt,authority:gate)
+        ticket=try ledger.claim(binding,authority:gate)
     }
     func cancel(){if !finished{_=try? ledger.cancel(binding);finished=true}}
 }
@@ -487,7 +491,7 @@ func axisRealLedgerBegin(_ admission:UnsafeRawPointer?,_ manifest:UnsafePointer<
 func axisRealLedgerBurn(_ admission:UnsafeRawPointer?,_ manifestRaw:UnsafePointer<CChar>?,_ raw:UnsafeMutableRawPointer?,_ output:UnsafeMutablePointer<UInt8>?,_ capacity:Int)->Int {
     guard let admission,let manifest=exactHex(manifestRaw),admitted(admission,manifest,2),let raw,let output,capacity>=1024 else{return 0}
     let lease=Unmanaged<RealLease>.fromOpaque(raw).takeUnretainedValue()
-    guard !lease.finished,lease.admission==admission,lease.manifest==manifest,let dispatch=try? lease.ledger.burnRun(lease.ticket),dispatch.prompt.count<=capacity else{return 0}
+    guard !lease.finished,lease.admission==admission,lease.manifest==manifest,let dispatch=try? lease.ledger.burnRun(lease.ticket,authority:{guard admitted(admission,manifest,2) else{throw AxisRealChatLedgerError.unavailable}}),dispatch.prompt.count<=capacity else{return 0}
     dispatch.prompt.copyBytes(to:output,count:dispatch.prompt.count);return dispatch.prompt.count
 }
 @_cdecl("axis_real_ledger_settle")
@@ -496,12 +500,15 @@ func axisRealLedgerSettle(_ admission:UnsafeRawPointer?,_ manifestRaw:UnsafePoin
     let lease=Unmanaged<RealLease>.fromOpaque(raw).takeUnretainedValue(),output=Data(bytes:bytes,count:count)
     guard !lease.finished,lease.admission==admission,lease.manifest==manifest,chatHash(output)==digest else{return 0}
     let result=AxisRealChatResult(bindingDigest:lease.binding.digest,nonce:lease.ticket.nonce,end:end==1 ? .eog:.length,generated:generated,output:output,outputUTF16:units,outputDigest:digest)
-    guard let done=try? lease.ledger.settleVerified(lease.ticket,result),done.state == .completed,
+    guard let done=try? lease.ledger.settleVerified(lease.ticket,result,authority:{guard admitted(admission,manifest,3) else{throw AxisRealChatLedgerError.unavailable}}),done.state == .completed,
       let read=try? lease.ledger.snapshot(lease.binding),done==read,read.source==chatLedgerSource,
       let body=read.assistant?.text,Data(body.utf8)==output,read.outputDigest==digest,read.terminalEvent != nil else{return 0}
     lease.finished=true;return 1
 }
 @_cdecl("axis_real_ledger_close")
-func axisRealLedgerClose(_ raw:UnsafeMutableRawPointer?){
-    guard let raw else{return};let lease=Unmanaged<RealLease>.fromOpaque(raw).takeRetainedValue();lease.cancel()
+func axisRealLedgerClose(_ admission:UnsafeRawPointer?,_ manifestRaw:UnsafePointer<CChar>?,_ raw:UnsafeMutableRawPointer?){
+    guard let admission,let manifest=exactHex(manifestRaw),admitted(admission,manifest,4),let raw else{return}
+    let handle=Unmanaged<RealLease>.fromOpaque(raw),lease=handle.takeUnretainedValue()
+    guard lease.admission==admission,lease.manifest==manifest else{return}
+    let owned=handle.takeRetainedValue();owned.cancel()
 }
