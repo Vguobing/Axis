@@ -125,5 +125,5 @@ export function createRemoteStoreBridgeV2({store,key,certificate,getScope,allowT
     ...(renewal?{onRenewalStart:data=>renew('start',data),onRenewalComplete:data=>renew('complete',data),onCredentialStatus:token=>renew('status',token)}:{})});
   function closeEnrollment(){closed=true;registry.close();renewal?.close();}
   server.on('close',closeEnrollment);
-  return Object.freeze({server,issueInvitation,closeEnrollment,...(renewal?{grantRenewal:(token,data)=>renew('grant',token,data),disableRenewal:(token,data)=>renew('disable',token,data),readRenewalGrant:(token,data)=>renew('readGrant',token,data)}:{})});
+  return Object.freeze({server,issueInvitation,closeEnrollment,...(renewal?{grantRenewal:(token,data)=>renew('grant',token,data),disableRenewal:(token,data)=>renew('disable',token,data),readRenewalGrant:(token,data)=>renew('readGrant',token,data),readRenewalDevices:token=>renew('readDevices',token)}:{})});
 }

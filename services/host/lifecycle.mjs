@@ -71,12 +71,17 @@ export function isCurrentRuntimeLock(handle,canonicalDir) {
   catch{return false;}
 }
 
-export function acquireRuntimeLock(dir) {
+export function acquireRuntimeLock(dir,{existingOnly=false}={}) {
+  if(typeof existingOnly!=='boolean')throw lifecycleError('UNSAFE_RUNTIME','Invalid runtime lock mode');
   const lockPath = path.join(dir, '.host-lock.sqlite');
   // Create with restrictive mode; never remove the persistent lock file.
-  try { const fd = fs.openSync(lockPath, fs.constants.O_CREAT|fs.constants.O_EXCL|fs.constants.O_WRONLY, 0o600); fs.closeSync(fd); }
-  catch (e) { if (e.code !== 'EEXIST') throw e; }
-  privateFile(lockPath, { restrict: true });
+  if(!existingOnly){
+    try { const fd = fs.openSync(lockPath, fs.constants.O_CREAT|fs.constants.O_EXCL|fs.constants.O_WRONLY, 0o600); fs.closeSync(fd); }
+    catch (e) { if (e.code !== 'EEXIST') throw e; }
+  }
+  privateFile(lockPath, { restrict: !existingOnly });
+  if(existingOnly&&process.platform!=='win32'&&(fs.lstatSync(lockPath).mode&0o777)!==0o600)
+    throw lifecycleError('UNSAFE_RUNTIME','Existing lock must be private');
   const beforeIdentity=lockIdentity(dir);
   let db;
   try {

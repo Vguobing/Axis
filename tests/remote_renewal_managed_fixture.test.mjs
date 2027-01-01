@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {once} from 'node:events';
-import {mkdtempSync,chmodSync,readFileSync,readdirSync,rmSync,statSync} from 'node:fs';
+import {mkdtempSync,chmodSync,renameSync,existsSync,writeFileSync,readFileSync,readdirSync,rmSync,statSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {DatabaseSync} from 'node:sqlite';
@@ -92,6 +92,11 @@ test('actual managed disposable renewal host: explicit proof gates, current lock
     requestId=randomUUID(),body='managed renewal continuity',receipt={requestId,body};
   assert.equal((await remote('POST','/api/sessions/'+session+'/messages',{token:first.body.token,body:receipt})).status,201);
   assert.equal((await f.call('grant-status-renewal-v1',params)).body.grant.state,'not_granted');
+  const devices=await f.call('renewal-devices-v1',{scope});
+  assert.deepEqual(devices.body,{v:1,devices:[{actor,name,keyFingerprint:phone.fingerprint,generation:1,
+    credentialIssuedAt:first.body.credentialIssuedAt,expiresAt:first.body.device.expiresAt,grantState:'not_granted',grantEpoch:null,grantExpiresAt:null}]});
+  assert.equal((await f.call('renewal-devices-v1',{scope:{...scope,tlsFingerprint:'e'.repeat(64)}})).status,409);
+
   const grantParams={...params,confirm:true,expiresAt:f.at+90*86_400_000};
   const gp=f.proof('grant-renewal-v1',grantParams);
   assert.equal((await f.send('grant-renewal-v1',{...gp,params:{...grantParams,expiresAt:grantParams.expiresAt-1}})).status,403);
@@ -116,6 +121,9 @@ test('actual managed disposable renewal host: explicit proof gates, current lock
   assert.equal((await f.call('disable-renewal-v1',{...dp,grantEpoch:2})).status,401);
   assert.equal((await f.call('disable-renewal-v1',dp)).status,200);
   assert.equal((await f.call('grant-status-renewal-v1',params)).body.grant.state,'disabled');
+  const row=(await f.call('renewal-devices-v1',{scope})).body.devices[0];
+  assert.equal(row.generation,2);assert.equal(row.grantState,'disabled');assert.equal(row.keyFingerprint,phone.fingerprint);
+
   assert.equal((await remote('GET','/api/remote/credential-v1',{token:renewed.body.token})).status,200);
   assert.equal((await f.call('stop',{confirm:true})).body.status.state,'closed');
   assert.equal((await f.call('grant-status-renewal-v1',params)).status,409);
@@ -156,4 +164,125 @@ test('managed fixture denies local proof and invalidates HTTPS if exact private 
   }finally{chmodSync(path,0o600);}
   const status=await f.call('status');
   assert.ok(['closed','stopping'].includes(status.body.status.state));
+});
+
+test('independent managed process resume preserves installation, grant and receipt across SIGKILL and normal restart',async t=>{
+  const {fork}=await import('node:child_process');
+  const workerURL=new URL('./remote_renewal_managed_worker.mjs',import.meta.url);
+  const children=[],ownedRoots=new Set();let at=Date.now();
+  async function exited(child){
+    if(child.exitCode!==null||child.signalCode!==null)return [child.exitCode,child.signalCode];
+    return once(child,'exit');
+  }
+  t.after(async()=>{
+    for(const c of children)if(c.exitCode===null&&c.signalCode===null){c.kill('SIGKILL');await exited(c);}
+    for(const root of ownedRoots)rmSync(root,{recursive:true,force:true});
+  });
+  async function message(child,data){
+    const next=once(child,'message');child.send(data);return (await next)[0];
+  }
+  async function launch(mode,descriptor){
+    const child=fork(workerURL,[],{execArgv:[],stdio:['ignore','ignore','ignore','ipc']});children.push(child);
+    const response=await message(child,{kind:'launch',mode,at,...(descriptor?{descriptor}:{})});
+    if(response.kind==='denied'){await exited(child);return {denied:true,code:response.code};}
+    if(mode==='create')ownedRoots.add(response.root);
+    assert.equal(response.kind,'ready');
+    const admin=readFileSync(join(response.root,'admin-token'),'utf8').trim(),base='http://127.0.0.1:'+response.localPort,
+      nonce=challenge(),identity=await(await fetch(base+'/api/host/identity?challenge='+nonce)).json();
+    assert.equal(verifyJournalProof(admin,response.localPort,nonce,identity),true);
+    const proof=(action,params={})=>makeRemoteControlProof(admin,identity,action,params);
+    const send=async(action,data)=>{
+      const res=await fetch(base+'/api/host/remote/'+action,{method:'POST',headers:{'content-type':'application/json',
+        authorization:'Bearer '+admin,'x-axis-journal-id':identity.journalId},body:JSON.stringify(data)});
+      return {status:res.status,body:await res.json()};
+    };
+    return {child,root:response.root,descriptor:response.descriptor,identity,proof,send,call:(a,p={})=>send(a,proof(a,p)),
+      async advance(delta){const r=await message(child,{kind:'advance',delta});assert.equal(r.kind,'advanced');at+=delta;assert.equal(r.at,at);},
+      async close(){const r=await message(child,{kind:'close'});assert.equal(r.kind,'closed');assert.deepEqual(await exited(child),[0,null]);}};
+  }
+  async function openListener(f,port=0){
+    assert.deepEqual((await f.call('status')).body.status,{state:'closed',reason:'not_started'});
+    assert.equal((await f.call('prepare-v2',{confirm:true,pairingVersion:2})).status,200);
+    assert.equal((await f.call('prepare-renewal-v1',{confirm:true})).status,200);
+    const choice=(await f.call('interfaces')).body.interfaces[0],active=await f.call('start-renewal-v1',{...choice,port,confirm:true});
+    assert.equal(active.status,200);return active.body.status.scope;
+  }
+  function client(f,scope){
+    const certificate=readFileSync(join(f.root,'remote-tls-v1','certificate.pem'));
+    return (method,path,opts={})=>pinnedRemoteRequest(scope,{method,path,certificate,allowTestLoopback:true,
+      pairingVersion:2,renewalEnabled:true,historyEnabled:true,...opts});
+  }
+  const first=await launch('create');assert.ok(!first.denied);
+  const descriptor=first.descriptor,scope=await openListener(first),port=Number(new URL(scope.endpoint).port),remote=client(first,scope);
+  const invitation=(await first.call('invite',{confirm:true,pairingVersion:2,mode:'enroll',target:null})).body.invitation;
+  const phone=keys(),name='crash-fixture installation',pair={invitation,name,publicKey:phone.pub,
+    signature:phone.proof(enrollmentTranscript(invitation,phone.pub,name))};
+  const paired=await remote('POST','/api/remote/pair-v2',{body:pair});assert.equal(paired.status,201);
+  const actor=paired.body.device.id,params={actor,keyFingerprint:phone.fingerprint,scope},grantExpiresAt=at+90*86_400_000;
+  assert.equal((await first.call('grant-renewal-v1',{...params,expiresAt:grantExpiresAt,confirm:true})).status,200);
+  const state=await remote('GET','/api/state',{token:paired.body.token});assert.equal(state.status,200);
+  const session=state.body.sessions[0].id,requestId=randomUUID(),body='preserved across independent host crash';
+  const sent=await remote('POST','/api/sessions/'+session+'/messages',{token:paired.body.token,body:{requestId,body}});assert.equal(sent.status,201);
+  const lookup={type:'workspace',kind:'message',target:session,requestId,digest:createHash('sha256').update(JSON.stringify(body)).digest('hex')};
+  assert.equal((await remote('POST','/api/recovery/lookup',{token:paired.body.token,body:lookup})).body.state,'committed');
+  // A second independent process cannot acquire the same held runtime lock.
+  const competing=await launch('resume',descriptor);assert.equal(competing.denied,true);assert.equal(competing.code,'RUNTIME_IN_USE');
+  // Wrong opaque permit cannot even open the runtime or acquire its lock.
+  const invalid=await launch('resume',{...descriptor,permit:randomBytes(32).toString('base64url')});assert.equal(invalid.denied,true);
+  await first.advance(86_400_001);
+  const makeStart=()=>{const x={v:1,actor,keyFingerprint:phone.fingerprint,...scope,clientNonce:randomBytes(32).toString('base64url'),clientExpiresAt:at+60_000};
+    return {...x,signature:phone.proof(renewalStartTranscript(x))};};
+  const oldChallenge=await remote('POST','/api/remote/renewal/challenge-v1',{body:makeStart()});assert.equal(oldChallenge.status,200);
+  const staleFinish={...oldChallenge.body,signature:phone.proof(renewalFinishTranscript(oldChallenge.body))};
+  const staleAdmin=first.proof('grant-status-renewal-v1',params);
+  first.child.kill('SIGKILL');assert.deepEqual(await exited(first.child),[null,'SIGKILL']);
+  const resumed=await launch('resume',descriptor);assert.ok(!resumed.denied,'exact owned crash resume denied');
+  assert.equal(resumed.identity.runtimeId,first.identity.runtimeId);assert.equal(resumed.identity.journalId,first.identity.journalId);
+  assert.notEqual(resumed.identity.instanceId,first.identity.instanceId);
+  const resumedScope=await openListener(resumed,port);assert.deepEqual(resumedScope,scope);
+  const nextRemote=client(resumed,resumedScope);
+  assert.equal((await resumed.send('grant-status-renewal-v1',staleAdmin)).status,403);
+  assert.deepEqual((await resumed.call('grant-status-renewal-v1',params)).body.grant,{v:1,actor,state:'active',grantEpoch:1,expiresAt:grantExpiresAt});
+  assert.equal((await nextRemote('POST','/api/remote/renewal/complete-v1',{body:staleFinish})).status,401);
+  assert.equal((await nextRemote('GET','/api/remote/credential-v1',{token:paired.body.token})).status,401);
+  await resumed.advance(60_001);
+  const newChallenge=await nextRemote('POST','/api/remote/renewal/challenge-v1',{body:makeStart()});assert.equal(newChallenge.status,200);
+  const renewed=await nextRemote('POST','/api/remote/renewal/complete-v1',{body:{...newChallenge.body,signature:phone.proof(renewalFinishTranscript(newChallenge.body))}});
+  assert.equal(renewed.status,201);assert.equal(renewed.body.generation,2);assert.equal(renewed.body.device.id,actor);
+  assert.equal(renewed.body.device.createdAt,paired.body.device.createdAt);
+  assert.equal((await nextRemote('POST','/api/recovery/lookup',{token:renewed.body.token,body:lookup})).body.state,'committed');
+  await resumed.close();
+  const clean=await launch('resume',descriptor);assert.ok(!clean.denied,'exact normal restart denied');
+  assert.notEqual(clean.identity.instanceId,resumed.identity.instanceId);
+  const cleanScope=await openListener(clean,port);assert.deepEqual(cleanScope,scope);
+  const finalRemote=client(clean,cleanScope);
+  assert.equal((await finalRemote('GET','/api/remote/credential-v1',{token:renewed.body.token})).body.generation,2);
+  assert.equal((await finalRemote('POST','/api/recovery/lookup',{token:renewed.body.token,body:lookup})).body.state,'committed');
+  const row=(await clean.call('renewal-devices-v1',{scope})).body.devices[0];assert.equal(row.grantEpoch,1);assert.equal(row.generation,2);
+  assert.equal(row.grantExpiresAt,grantExpiresAt);
+  assert.equal(readdirSync(clean.root).filter(n=>n.startsWith('axis.pre-enrollment-v2-')).length,1);
+  assert.equal(readdirSync(clean.root).filter(n=>n.startsWith('axis.pre-renewal-v1-')).length,1);
+  await clean.advance(grantExpiresAt-at+1);
+  assert.equal((await clean.call('grant-status-renewal-v1',params)).body.grant.state,'expired');
+  assert.equal((await finalRemote('POST','/api/remote/renewal/challenge-v1',{body:makeStart()})).status,401);
+  await clean.close();
+  // Descriptor identity tampering on a closed runtime must deny without
+  // opening the database or minting/replacing a lock, marker or token.
+  const wrongDb=await launch('resume',{...descriptor,database:{...descriptor.database,ino:'0'}});
+  assert.equal(wrongDb.denied,true);assert.equal(wrongDb.code,'REMOTE_RENEWAL_FIXTURE_DENIED');
+  for(const filename of ['.axis-renewal-fixture-v1','.host-lock.sqlite','axis.sqlite','admin-token']){
+    const original=join(clean.root,filename),aside=original+'.aside';
+    try{
+      renameSync(original,aside);
+      const missing=await launch('resume',descriptor);
+      assert.equal(missing.denied,true);assert.equal(existsSync(original),false);
+    }finally{renameSync(aside,original);}
+  }
+  const tokenFile=join(clean.root,'admin-token'),originalToken=readFileSync(tokenFile,'utf8');
+  try{
+    // An in-place token edit preserves inode but must not change immutable
+    // runtime identity. This is solely a disposable fake credential.
+    writeFileSync(tokenFile,randomBytes(32).toString('base64url')+'\n');
+    const altered=await launch('resume',descriptor);assert.equal(altered.denied,true);
+  }finally{writeFileSync(tokenFile,originalToken);}
 });

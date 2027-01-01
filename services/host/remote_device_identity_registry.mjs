@@ -379,10 +379,30 @@ export function createRemoteCredentialRenewalFixture(store,{allowTestLoopback=fa
     return timed(at=>{
       const row=binding(request.actor,scope,request.keyFingerprint),g=grantFor(row.id);
       if(!g)return {v:1,actor:row.id,state:'not_granted',grantEpoch:null,expiresAt:null};
-      if(!equal(g.scope_digest,digest(scope))||!equal(g.fingerprint,request.keyFingerprint)||
+      if(!hex(g.scope_digest)||!equal(g.fingerprint,request.keyFingerprint)||
          !safeTime(g.expires_at)||!Number.isSafeInteger(g.epoch)||g.epoch<1)deny();
-      return {v:1,actor:row.id,state:g.revoked_at!==null?'disabled':g.expires_at<=at?'expired':g.generation!==row.generation?'superseded':'active',
+      return {v:1,actor:row.id,state:g.revoked_at!==null?'disabled':g.expires_at<=at?'expired':
+        (g.generation!==row.generation||!equal(g.scope_digest,digest(scope)))?'superseded':'active',
         grantEpoch:g.epoch,expiresAt:g.expires_at};
+    });
+  }
+  function readDevices(token,scope){
+    admin(token);checkScope(scope);
+    return timed(at=>{
+      const rows=db.prepare(`SELECT d.id,i.fingerprint FROM devices d JOIN ${TABLE} i ON i.actor_id=d.id
+        JOIN axis_metadata m ON m.key='remote_scope:'||d.id
+        WHERE d.revoked_at IS NULL AND m.value=? ORDER BY d.created_at,d.id LIMIT ?`).all(digest(scope),RENEW_MAX_ROWS+1);
+      if(rows.length>RENEW_MAX_ROWS)capacity();
+      const devices=rows.map(r=>{
+        const row=binding(r.id,scope,r.fingerprint),g=grantFor(row.id);
+        if(g&&(!hex(g.scope_digest)||!equal(g.fingerprint,r.fingerprint)||
+          !safeTime(g.expires_at)||!Number.isSafeInteger(g.epoch)||g.epoch<1))deny();
+        if(typeof row.name!=='string'||!row.name.trim()||row.name.length>64||/[\x00-\x1f\x7f]/.test(row.name)||!row.name.isWellFormed())deny();
+        const grantState=!g?'not_granted':g.revoked_at!==null?'disabled':g.expires_at<=at?'expired':(g.generation!==row.generation||!equal(g.scope_digest,digest(scope)))?'superseded':'active';
+        return {actor:row.id,name:row.name,keyFingerprint:r.fingerprint,generation:row.generation,
+          credentialIssuedAt:row.credential_issued_at,expiresAt:row.expires_at,grantState,grantEpoch:g?.epoch??null,grantExpiresAt:g?.expires_at??null};
+      });
+      return {v:1,devices};
     });
   }
   function decode(data,phase,scope){
@@ -464,5 +484,5 @@ export function createRemoteCredentialRenewalFixture(store,{allowTestLoopback=fa
       return {v:1,actor:current.id,credentialIssuedAt:current.credential_issued_at,expiresAt:current.expires_at,generation:current.generation};
     });
   }
-  return Object.freeze({grant,disable,readGrant,start,complete,status,checkClock(){timed(()=>{});},close(){closed=true;}});
+  return Object.freeze({grant,disable,readGrant,readDevices,start,complete,status,checkClock(){timed(()=>{});},close(){closed=true;}});
 }

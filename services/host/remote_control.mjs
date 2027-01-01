@@ -6,7 +6,7 @@ import { runtimeIdentity } from './lifecycle.mjs';
 import { validateRemoteEndpoint } from './remote_pairing.mjs';
 import { Fault } from './store.mjs';
 
-const RENEWAL_ACTIONS=new Set(['prepare-renewal-v1','start-renewal-v1','grant-renewal-v1','disable-renewal-v1','grant-status-renewal-v1']);
+const RENEWAL_ACTIONS=new Set(['prepare-renewal-v1','start-renewal-v1','grant-renewal-v1','disable-renewal-v1','grant-status-renewal-v1','renewal-devices-v1']);
 const ACTIONS = new Set(['status','interfaces','start','stop','invite','revoke','prepare-v2','devices-v2',...RENEWAL_ACTIONS]);
 const ENVELOPE = ['runtimeId','instanceId','port','journalId','nonce','issuedAt','action','params','proof'];
 const TTL=30_000, FUTURE_SKEW=5_000, NONCE_CAP=1024;
@@ -31,6 +31,13 @@ function paramsBinding(action,params){
     if(!exact(params,['interfaceName','address','port','confirm'])||params.confirm!==true||params.address!=='127.0.0.1'||
       (params.port!==0&&!port(params.port))||typeof params.interfaceName!=='string'||/^[A-Za-z0-9_.:-]{1,32}$/.exec(params.interfaceName)?.[0]!==params.interfaceName)deny();
     return [params.interfaceName,params.address,params.port,true];
+  }
+  if(action==='renewal-devices-v1'){
+    if(!exact(params,['scope'])||!exact(params.scope,['endpoint','tlsFingerprint','runtimeId','journalId'])||
+       !['tlsFingerprint','runtimeId','journalId'].every(k=>hex(params.scope[k]))||
+       !validateRemoteEndpoint(params.scope.endpoint,{allowTestLoopback:true})||
+       new URL(params.scope.endpoint).hostname!=='127.0.0.1')deny();
+    return [params.scope.endpoint,params.scope.tlsFingerprint,params.scope.runtimeId,params.scope.journalId];
   }
   if(action==='grant-renewal-v1'||action==='disable-renewal-v1'||action==='grant-status-renewal-v1'){
     const mutating=action!=='grant-status-renewal-v1',extra=action==='grant-renewal-v1'?'expiresAt':action==='disable-renewal-v1'?'grantEpoch':null;
@@ -130,6 +137,7 @@ export async function executeRemoteControl(manager,token,action,params){
     case 'start-renewal-v1':return {status:await manager.startRenewalFixture(token,{interfaceName:params.interfaceName,address:params.address,port:params.port})};
     case 'grant-renewal-v1':return {grant:await manager.grantRenewal(token,params.scope,{actor:params.actor,keyFingerprint:params.keyFingerprint,expiresAt:params.expiresAt})};
     case 'disable-renewal-v1':return {grant:await manager.disableRenewal(token,params.scope,{actor:params.actor,keyFingerprint:params.keyFingerprint,grantEpoch:params.grantEpoch})};
+    case 'renewal-devices-v1':return await manager.readRenewalDevices(token,params.scope);
     case 'grant-status-renewal-v1':return {grant:await manager.readRenewalGrant(token,params.scope,{actor:params.actor,keyFingerprint:params.keyFingerprint})};
     case 'revoke':return {device:await manager.revoke(token,params.deviceId)};
     default:deny();

@@ -289,5 +289,5 @@ export function createRemoteListenerManager({store,certificateProvider,networkIn
   }
   function close(){retired=true;return current?shutdown(current,'host_closing'):Promise.resolve(observed());}
   return Object.freeze({start,stop,status,interfaces,issueInvitation,revoke,close,prepareEnrollmentV2,prepareRenewalFixture,startRenewalFixture,
-    grantRenewal:(...args)=>renewalAction('grantRenewal',...args),disableRenewal:(...args)=>renewalAction('disableRenewal',...args),readRenewalGrant:(...args)=>renewalAction('readRenewalGrant',...args)});
+    grantRenewal:(...args)=>renewalAction('grantRenewal',...args),disableRenewal:(...args)=>renewalAction('disableRenewal',...args),readRenewalGrant:(...args)=>renewalAction('readRenewalGrant',...args),readRenewalDevices:(...args)=>renewalAction('readRenewalDevices',...args)});
 }
