@@ -373,6 +373,18 @@ export function createRemoteCredentialRenewalFixture(store,{allowTestLoopback=fa
       return {v:1,actor:row.id,grantEpoch:prior.epoch,disabled:true};
     });
   }
+  function readGrant(token,scope,request){
+    admin(token);checkScope(scope);
+    if(!exact(request,['actor','keyFingerprint'])||!actorId(request.actor)||!hex(request.keyFingerprint))deny();
+    return timed(at=>{
+      const row=binding(request.actor,scope,request.keyFingerprint),g=grantFor(row.id);
+      if(!g)return {v:1,actor:row.id,state:'not_granted',grantEpoch:null,expiresAt:null};
+      if(!equal(g.scope_digest,digest(scope))||!equal(g.fingerprint,request.keyFingerprint)||
+         !safeTime(g.expires_at)||!Number.isSafeInteger(g.epoch)||g.epoch<1)deny();
+      return {v:1,actor:row.id,state:g.revoked_at!==null?'disabled':g.expires_at<=at?'expired':g.generation!==row.generation?'superseded':'active',
+        grantEpoch:g.epoch,expiresAt:g.expires_at};
+    });
+  }
   function decode(data,phase,scope){
     checkScope(scope);
     let proof;
@@ -452,5 +464,5 @@ export function createRemoteCredentialRenewalFixture(store,{allowTestLoopback=fa
       return {v:1,actor:current.id,credentialIssuedAt:current.credential_issued_at,expiresAt:current.expires_at,generation:current.generation};
     });
   }
-  return Object.freeze({grant,disable,start,complete,status,checkClock(){timed(()=>{});},close(){closed=true;}});
+  return Object.freeze({grant,disable,readGrant,start,complete,status,checkClock(){timed(()=>{});},close(){closed=true;}});
 }

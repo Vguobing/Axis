@@ -117,7 +117,7 @@ export function createRemoteStoreBridgeV2({store,key,certificate,getScope,allowT
     if(!renewal)throw new Fault(403,'route_denied','Remote renewal unavailable');
     try{
       const scope=requireScope();
-      return ['grant','disable'].includes(method)?renewal[method](args[0],scope,args[1]):renewal[method](args[0],scope);
+      return ['grant','disable','readGrant'].includes(method)?renewal[method](args[0],scope,args[1]):renewal[method](args[0],scope);
     }catch(error){knownFault(error);}
   }
   const server=createRemoteTransport({key,certificate,getScope:currentScope,authorize,onPairRequest,onLegacyBindRequest,
@@ -125,5 +125,5 @@ export function createRemoteStoreBridgeV2({store,key,certificate,getScope,allowT
     ...(renewal?{onRenewalStart:data=>renew('start',data),onRenewalComplete:data=>renew('complete',data),onCredentialStatus:token=>renew('status',token)}:{})});
   function closeEnrollment(){closed=true;registry.close();renewal?.close();}
   server.on('close',closeEnrollment);
-  return Object.freeze({server,issueInvitation,closeEnrollment,...(renewal?{grantRenewal:(token,data)=>renew('grant',token,data),disableRenewal:(token,data)=>renew('disable',token,data)}:{})});
+  return Object.freeze({server,issueInvitation,closeEnrollment,...(renewal?{grantRenewal:(token,data)=>renew('grant',token,data),disableRenewal:(token,data)=>renew('disable',token,data),readRenewalGrant:(token,data)=>renew('readGrant',token,data)}:{})});
 }

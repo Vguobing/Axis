@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { AxisStore,Fault } from './store.mjs';
-import { privateDirectory,privateFile,assertRuntimeFiles,acquireRuntimeLock,makeHostIdentity } from './lifecycle.mjs';
+import { privateDirectory,privateFile,assertRuntimeFiles,acquireRuntimeLock,isCurrentRuntimeLock,makeHostIdentity } from './lifecycle.mjs';
 import { createDirectoryProjectAdminGate } from './directory_project_admin.mjs';
 import { createLocalModelInventoryAdmin } from './local_model_inventory_admin.mjs';
 import { createNativeModelQAAdminGate } from './native_model_qa_admin.mjs';
@@ -13,10 +13,15 @@ import { createProviderAccountAdminGate,createProviderRecoveryAdminGate } from '
 import { createRemoteControlGate,executeRemoteControl } from './remote_control.mjs';
 import { readRemoteDeviceAuthorizationsV2 } from './remote_device_list_v2.mjs';
 import { createRemoteListenerManager } from './remote_listener.mjs';
+import { assertRemoteIdentitySchemaVersion } from './remote_device_identity_registry.mjs';
 import { loadOrCreateRemoteCertificate } from './remote_certificate.mjs';
 // A trusted injection alone is insufficient: the server independently checks
 // disposable fixture path/identity before opening a host DB, then privately
 // associates that exact controller with the store and identity it created.
+// Module-private admission. createServer and public start() cannot enable
+// renewal control using a caller-supplied Boolean, runtime path or manager.
+const RENEWAL_FIXTURE_ADMISSION=Symbol('isolated managed renewal fixture admission');
+const renewalFixtureDenied=()=>Object.assign(Error('Remote renewal fixture unavailable'),{code:'REMOTE_RENEWAL_FIXTURE_DENIED'});
 const providerFixtureStarts=new WeakMap();
 const providerRecoveryFixtureStarts=new WeakMap();
 function providerFixtureRoot(candidate){
@@ -41,10 +46,16 @@ function reply(res,status,obj){
   res.writeHead(status,{'content-type':'application/json; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff'});
   res.end(JSON.stringify(obj));
 }
-export function createServer(storeOrProvider,{identity:identityProvider=()=>null,onStopBegin=()=>{},onStop=()=>{},remoteManager:remoteManagerProvider=null,remoteClock=Date.now,enableEnrollmentV2=false,directoryProjectAdmin=null,directoryClock=Date.now,localModelInventoryAdmin=null,nativeModelController=null,nativeModelClock=Date.now,providerAccountController=null,providerAccountClock=Date.now,providerRecoveryController=null,providerRecoveryClock=Date.now}={}){
+export function createServer(storeOrProvider,{identity:identityProvider=()=>null,onStopBegin=()=>{},onStop=()=>{},remoteManager:remoteManagerProvider=null,remoteClock=Date.now,enableEnrollmentV2=false,remoteRenewalAdmission=null,directoryProjectAdmin=null,directoryClock=Date.now,localModelInventoryAdmin=null,nativeModelController=null,nativeModelClock=Date.now,providerAccountController=null,providerAccountClock=Date.now,providerRecoveryController=null,providerRecoveryClock=Date.now}={}){
   if(typeof enableEnrollmentV2!=='boolean'||(enableEnrollmentV2&&typeof remoteManagerProvider!=='function'))throw TypeError('Invalid enrollment control configuration');
   if(directoryProjectAdmin!==null&&(typeof directoryProjectAdmin.dispatch!=='function'||typeof directoryProjectAdmin.close!=='function'))
     throw TypeError('Invalid directory project admin configuration');
+  const enableRenewalFixture=remoteRenewalAdmission?.marker===RENEWAL_FIXTURE_ADMISSION&&
+    typeof remoteRenewalAdmission.current==='function'&&enableEnrollmentV2;
+  if(remoteRenewalAdmission!==null&&!enableRenewalFixture)throw renewalFixtureDenied();
+  function renewalCurrent(store,identity){
+    try{return enableRenewalFixture&&remoteRenewalAdmission.current(store,identity)===true;}catch{return false;}
+  }
   const directoryGate=createDirectoryProjectAdminGate({clock:directoryClock});
   let directoryClosed=false;
   const closeDirectory=()=>{
@@ -113,7 +124,7 @@ export function createServer(storeOrProvider,{identity:identityProvider=()=>null
     try{return !!bound&&bound.server===server&&bound.store===store&&bound.identity===identityProvider()&&
       providerRecoveryController.supportsStatus===true&&providerRecoveryController.supportsHost(store)===true;}catch{return false;}
   };
-  const remoteGate=createRemoteControlGate({clock:remoteClock,enableEnrollmentV2});
+  const remoteGate=createRemoteControlGate({clock:remoteClock,enableEnrollmentV2,enableRenewalFixture});
   const server=http.createServer({requestTimeout:10000,headersTimeout:5000,maxHeaderSize:8192}, async(req,res)=>{
     try{
       const store=typeof storeOrProvider==='function'?storeOrProvider():storeOrProvider;
@@ -122,6 +133,12 @@ export function createServer(storeOrProvider,{identity:identityProvider=()=>null
       if(req.headers.origin || req.headers['sec-fetch-site'])throw new Fault(403,'browser_origin','Only native clients at this milestone');
       if(!/^127\.0\.0\.1(?::\d{1,5})?$/.test(req.headers.host??''))throw new Fault(403,'bad_host','Loopback host required');
       const url=new URL(req.url,'http://127.0.0.1'),p=url.pathname,m=req.method;
+      // Reject raw/decoded aliases before URL normalization can fall into
+      // generic host routes. The renewal control lane is never a generic API.
+      const rawPath=req.url.split('?')[0];
+      let decodedPath=rawPath;try{decodedPath=decodeURIComponent(rawPath);}catch{}
+      if((rawPath.startsWith('/api/host/remote/')||decodedPath.startsWith('/api/host/remote/'))&&rawPath!==p)
+        throw new Fault(403,'remote_control_denied','Local verified administrator confirmation required');
       const identity=identityProvider();
       // Never sign an identity for a journal other than the actual open store.
       if(identity?.journalId!=null&&identity.journalId!==store.journalId)
@@ -183,7 +200,7 @@ export function createServer(storeOrProvider,{identity:identityProvider=()=>null
         if(!isRequestCurrent())denied();
         return reply(res,200,result);
       }
-      if(m==='GET'&&p==='/api/health')return reply(res,200,{ok:true,protocol:1,mode:'local-demo-marker',host:'127.0.0.1',capabilities:['workbench-v1','request-recovery-v1','history-v1',...(identity?['host-proof-v1']:[]),...(identity?.journalId?['journal-proof-v1']:[]),...(identity?.journalId&&remoteManagerProvider?['remote-control-v1',...(enableEnrollmentV2?['remote-control-v2','remote-device-list-v2']:[])]:[]),...(identity?.journalId&&!directoryClosed&&directoryProjectAdmin?.supportsStatus?['directory-project-status-v1',...(directoryProjectAdmin.supportsRegister?['directory-project-register-v1']:[])]:[]),...(identity?.journalId&&!inventoryClosed&&localModelInventoryAdmin?.supportsStatus?['local-model-inventory-v1']:[]),...(identity?.journalId&&nativeSupports(store)?['native-model-qa-v1']:[]),...(identity?.journalId&&providerSupports(store)?['provider-account-fixture-v1']:[]),...(identity?.journalId&&recoverySupports(store)?['provider-account-recovery-fixture-v2']:[])]});
+      if(m==='GET'&&p==='/api/health')return reply(res,200,{ok:true,protocol:1,mode:'local-demo-marker',host:'127.0.0.1',capabilities:['workbench-v1','request-recovery-v1','history-v1',...(identity?['host-proof-v1']:[]),...(identity?.journalId?['journal-proof-v1']:[]),...(identity?.journalId&&remoteManagerProvider?['remote-control-v1',...(enableEnrollmentV2?['remote-control-v2','remote-device-list-v2']:[]),...(renewalCurrent(store,identity)?['remote-credential-renewal-fixture-v1']:[])]:[]),...(identity?.journalId&&!directoryClosed&&directoryProjectAdmin?.supportsStatus?['directory-project-status-v1',...(directoryProjectAdmin.supportsRegister?['directory-project-register-v1']:[])]:[]),...(identity?.journalId&&!inventoryClosed&&localModelInventoryAdmin?.supportsStatus?['local-model-inventory-v1']:[]),...(identity?.journalId&&nativeSupports(store)?['native-model-qa-v1']:[]),...(identity?.journalId&&providerSupports(store)?['provider-account-fixture-v1']:[]),...(identity?.journalId&&recoverySupports(store)?['provider-account-recovery-fixture-v2']:[])]});
       if(m==='GET'&&p==='/api/host/identity'){
         if(!identity)throw new Fault(404,'not_found','Managed host identity unavailable');
         const nonce=url.searchParams.get('challenge');
@@ -288,7 +305,7 @@ export function createServer(storeOrProvider,{identity:identityProvider=()=>null
       // listener creation nor certificate generation occurs on host startup.
       // The path is exact (no queries, normalization, encoding, or aliases).
       if(p.startsWith('/api/host/remote/')){
-        const match=/^\/api\/host\/remote\/(status|interfaces|start|stop|invite|revoke|prepare-v2|devices-v2)$/.exec(req.url);
+        const match=/^\/api\/host\/remote\/(status|interfaces|start|stop|invite|revoke|prepare-v2|devices-v2|prepare-renewal-v1|start-renewal-v1|grant-renewal-v1|disable-renewal-v1|grant-status-renewal-v1)$/.exec(req.url);
         const countHeader=name=>req.rawHeaders.filter((_,i)=>i%2===0&&req.rawHeaders[i].toLowerCase()===name).length;
         if(m!=='POST'||!match||match[0]!==req.url||!identity||!identity.journalId||
            req.socket.localAddress!=='127.0.0.1'||req.socket.remoteAddress!=='127.0.0.1'||
@@ -297,14 +314,26 @@ export function createServer(storeOrProvider,{identity:identityProvider=()=>null
            req.headers['content-type']!=='application/json')throw new Fault(403,'remote_control_denied','Local verified administrator confirmation required');
         const header=req.headers.authorization;
         if(typeof header!=='string'||header.length!==50||!header.startsWith('Bearer '))throw new Fault(403,'remote_control_denied','Local verified administrator confirmation required');
+        if(enableRenewalFixture&&(!renewalCurrent(store,identity)||req.socket.localPort!==identity.port||
+          countHeader('content-length')!==1||['origin','sec-fetch-site','proxy-authorization','expect','transfer-encoding'].some(k=>countHeader(k)!==0)||
+          !/^[1-9][0-9]{0,3}$/.test(req.headers['content-length']??'')||Number(req.headers['content-length'])>4096))
+          throw new Fault(403,'remote_control_denied','Local verified administrator confirmation required');
         const data=await body(req,{canonical:true});
         // Recheck actual current instance after body receipt. Proof is
         // consumed before invoking any manager operation, including invite.
         const currentIdentity=identityProvider();
+        if(enableRenewalFixture&&(!renewalCurrent(store,currentIdentity)||req.aborted||res.destroyed||
+           req.socket.localPort!==identity.port||countHeader('content-length')!==1||
+           ['origin','sec-fetch-site','proxy-authorization','expect','transfer-encoding'].some(k=>countHeader(k)!==0)||
+           !/^[1-9][0-9]{0,3}$/.test(req.headers['content-length']??'')||Number(req.headers['content-length'])>4096))
+          throw new Fault(403,'remote_control_denied','Local verified administrator confirmation required');
         if(currentIdentity!==identity)throw new Fault(403,'remote_control_denied','Local verified administrator confirmation required');
         const action=match[1],token=header.slice(7),params=remoteGate.authorize({token,identity:currentIdentity,store,action,data});
         if(action==='devices-v2')return reply(res,200,readRemoteDeviceAuthorizationsV2(store,token));
-        return reply(res,200,await executeRemoteControl(remoteManagerProvider?.(),token,action,params));
+        const result=await executeRemoteControl(remoteManagerProvider?.(),token,action,params);
+        if(enableRenewalFixture&&(!renewalCurrent(store,currentIdentity)||identityProvider()!==currentIdentity||req.aborted||res.destroyed))
+          throw new Fault(503,'scope_unavailable','Remote control outcome must be reviewed');
+        return reply(res,200,result);
       }
       if(m==='POST'&&p==='/api/pair')return reply(res,201,store.pair(await body(req)));
       const header=req.headers.authorization??'';
@@ -368,34 +397,54 @@ export function createServer(storeOrProvider,{identity:identityProvider=()=>null
   Object.defineProperty(server,'providerRecoveryClose',{value:()=>recoveryClose});
   return server;
 }
-export function start({runtimeDir,port=8788,instanceId,enableEnrollmentV2=false,localModelInventoryAdmin=undefined,nativeModelController=null,nativeModelClock=Date.now,providerAccountController=null,providerAccountClock=Date.now}){
+export function start(options){return startManaged(options,null);}
+function startManaged({runtimeDir,port=8788,instanceId,enableEnrollmentV2=false,localModelInventoryAdmin=undefined,nativeModelController=null,nativeModelClock=Date.now,providerAccountController=null,providerAccountClock=Date.now},renewalFixture){
   if(typeof enableEnrollmentV2!=='boolean')throw new TypeError('Invalid enrollment control configuration');
   // Managed hosts advertise the read-only feature; construction is inert.
   // A test owner may inject a fixture controller or explicitly disable it;
   // CLI/HTTP callers cannot supply a daemon address or source configuration.
   const modelInventory=localModelInventoryAdmin===undefined?createLocalModelInventoryAdmin():localModelInventoryAdmin;
   let store=null,lock=null,identity=null,runtime=null,remote=null,closing=false,remoteClose=null;
+  // Snapshot fixed fixture-only paths after opening. Recheck the same
+  // files, root and OS lock before each local proof and every HTTPS scope use.
+  let fixtureDB=null,fixtureToken=null;
+  function fixtureFile(name){
+    const file=path.join(runtime,name),s=fs.lstatSync(file,{bigint:true});
+    if(!s.isFile()||s.nlink!==1n||s.uid!==BigInt(process.getuid())||(s.mode&0o777n)!==0o600n)throw renewalFixtureDenied();
+    return {dev:s.dev,ino:s.ino};
+  }
+  const sameFixtureFile=(a,b)=>!!a&&a.dev===b.dev&&a.ino===b.ino;
+  function fixtureCurrent(expectedStore=store,expectedIdentity=identity){
+    try{
+      if(!renewalFixture||closing||!lock||store!==expectedStore||!store||identity!==expectedIdentity||!identity||
+        runtime!==renewalFixture.root||renewalFixture.current()!==true||!isCurrentRuntimeLock(lock,runtime)||
+        store.remoteCredentialRenewalFixture!==true||store.db.location('main')!==path.join(runtime,'axis.sqlite')||
+        !sameFixtureFile(fixtureDB,fixtureFile('axis.sqlite'))||!sameFixtureFile(fixtureToken,fixtureFile('admin-token')))return false;
+      assertRemoteIdentitySchemaVersion(store.db);return true;
+    }catch{return false;}
+  }
+  function backupMigration(prefix,actualStore){
+    // Explicit local preparation holds the real runtime lock and this exact
+    // open store. VACUUM INTO includes committed WAL state.
+    if(closing||!lock||store!==actualStore||(renewalFixture&&!fixtureCurrent()))throw Error('Migration boundary unavailable');
+    const backup=path.join(runtime,prefix+randomBytes(16).toString('hex')+'.sqlite');
+    fs.closeSync(fs.openSync(backup,'wx',0o600));
+    actualStore.db.prepare('VACUUM INTO ?').run(backup);
+    const fd=fs.openSync(backup,'r+');try{fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
+    if(process.platform!=='win32'){
+      const dirFd=fs.openSync(runtime,'r');try{fs.fsyncSync(dirFd);}finally{fs.closeSync(dirFd);}
+    }
+    if(renewalFixture&&!fixtureCurrent())throw Error('Migration boundary unavailable');
+    return true;
+  }
   const remoteManager=()=>{
-    if(closing||!store||!runtime)throw new Fault(503,'host_stopping','Host control unavailable');
-    // Lazy: startup, health, local GUI and legacy pairing never enumerate
-    // interfaces, generate certificates, or bind a private network listener.
-    if(!remote)remote=createRemoteListenerManager({store,certificateProvider:({address})=>loadOrCreateRemoteCertificate({runtime,host:address}),
-      enableEnrollmentV2,...(enableEnrollmentV2?{backupBeforeV2Migration(actualStore){
-        // Explicit local preparation holds the real runtime lock and this
-        // exact open store. VACUUM INTO includes committed WAL state, uses
-        // a unique private file, and finishes before additive schema DDL.
-        if(closing||!lock||store!==actualStore)throw Error('Migration boundary unavailable');
-        const backup=path.join(runtime,'axis.pre-enrollment-v2-'+randomBytes(16).toString('hex')+'.sqlite');
-        fs.closeSync(fs.openSync(backup,'wx',0o600));
-        actualStore.db.prepare('VACUUM INTO ?').run(backup);
-        const fd=fs.openSync(backup,'r+');try{fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
-        // On POSIX, sync the containing directory as well. If the filesystem
-        // cannot confirm this boundary, fail preparation before migration.
-        if(process.platform!=='win32'){
-          const dirFd=fs.openSync(runtime,'r');try{fs.fsyncSync(dirFd);}finally{fs.closeSync(dirFd);}
-        }
-        return true;
-      }}:{})});
+    if(closing||!store||!runtime||renewalFixture&&!fixtureCurrent())throw new Fault(503,'host_stopping','Host control unavailable');
+    // Lazy startup remains inert. The isolated fixture never binds a LAN
+    // address and its certificate is generated only after explicit proof.
+    if(!remote)remote=createRemoteListenerManager({store,certificateProvider:({address})=>loadOrCreateRemoteCertificate({runtime,host:address,allowTestLoopback:!!renewalFixture}),
+      enableEnrollmentV2,...(enableEnrollmentV2?{backupBeforeV2Migration:actualStore=>backupMigration('axis.pre-enrollment-v2-',actualStore)}:{}),
+      ...(renewalFixture?{allowTestLoopback:true,enableRenewalFixture:true,backupBeforeRenewalMigration:actualStore=>backupMigration('axis.pre-renewal-v1-',actualStore),
+        renewalRuntimeCurrent:()=>fixtureCurrent()}:{})});
     return remote;
   };
   const beginClosing=()=>{
@@ -410,7 +459,7 @@ export function start({runtimeDir,port=8788,instanceId,enableEnrollmentV2=false,
       remoteClose=remoteClose.catch(()=>console.error('Axis remote shutdown could not be confirmed'));
     }
   };
-  const server=createServer(()=>store,{identity:()=>identity,onStopBegin:beginClosing,onStop:()=>server.close(),remoteManager,enableEnrollmentV2,localModelInventoryAdmin:modelInventory,nativeModelController,nativeModelClock,providerAccountController,providerAccountClock});
+  const server=createServer(()=>store,{identity:()=>identity,onStopBegin:beginClosing,onStop:()=>server.close(),remoteManager,enableEnrollmentV2,...(renewalFixture?{remoteRenewalAdmission:{marker:RENEWAL_FIXTURE_ADMISSION,current:fixtureCurrent}}:{}),localModelInventoryAdmin:modelInventory,nativeModelController,nativeModelClock,providerAccountController,providerAccountClock});
   const closeLocal=server.close.bind(server);
   server.close=(...args)=>{beginClosing();return closeLocal(...args);};
   server.on('close',()=>{
@@ -434,6 +483,7 @@ export function start({runtimeDir,port=8788,instanceId,enableEnrollmentV2=false,
         const again=providerFixtureRoot(runtimeDir);
         if(!again||again.root!==fixtureRoot.root||again.dev!==fixtureRoot.dev||again.ino!==fixtureRoot.ino)throw providerRuntimeDenied();
       }
+      if(renewalFixture&&(renewalFixture.current()!==true||runtimeDir!==renewalFixture.root||fs.readdirSync(runtimeDir).length!==0))throw renewalFixtureDenied();
       const dir=privateDirectory(runtimeDir);
       if(fixtureRoot){
         const s=fs.lstatSync(dir);
@@ -443,6 +493,8 @@ export function start({runtimeDir,port=8788,instanceId,enableEnrollmentV2=false,
       assertRuntimeFiles(dir);
       lock=acquireRuntimeLock(dir);
       assertRuntimeFiles(dir);
+      if(renewalFixture&&(dir!==renewalFixture.root||renewalFixture.current()!==true||!isCurrentRuntimeLock(lock,dir)||
+        fs.readdirSync(dir).some(n=>!['.host-lock.sqlite','.host-lock.sqlite-journal'].includes(n))))throw renewalFixtureDenied();
       if(fixtureRoot&&fs.existsSync(path.join(dir,'axis.sqlite')))throw providerRuntimeDenied();
       const tokenPath=path.join(dir,'admin-token');
       try{fs.writeFileSync(tokenPath,randomBytes(32).toString('base64url')+'\n',{flag:'wx',mode:0o600});}
@@ -450,16 +502,43 @@ export function start({runtimeDir,port=8788,instanceId,enableEnrollmentV2=false,
       privateFile(tokenPath,{restrict:true});
       const token=fs.readFileSync(tokenPath,'utf8').trim();
       if(!/^[A-Za-z0-9_-]{43}$/.test(token))throw Object.assign(Error('Invalid private token file'),{code:'INVALID_RUNTIME_TOKEN'});
+      if(renewalFixture&&(renewalFixture.current()!==true||!isCurrentRuntimeLock(lock,dir)||fs.existsSync(path.join(dir,'axis.sqlite'))))throw renewalFixtureDenied();
       if(providerAccountController&&fs.existsSync(path.join(dir,'axis.sqlite')))
         throw providerRuntimeDenied();
-      store=new AxisStore(path.join(dir,'axis.sqlite'),token);
+      store=new AxisStore(path.join(dir,'axis.sqlite'),token,renewalFixture?{clock:renewalFixture.clock,allowRemoteCredentialRenewalFixture:true}:{});
+      if(renewalFixture){
+        // Only the self-created fixture DB is restricted here, never a user DB.
+        privateFile(path.join(dir,'axis.sqlite'),{restrict:true});
+        fixtureDB=fixtureFile('axis.sqlite');fixtureToken=fixtureFile('admin-token');
+      }
       identity=makeHostIdentity(token,server.address().port,instanceId,store.journalId);
+      if(renewalFixture&&!fixtureCurrent())throw renewalFixtureDenied();
       if(providerAccountController)providerFixtureStarts.set(providerAccountController,{server,store,identity});
       console.log('Axis local demo host: http://127.0.0.1:'+server.address().port+' (admin token stored privately in runtime directory)');
       server.emit('axis-ready');
     }catch(err){server.close();server.emit('error',err);}
   });
   return {server,get store(){return store;}};
+}
+// Creates its own fresh owner-private root, never accepts a caller DB/path.
+// No CLI switch, no production runtime or remote network address. Tests may
+// inspect the returned fixture root; the existing managed lock owns it until
+// axis-closed. The owner can then remove only this disposable root.
+export function startRemoteCredentialRenewalFixture(options={}){
+  if(!options||![Object.prototype,null].includes(Object.getPrototypeOf(options))||
+     Reflect.ownKeys(options).some(k=>!['fixtureOnly','port','clock'].includes(k)||!Object.hasOwn(Object.getOwnPropertyDescriptor(options,k),'value')))throw renewalFixtureDenied();
+  const {fixtureOnly,port=0,clock=Date.now}=options;
+  if(fixtureOnly!==true||typeof clock!=='function'||!Number.isSafeInteger(port)||port<0||port>65535||(port>0&&port<1024)||
+     typeof process.getuid!=='function')throw renewalFixtureDenied();
+  const root=fs.mkdtempSync(path.join(fs.realpathSync.native(tmpdir()),'axis-remote-renewal-managed-'));
+  const stat=fs.lstatSync(root,{bigint:true});
+  const current=()=>{
+    try{const s=fs.lstatSync(root,{bigint:true});return fs.realpathSync.native(root)===root&&s.isDirectory()&&s.uid===BigInt(process.getuid())&&
+      (s.mode&0o777n)===0o700n&&s.dev===stat.dev&&s.ino===stat.ino;}catch{return false;}
+  };
+  if(!current())throw renewalFixtureDenied();
+  const host=startManaged({runtimeDir:root,port,enableEnrollmentV2:true,localModelInventoryAdmin:null},{root,clock,current});
+  return Object.freeze({server:host.server,root,get store(){return host.store;}});
 }
 // Separate, deliberately test-only managed loopback host. Not reachable via
 // normal start()/CLI, no v1 provider/runtime reopen exception. Explicit trusted

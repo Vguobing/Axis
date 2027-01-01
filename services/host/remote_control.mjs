@@ -6,7 +6,8 @@ import { runtimeIdentity } from './lifecycle.mjs';
 import { validateRemoteEndpoint } from './remote_pairing.mjs';
 import { Fault } from './store.mjs';
 
-const ACTIONS = new Set(['status','interfaces','start','stop','invite','revoke','prepare-v2','devices-v2']);
+const RENEWAL_ACTIONS=new Set(['prepare-renewal-v1','start-renewal-v1','grant-renewal-v1','disable-renewal-v1','grant-status-renewal-v1']);
+const ACTIONS = new Set(['status','interfaces','start','stop','invite','revoke','prepare-v2','devices-v2',...RENEWAL_ACTIONS]);
 const ENVELOPE = ['runtimeId','instanceId','port','journalId','nonce','issuedAt','action','params','proof'];
 const TTL=30_000, FUTURE_SKEW=5_000, NONCE_CAP=1024;
 const exact = (v,keys) => v!==null && typeof v==='object' && !Array.isArray(v) &&
@@ -23,6 +24,27 @@ const deny=()=>{throw new Fault(403,'remote_control_denied','Local verified admi
 
 function paramsBinding(action,params){
   if(!ACTIONS.has(action))deny();
+  if(action==='prepare-renewal-v1'){
+    if(!exact(params,['confirm'])||params.confirm!==true)deny();return [true];
+  }
+  if(action==='start-renewal-v1'){
+    if(!exact(params,['interfaceName','address','port','confirm'])||params.confirm!==true||params.address!=='127.0.0.1'||
+      (params.port!==0&&!port(params.port))||typeof params.interfaceName!=='string'||/^[A-Za-z0-9_.:-]{1,32}$/.exec(params.interfaceName)?.[0]!==params.interfaceName)deny();
+    return [params.interfaceName,params.address,params.port,true];
+  }
+  if(action==='grant-renewal-v1'||action==='disable-renewal-v1'||action==='grant-status-renewal-v1'){
+    const mutating=action!=='grant-status-renewal-v1',extra=action==='grant-renewal-v1'?'expiresAt':action==='disable-renewal-v1'?'grantEpoch':null;
+    const keys=['actor','keyFingerprint','scope',...(mutating?['confirm',extra]:[])];
+    if(!exact(params,keys)||!actorV2(params.actor)||!hex(params.keyFingerprint)||(mutating&&params.confirm!==true)||
+       !exact(params.scope,['endpoint','tlsFingerprint','runtimeId','journalId'])||
+       !['tlsFingerprint','runtimeId','journalId'].every(k=>hex(params.scope[k]))||
+       !validateRemoteEndpoint(params.scope.endpoint,{allowTestLoopback:true})||
+       new URL(params.scope.endpoint).hostname!=='127.0.0.1'||
+       (extra==='expiresAt'&&!liveTime(params.expiresAt))||
+       (extra==='grantEpoch'&&(!Number.isSafeInteger(params.grantEpoch)||params.grantEpoch<1)))deny();
+    return [params.actor,params.keyFingerprint,params.scope.endpoint,params.scope.tlsFingerprint,params.scope.runtimeId,params.scope.journalId,
+      ...(mutating?[true,params[extra]]:[])];
+  }
   if(action==='status'||action==='interfaces'){
     if(!exact(params,[]))deny();return [];
   }
@@ -67,8 +89,8 @@ export function makeRemoteControlProof(token,identity,action,params,{nonce=rando
   return {...data,proof:sign(token,data,binding)};
 }
 
-export function createRemoteControlGate({clock=Date.now,enableEnrollmentV2=false}={}){
-  if(typeof enableEnrollmentV2!=='boolean')throw TypeError('Invalid enrollment control configuration');
+export function createRemoteControlGate({clock=Date.now,enableEnrollmentV2=false,enableRenewalFixture=false}={}){
+  if(typeof enableEnrollmentV2!=='boolean'||typeof enableRenewalFixture!=='boolean'||(enableRenewalFixture&&!enableEnrollmentV2))throw TypeError('Invalid enrollment control configuration');
   const seen=new Map();let lastTime=0,instance=null;
   return Object.freeze({authorize({token,identity,store,action,data}){
     if(!adminSecret(token)||!fullIdentity(identity)||!store||identity.journalId!==store.journalId||identity.runtimeId!==store.runtimeId||identity.runtimeId!==runtimeIdentity(token)||!exact(data,ENVELOPE)||
@@ -77,6 +99,7 @@ export function createRemoteControlGate({clock=Date.now,enableEnrollmentV2=false
     store.admin(store.auth(token));
     const binding=paramsBinding(action,data.params);
     if(data.params.pairingVersion===2&&!enableEnrollmentV2)deny();
+    if(RENEWAL_ACTIONS.has(action)&&!enableRenewalFixture)deny();
     const expected=sign(token,data,binding);
     if(!timingSafeEqual(Buffer.from(expected,'hex'),Buffer.from(data.proof,'hex')))deny();
     const now=clock();
@@ -103,6 +126,11 @@ export async function executeRemoteControl(manager,token,action,params){
     case 'invite':return {invitation:await (params.pairingVersion===2?
       manager.issueInvitation(token,{pairingVersion:2,mode:params.mode,target:params.target}):manager.issueInvitation(token))};
     case 'prepare-v2':return {preparation:await manager.prepareEnrollmentV2(token)};
+    case 'prepare-renewal-v1':return {preparation:await manager.prepareRenewalFixture(token)};
+    case 'start-renewal-v1':return {status:await manager.startRenewalFixture(token,{interfaceName:params.interfaceName,address:params.address,port:params.port})};
+    case 'grant-renewal-v1':return {grant:await manager.grantRenewal(token,params.scope,{actor:params.actor,keyFingerprint:params.keyFingerprint,expiresAt:params.expiresAt})};
+    case 'disable-renewal-v1':return {grant:await manager.disableRenewal(token,params.scope,{actor:params.actor,keyFingerprint:params.keyFingerprint,grantEpoch:params.grantEpoch})};
+    case 'grant-status-renewal-v1':return {grant:await manager.readRenewalGrant(token,params.scope,{actor:params.actor,keyFingerprint:params.keyFingerprint})};
     case 'revoke':return {device:await manager.revoke(token,params.deviceId)};
     default:deny();
   }

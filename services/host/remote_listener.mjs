@@ -4,7 +4,7 @@ import { Fault } from './store.mjs';
 import { validateRemoteEndpoint } from './remote_pairing.mjs';
 import { createRemoteStoreBridge } from './remote_store_bridge.mjs';
 import { createRemoteStoreBridgeV2 } from './remote_store_bridge_v2.mjs';
-import { migrateRemoteDeviceIdentityV2 } from './remote_device_identity_registry.mjs';
+import { migrateRemoteDeviceIdentityV2, migrateRemoteCredentialRenewalFixture, assertRemoteIdentitySchemaVersion, REMOTE_RENEWAL_FIXTURE_VERSION } from './remote_device_identity_registry.mjs';
 import { certificateFingerprint, closeRemoteTransport } from './remote_transport.mjs';
 
 // Explicitly managed remote listener; constructing this manager does not even
@@ -19,13 +19,15 @@ function exact(value,keys){
   const own=Reflect.ownKeys(value);return own.length===keys.length&&keys.every(k=>{const d=Object.getOwnPropertyDescriptor(value,k);return d&&Object.hasOwn(d,'value')&&d.enumerable;});
 }
 function selection(input,allowTestLoopback){
-  const v2=exact(input,['interfaceName','address','port','pairingVersion'])&&input.pairingVersion===2;
+  const renewal=exact(input,['interfaceName','address','port','pairingVersion','renewalFixture'])&&
+    input.pairingVersion===2&&input.renewalFixture===true&&allowTestLoopback===true&&input.address==='127.0.0.1';
+  const v2=renewal||(exact(input,['interfaceName','address','port','pairingVersion'])&&input.pairingVersion===2);
   if((!v2&&!exact(input,['interfaceName','address','port']))||typeof input.interfaceName!=='string'||input.interfaceName.length<1||input.interfaceName.length>32||/[\x00-\x20\x7f]/.test(input.interfaceName)||!/^[A-Za-z0-9_.:-]+$/.test(input.interfaceName)||typeof input.address!=='string'||!Number.isInteger(input.port))invalid();
   const loopback=input.address==='127.0.0.1';
   if(input.port===0&&!(allowTestLoopback&&loopback))invalid();
   const validated=validateRemoteEndpoint(`https://${input.address}:${input.port===0?1024:input.port}`,{allowTestLoopback});
   if(!validated)invalid();
-  return Object.freeze({interfaceName:input.interfaceName,address:input.address,port:input.port,...(v2?{pairingVersion:2}:{})});
+  return Object.freeze({interfaceName:input.interfaceName,address:input.address,port:input.port,...(v2?{pairingVersion:2}:{}),...(renewal?{renewalFixture:true}:{})});
 }
 function findInterface(binding,readInterfaces,allowTestLoopback){
   let interfaces;try{interfaces=readInterfaces();}catch{unavailable();}
@@ -60,7 +62,7 @@ function certInfo(material,address){
   }catch{reject(503,'remote_certificate_unavailable','Remote certificate could not be verified');}
 }
 function sameSelection(a,b){return a.interfaceName===b.interfaceName&&a.address===b.address&&a.port===b.port&&
-  (a.pairingVersion??1)===(b.pairingVersion??1);}
+  (a.pairingVersion??1)===(b.pairingVersion??1)&&a.renewalFixture===b.renewalFixture;}
 function listen(server,address,port){
   return new Promise((resolve,reject)=>{
     const failed=()=>{server.removeListener('listening',ready);reject(new Fault(409,'remote_listen_failed','Selected remote address or port is unavailable'));};
@@ -70,9 +72,17 @@ function listen(server,address,port){
   });
 }
 
-export function createRemoteListenerManager({store,certificateProvider,networkInterfaces=os.networkInterfaces,allowTestLoopback=false,checkIntervalMs=1000,certificateTimeoutMs=3000,enableEnrollmentV2=false,backupBeforeV2Migration}){
+export function createRemoteListenerManager({store,certificateProvider,networkInterfaces=os.networkInterfaces,allowTestLoopback=false,checkIntervalMs=1000,certificateTimeoutMs=3000,enableEnrollmentV2=false,backupBeforeV2Migration,enableRenewalFixture=false,backupBeforeRenewalMigration,renewalRuntimeCurrent}){
   if(!store||typeof certificateProvider!=='function'||typeof networkInterfaces!=='function'||typeof allowTestLoopback!=='boolean'||!Number.isInteger(checkIntervalMs)||checkIntervalMs<25||checkIntervalMs>5000||!Number.isInteger(certificateTimeoutMs)||certificateTimeoutMs<25||certificateTimeoutMs>10000||typeof enableEnrollmentV2!=='boolean'||(enableEnrollmentV2&&typeof backupBeforeV2Migration!=='function'))throw new TypeError('Invalid remote listener configuration');
-  let current=null,providerFlight=null,retired=false,lastReason='not_started',v2PreparedSchema=null;
+  if(typeof enableRenewalFixture!=='boolean'||(enableRenewalFixture&&(!enableEnrollmentV2||!allowTestLoopback||store.remoteCredentialRenewalFixture!==true||
+    typeof backupBeforeRenewalMigration!=='function'||typeof renewalRuntimeCurrent!=='function')))throw TypeError('Invalid renewal fixture configuration');
+  let current=null,providerFlight=null,retired=false,lastReason='not_started',v2PreparedSchema=null,renewalPrepared=false;
+  function fixtureCurrent(){
+    if(!enableRenewalFixture)return false;
+    try{return renewalRuntimeCurrent()===true;}catch{return false;}
+  }
+  function requireFixture(){if(!fixtureCurrent()||retired)reject(403,'remote_protocol_denied','Renewal fixture unavailable');}
+
   const authorize=token=>{const actor=store.auth(token);store.admin(actor);return actor;};
   // Durable marker/table presence means this journal has selected v2-only
   // remote enrollment. Even a lost/partial schema must not silently reopen
@@ -87,6 +97,7 @@ export function createRemoteListenerManager({store,certificateProvider,networkIn
   }
   function prepareEnrollmentV2(token){
     authorize(token);if(retired)unavailable();
+    if(enableRenewalFixture)requireFixture();
     if(!enableEnrollmentV2)reject(403,'remote_protocol_denied','V2 enrollment is not enabled');
     if(current||providerFlight)reject(409,'remote_listener_busy','Stop the remote listener before preparing V2');
     // Explicitly authenticated preparation only. Never migrate from start,
@@ -96,14 +107,29 @@ export function createRemoteListenerManager({store,certificateProvider,networkIn
     v2PreparedSchema=v2Schema().sql;
     return Object.freeze({prepared:true,pairingVersion:2});
   }
+  function prepareRenewalFixture(token){
+    authorize(token);requireFixture();
+    if(current||providerFlight)reject(409,'remote_listener_busy','Stop the remote listener before preparing renewal');
+    if(v2PreparedSchema===null)reject(409,'remote_v2_not_prepared','Prepare V2 first');
+    renewalPrepared=false;
+    migrateRemoteCredentialRenewalFixture(store,{backupBeforeMigration:backupBeforeRenewalMigration});
+    renewalPrepared=true;
+    return Object.freeze({prepared:true,renewalFixture:true});
+  }
   function versionAllowed(binding){
+    if(binding.renewalFixture===true){
+      try{assertRemoteIdentitySchemaVersion(store.db);return fixtureCurrent()&&renewalPrepared&&
+        store.db.prepare('PRAGMA user_version').get().user_version===REMOTE_RENEWAL_FIXTURE_VERSION;}
+      catch{return false;}
+    }
+    if(enableRenewalFixture)return false;
     if(binding.pairingVersion===2)return v2PolicyReady();
     return !v2PolicyPresent();
   }
   const observed=()=>{
     const slot=current;
     if(!slot)return Object.freeze({state:'closed',reason:lastReason});
-    return Object.freeze({state:slot.phase,interfaceName:slot.binding.interfaceName,address:slot.binding.address,port:slot.scope?Number(new URL(slot.scope.endpoint).port):slot.binding.port,...(slot.binding.pairingVersion===2?{pairingVersion:2}:{}),...(slot.phase==='active'&&slot.scope?{scope:slot.scope}:{}),...(slot.reason?{reason:slot.reason}:{})});
+    return Object.freeze({state:slot.phase,interfaceName:slot.binding.interfaceName,address:slot.binding.address,port:slot.scope?Number(new URL(slot.scope.endpoint).port):slot.binding.port,...(slot.binding.pairingVersion===2?{pairingVersion:2}:{}),...(slot.binding.renewalFixture===true?{renewalFixture:true}:{}),...(slot.phase==='active'&&slot.scope?{scope:slot.scope}:{}),...(slot.reason?{reason:slot.reason}:{})});
   };
   function unchanged(slot){
     try{return versionAllowed(slot.binding)&&findInterface(slot.binding,networkInterfaces,allowTestLoopback)===slot.interfaceFingerprint&&
@@ -143,13 +169,14 @@ export function createRemoteListenerManager({store,certificateProvider,networkIn
   function status(token){authorize(token);if(current?.phase==='active')getScope(current);return observed();}
   function interfaces(token){
     authorize(token);
+    if(enableRenewalFixture)requireFixture();
     let snapshot;try{snapshot=networkInterfaces();}catch{unavailable();}
     if(!snapshot||typeof snapshot!=='object'||Array.isArray(snapshot))unavailable();
     const choices=[];
     for(const [interfaceName,records] of Object.entries(snapshot)){
       if(!Array.isArray(records))continue;
       for(const record of records){
-        if(!record||(record.family!=='IPv4'&&record.family!==4))continue;
+        if(!record||(record.family!=='IPv4'&&record.family!==4)||(enableRenewalFixture&&record.address!=='127.0.0.1'))continue;
         try{
           const binding=selection({interfaceName,address:record.address,port:1024},allowTestLoopback);
           findInterface(binding,()=>snapshot,allowTestLoopback);
@@ -184,13 +211,16 @@ export function createRemoteListenerManager({store,certificateProvider,networkIn
   function start(token,input){
     authorize(token);if(retired)unavailable();
     const binding=selection(input,allowTestLoopback);
-    if(binding.pairingVersion===2){
+    if(enableRenewalFixture||binding.renewalFixture===true){
+      requireFixture();
+      if(binding.renewalFixture!==true||!versionAllowed(binding))reject(409,'remote_renewal_not_prepared','Prepare the isolated renewal listener');
+    }else if(binding.pairingVersion===2){
       if(!enableEnrollmentV2)reject(403,'remote_protocol_denied','V2 enrollment is not enabled');
       if(!v2PolicyReady())reject(409,'remote_v2_not_prepared','Prepare V2 enrollment before starting the listener');
     }else if(v2PolicyPresent())reject(409,'remote_protocol_mismatch','This journal requires explicit V2 enrollment');
     if(current){
       const slot=current;
-      const same=sameSelection(binding,slot.binding)||(slot.scope&&binding.interfaceName===slot.binding.interfaceName&&binding.address===slot.binding.address&&binding.port===Number(new URL(slot.scope.endpoint).port)&&(binding.pairingVersion??1)===(slot.binding.pairingVersion??1));
+      const same=sameSelection(binding,slot.binding)||(slot.scope&&binding.interfaceName===slot.binding.interfaceName&&binding.address===slot.binding.address&&binding.port===Number(new URL(slot.scope.endpoint).port)&&(binding.pairingVersion??1)===(slot.binding.pairingVersion??1)&&binding.renewalFixture===slot.binding.renewalFixture);
       if(slot.phase==='starting'&&same)return slot.startPromise;
       if(slot.phase==='active'&&same){if(!getScope(slot))unavailable();return Promise.resolve(observed());}
       reject(409,'remote_listener_busy','Stop the current remote listener before changing its binding');
@@ -206,7 +236,7 @@ export function createRemoteListenerManager({store,certificateProvider,networkIn
         if(!unchanged(slot))unavailable();
         const cert=certInfo(material,binding.address);
         const bridgeFactory=binding.pairingVersion===2?createRemoteStoreBridgeV2:createRemoteStoreBridge;
-        slot.bridge=bridgeFactory({store,key:cert.key,certificate:cert.certificate,getScope:()=>getScope(slot),allowTestLoopback});
+        slot.bridge=bridgeFactory({store,key:cert.key,certificate:cert.certificate,getScope:()=>getScope(slot),allowTestLoopback,...(binding.renewalFixture===true?{enableRenewalFixture:true}:{})});
         // Recheck after private certificate provider and immediately before bind.
         if(slot.cancelled||!unchanged(slot))unavailable();
         await listen(slot.bridge.server,binding.address,binding.port);
@@ -240,11 +270,24 @@ export function createRemoteListenerManager({store,certificateProvider,networkIn
     if(options!==undefined)reject(409,'remote_protocol_mismatch','Remote listener enrollment version does not match');
     return slot.bridge.issueInvitation(token);
   }
+  function startRenewalFixture(token,binding){
+    authorize(token);requireFixture();
+    if(!exact(binding,['interfaceName','address','port']))invalid();
+    return start(token,{...binding,pairingVersion:2,renewalFixture:true});
+  }
+  function renewalAction(method,token,expectedScope,data){
+    authorize(token);requireFixture();
+    const slot=current,scope=slot&&getScope(slot),fields=['endpoint','tlsFingerprint','runtimeId','journalId'];
+    if(slot?.binding.renewalFixture!==true||!scope||!exact(expectedScope,fields)||fields.some(k=>expectedScope[k]!==scope[k]))
+      reject(409,'scope_unavailable','Exact current renewal scope required');
+    return slot.bridge[method](token,data);
+  }
   function revoke(token,deviceId){
     const actor=authorize(token);
     if(typeof deviceId!=='string'||!/^remote-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(deviceId)||deviceId.length!==43)reject(400,'invalid_remote_device','Expected remote device identity');
     return store.revoke(actor,deviceId);
   }
   function close(){retired=true;return current?shutdown(current,'host_closing'):Promise.resolve(observed());}
-  return Object.freeze({start,stop,status,interfaces,issueInvitation,revoke,close,prepareEnrollmentV2});
+  return Object.freeze({start,stop,status,interfaces,issueInvitation,revoke,close,prepareEnrollmentV2,prepareRenewalFixture,startRenewalFixture,
+    grantRenewal:(...args)=>renewalAction('grantRenewal',...args),disableRenewal:(...args)=>renewalAction('disableRenewal',...args),readRenewalGrant:(...args)=>renewalAction('readRenewalGrant',...args)});
 }

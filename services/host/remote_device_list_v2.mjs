@@ -3,7 +3,7 @@
 // Authentication and the exact per-instance request proof are also enforced
 // by the caller's local-only remote-control gate.
 import { Fault } from './store.mjs';
-import { createDurableRemoteDeviceIdentityRegistry } from './remote_device_identity_registry.mjs';
+import { createDurableRemoteDeviceIdentityRegistry, REMOTE_RENEWAL_FIXTURE_VERSION } from './remote_device_identity_registry.mjs';
 
 const TABLE='axis_remote_device_identity_v2',TTL=86_400_000,MAX_DEVICES=1000;
 const actor=v=>typeof v==='string'&&/^remote-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.exec(v)?.[0]===v;
@@ -18,7 +18,8 @@ export function readRemoteDeviceAuthorizationsV2(store,bearer){
     return store.transaction(()=>{
       // Reuse the exact durable registry's schema/row verifier. This is
       // read-only and does not create or prepare the table if absent.
-      if(store.db.prepare('PRAGMA user_version').get().user_version!==3)deny();
+      const version=store.db.prepare('PRAGMA user_version').get().user_version;
+      if(version!==3&&!(version===REMOTE_RENEWAL_FIXTURE_VERSION&&store.remoteCredentialRenewalFixture===true))deny();
       createDurableRemoteDeviceIdentityRegistry(store).close();
       const observedAt=store.clock();
       if(!time(observedAt))deny();
