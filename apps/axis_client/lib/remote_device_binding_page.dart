@@ -8,11 +8,13 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'remote_contract.dart';
+import 'remote_device_maintenance_page.dart';
 import 'remote_invitation_v2.dart';
 import 'remote_readonly_workbench.dart';
 
 abstract interface class RemoteBindingNative {
   Future<bool> available();
+  Future<bool> maintenanceAvailable();
   Future<Object?> call(String method, Map<String, Object?> arguments);
   Future<String?> scan({required bool english});
   Future<void> cancelScan();
@@ -26,6 +28,16 @@ final class NativeRemoteBinding implements RemoteBindingNative {
   Future<bool> available() async {
     try {
       final result = await call('availability', const {});
+      return result is Map && result.length == 1 && result['enabled'] == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  @override
+  Future<bool> maintenanceAvailable() async {
+    try {
+      final result = await call('maintenanceAvailability', const {});
       return result is Map && result.length == 1 && result['enabled'] == true;
     } catch (_) {
       return false;
@@ -157,6 +169,7 @@ class _RemoteDeviceBindingPageState extends State<RemoteDeviceBindingPage>
       _foreground = true,
       _newBlocked = false;
   int _epoch = 0;
+  bool _maintenanceAvailable = false;
   String tr(String zh, String en) => widget.english ? en : zh;
   bool get _canAct => mounted && !_busy && _foreground;
   bool _current(int e) => mounted && _epoch == e;
@@ -164,7 +177,30 @@ class _RemoteDeviceBindingPageState extends State<RemoteDeviceBindingPage>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    unawaited(_loadMaintenanceAvailability());
   }
+
+  Future<void> _loadMaintenanceAvailability() async {
+    try {
+      final enabled = await widget.native.maintenanceAvailable();
+      if (mounted) setState(() => _maintenanceAvailable = enabled);
+    } catch (_) {}
+  }
+
+  Future<void> _openMaintenance() async {
+    if (!_canAct || _activeBinding() || !_maintenanceAvailable) return;
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => RemoteDeviceMaintenancePage(
+          english: widget.english,
+          call: widget.native.call,
+          now: widget.now,
+        ),
+      ),
+    );
+  }
+
+  bool _activeBinding() => _phase != _BindingPhase.choose || _handle != null;
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
@@ -784,6 +820,13 @@ class _RemoteDeviceBindingPageState extends State<RemoteDeviceBindingPage>
                       ),
                     ),
                   ],
+                  if (_phase == _BindingPhase.choose && _maintenanceAvailable)
+                    TextButton.icon(
+                      key: const ValueKey('v2-maintenance-open'),
+                      onPressed: _canAct ? _openMaintenance : null,
+                      icon: const Icon(Icons.settings_outlined),
+                      label: Text(tr('授权维护', 'Authorization maintenance')),
+                    ),
                   if (_phase == _BindingPhase.invitation) ...[
                     Text(
                       tr(

@@ -64,6 +64,7 @@ Map<String, Object?> saved({int? created, int? generation = 3}) => {
 
 class FakeNative implements RemoteBindingNative {
   bool enabled = true;
+  bool maintenanceEnabled = false;
   int availableCalls = 0, scans = 0, cancels = 0;
   final calls = <String>[];
   final args = <Map<String, Object?>>[];
@@ -76,6 +77,8 @@ class FakeNative implements RemoteBindingNative {
     return enabled;
   }
 
+  @override
+  Future<bool> maintenanceAvailable() async => maintenanceEnabled;
   @override
   Future<Object?> call(String method, Map<String, Object?> arguments) async {
     calls.add(method);
@@ -310,6 +313,68 @@ Future<void> visualCandidate(WidgetTester t, FakeNative n, String dir) async {
   expect(t.takeException(), isNull);
 }
 
+JsonMap maintenanceList() => {
+  'handle': handle,
+  'scope': scope,
+  'actorId': actor,
+  'currentGeneration': 9,
+  'storedCount': 8,
+  'freeSlots': 0,
+  'obsolete': [
+    {'generation': 2, 'credentialIssuedAt': now - ttl * 7},
+    {'generation': 3, 'credentialIssuedAt': now - ttl * 6},
+  ],
+  'status': 'listed',
+};
+JsonMap maintenancePlan() => {
+  'handle': handle,
+  'scope': scope,
+  'actorId': actor,
+  'currentGeneration': 9,
+  'targetGeneration': 2,
+  'targetIssuedAt': now - ttl * 7,
+  'freeSlotsAfter': 1,
+  'status': 'cleanup_ready',
+};
+JsonMap maintenanceDone() => {
+  'handle': handle,
+  'scope': scope,
+  'actorId': actor,
+  'currentGeneration': 9,
+  'targetGeneration': 2,
+  'result': 'deleted',
+  'freeSlots': 1,
+  'status': 'cleanup_verified',
+};
+JsonMap maintenanceRecovery() => {
+  'handle': handle,
+  'scope': scope,
+  'actorId': actor,
+  'name': 'iPhone',
+  'actorCreatedAt': now - ttl * 7,
+  'credentialIssuedAt': now - 1,
+  'expiresAt': now - 1 + ttl,
+  'generation': 9,
+  'status': 'recovery_ready',
+};
+FakeNative maintenanceNative() => FakeNative()
+  ..maintenanceEnabled = true
+  ..replies.addAll({
+    'maintenanceList': maintenanceList(),
+    'maintenancePlan': maintenancePlan(),
+    'maintenanceConfirm': maintenanceDone(),
+    'recoveryPreview': maintenanceRecovery(),
+    'recoveryConfirm': {
+      ...maintenanceRecovery(),
+      'saved': true,
+      'status': 'recovered',
+    },
+  });
+Future<void> openMaintenance(WidgetTester t, FakeNative n) async {
+  await page(t, n);
+  await tap(t, 'v2-maintenance-open');
+}
+
 void main() {
   final visualDir = Platform.environment['AXIS_V2_READ_VISUAL_QA_DIR'];
   if (visualDir != null) {
@@ -326,6 +391,7 @@ void main() {
       expect(n.availableCalls, 1);
       expect(n.calls, isEmpty);
       expect(key('remote-durable-binding'), findsNothing);
+      expect(key('v2-maintenance-open'), findsNothing);
       expect(n.scans, 0);
     },
   );
@@ -631,6 +697,104 @@ void main() {
       await t.pumpAndSettle();
       expect(find.text('现有消息一'), findsNothing);
       expect(key('v2-check-saved'), findsOneWidget);
+    },
+  );
+  testWidgets(
+    'maintenance gate is absent by default; exact old generation requires independent consent and leaves current intact',
+    (t) async {
+      final n = maintenanceNative();
+      await openMaintenance(t, n);
+      expect(n.calls, isEmpty);
+      await tap(t, 'v2-maint-list');
+      expect(n.calls, ['maintenanceList']);
+      expect(find.textContaining('0 / 8'), findsOneWidget);
+      expect(key('v2-maint-plan-9'), findsNothing);
+      await tap(t, 'v2-maint-plan-2');
+      expect(n.calls, ['maintenanceList', 'maintenancePlan']);
+      expect(n.args[1], {'handle': handle, 'generation': 2});
+      expect(find.textContaining('仅清理第 2 代旧授权'), findsOneWidget);
+      await tap(t, 'v2-maint-cleanup');
+      expect(n.calls, [
+        'maintenanceList',
+        'maintenancePlan',
+        'maintenanceConfirm',
+      ]);
+      expect(n.args[2], {'handle': handle, 'confirmed': true});
+      expect(find.textContaining('当前授权保留'), findsOneWidget);
+      expect(key('v2-maint-cleanup'), findsNothing);
+    },
+  );
+  testWidgets(
+    'maintenance wrong scope or generation never exposes cleanup confirmation',
+    (t) async {
+      final n = maintenanceNative();
+      n.replies['maintenancePlan'] = {
+        ...maintenancePlan(),
+        'targetGeneration': 9,
+      };
+      await openMaintenance(t, n);
+      await tap(t, 'v2-maint-list');
+      await tap(t, 'v2-maint-plan-2');
+      expect(n.calls, ['maintenanceList', 'maintenancePlan', 'close']);
+      expect(key('v2-maint-cleanup'), findsNothing);
+      expect(key('v2-maint-list'), findsOneWidget);
+    },
+  );
+  testWidgets('maintenance unknown deletion does not retry or claim success', (
+    t,
+  ) async {
+    final n = maintenanceNative();
+    n.replies['maintenanceConfirm'] = PlatformException(code: 'delete_unknown');
+    await openMaintenance(t, n);
+    await tap(t, 'v2-maint-list');
+    await tap(t, 'v2-maint-plan-2');
+    await tap(t, 'v2-maint-cleanup');
+    expect(find.textContaining('结果尚未确认'), findsOneWidget);
+    expect(n.calls, [
+      'maintenanceList',
+      'maintenancePlan',
+      'maintenanceConfirm',
+      'close',
+    ]);
+    await t.pump(const Duration(seconds: 10));
+    expect(n.calls.length, 4);
+  });
+  testWidgets(
+    'maintenance same actor recovery preview requires explicit confirmation; no new pairing',
+    (t) async {
+      final n = maintenanceNative();
+      await openMaintenance(t, n);
+      await tap(t, 'v2-maint-recovery');
+      expect(n.calls, ['recoveryPreview']);
+      expect(key('v2-maint-confirm-recovery'), findsOneWidget);
+      expect(n.scans, 0);
+      await tap(t, 'v2-maint-confirm-recovery');
+      expect(n.calls, ['recoveryPreview', 'recoveryConfirm']);
+      expect(find.textContaining('同一设备授权已安全恢复'), findsOneWidget);
+      expect(n.scans, 0);
+    },
+  );
+  testWidgets(
+    'maintenance late cleanup result after app background never claims success or resubmits',
+    (t) async {
+      final n = maintenanceNative()
+        ..deferMethod = 'maintenanceConfirm'
+        ..deferred = Completer<Object?>();
+      await openMaintenance(t, n);
+      await tap(t, 'v2-maint-list');
+      await tap(t, 'v2-maint-plan-2');
+      await t.ensureVisible(key('v2-maint-cleanup'));
+      await t.tap(key('v2-maint-cleanup'));
+      await t.pump();
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      await t.pump();
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await t.pump();
+      n.deferred!.complete(maintenanceDone());
+      await t.pumpAndSettle();
+      expect(n.calls.where((m) => m == 'maintenanceConfirm').length, 1);
+      expect(find.textContaining('当前授权保留'), findsNothing);
+      expect(key('v2-maint-list'), findsOneWidget);
     },
   );
 }
