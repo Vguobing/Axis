@@ -107,8 +107,153 @@ private func snapshot(actor:String=actorId,issued:Int64=at)throws->AxisPinnedRem
 private func consent(_ i:AxisEnrollmentV2Invitation,_ scope:AxisPinnedRemoteScope,label:String=name,new:Bool=true)throws->AxisEnrollmentApproval{
     try AxisEnrollmentApproval(invitation:i,name:label,verifiedScope:scope,confirmed:true,permitNewKey:new)
 }
+// One-shot renewal exercises the actual native parser, P256 signer,
+// capacity/identity preflight and authenticated generation verification on
+// fake I/O. No real Keychain, phone, or host. No generation persistence yet.
+@MainActor private func testRenewal()async throws {
+    func reject(_ expected:AxisRenewalFailure,_ action:()async throws->Void)async throws{
+        do{try await action()}catch let e as AxisRenewalFailure{try check(e==expected);return}
+        throw Failure.invalid
+    }
+    let golden=try AxisPinnedRemoteScope(endpoint:"https://127.0.0.1:8044",tlsFingerprint:String(repeating:"b",count:64),
+        runtimeId:String(repeating:"c",count:64),journalId:String(repeating:"d",count:64),allowTestLoopback:true)
+    let goldenActor="remote-12345678-1234-4234-9234-123456789abc",goldenFingerprint=String(repeating:"a",count:64)
+    try check(axisEnrollmentSHA256(AxisRenewalTranscript.start(scope:golden,actor:goldenActor,fingerprint:goldenFingerprint,
+            nonce:token(1),expiresAt:1_800_000_060_000))=="9ae7bafde5b53db5277742523562ae460aa380abe3e06c8c68459a8267515865")
+    try check(axisEnrollmentSHA256(AxisRenewalTranscript.finish(scope:golden,actor:goldenActor,fingerprint:goldenFingerprint,
+            clientNonce:token(1),hostNonce:token(2),grant:3,generation:7,listener:token(4),expiresAt:1_800_000_050_000))=="f13511bbec93c65fbdf812dc7ee8e762f089e33d38636e459eff3e0939fdf403")
+    print("PASS: Swift and Node fixed renewal transcript SHA-256 golden vectors")
+    let s=Scenario(),i=try invitation(),(c,_,_)=try s.make(i)
+    let scope=try await c.prepare()
+    _=try await c.enroll(approval:consent(i,scope))
+    let locator=try c.save(confirmed:true)
+    s.clock.time=at+86_400_001
+    let current=s.clock.time,client=token(7),host=token(8),listener=token(9),generation:Int64=41
+    let h:[String:Any]=["ok":true,"transport":"synthetic-remote-tls-v2","capabilities":["history-v1","enrollment-v2","credential-renewal-v1"]]
+    let id:[String:Any]=["runtimeId":scope.runtimeId,"journalId":scope.journalId,"tlsFingerprint":scope.tlsFingerprint]
+    let challenge:[String:Any]=["v":1,"actor":actorId,"keyFingerprint":locator.fingerprint,"endpoint":scope.endpoint,
+        "tlsFingerprint":scope.tlsFingerprint,"runtimeId":scope.runtimeId,"journalId":scope.journalId,
+        "clientNonce":client,"hostNonce":host,"grantEpoch":4,"currentGeneration":generation,"listenerEpoch":listener,"expiresAt":current+60_000]
+    let receipt:[String:Any]=["v":1,"device":["id":actorId,"name":name,"role":"approver","createdAt":at,
+        "expiresAt":current+86_400_000,"revokedAt":NSNull()],"token":token(2),"credentialIssuedAt":current,"generation":generation+1]
+    let credential:[String:Any]=["v":1,"actor":actorId,"credentialIssuedAt":current,"expiresAt":current+86_400_000,"generation":generation+1]
+    var foreground=true
+    func make(ch:[String:Any]?=nil,r:[String:Any]?=nil,status:[String:Any]?=nil,health:[String:Any]?=nil,failAt:Int?=nil)throws->(AxisRemoteCredentialRenewal,Wire) {
+        let wire=Wire()
+        wire.responses=try [response(health ?? h),response(id),response(ch ?? challenge),response(r ?? receipt,code:201),
+                            response(status ?? credential),response(h),response(id)]
+        wire.failAt=failAt
+        return (AxisRemoteCredentialRenewal(locator:locator,vault:s.vault,keyStore:s.keys,transport:wire,foreground:{foreground},
+            clock:{s.clock.time},uptime:{s.clock.uptime},nonce:{client}),wire)
+    }
+    let (denied,deniedWire)=try make()
+    try await reject(.consentDenied){_ = try await denied.renew(confirmed:false)}
+    try check(deniedWire.calls.isEmpty && s.items.adds==1 && s.keys.creates==1)
+    foreground=false
+    let (locked,lockedWire)=try make()
+    try await reject(.notForeground){_ = try await locked.renew(confirmed:true)}
+    try check(lockedWire.calls.isEmpty)
+    foreground=true
+    let (unsupported,unsupportedWire)=try make(health:["ok":true,"transport":"synthetic-remote-tls-v2","capabilities":["history-v1","enrollment-v2"]])
+    try await reject(.preflightDenied){_ = try await unsupported.renew(confirmed:true)}
+    try check(unsupportedWire.calls.count==1)
+    var bad=challenge;bad["actor"]=otherActor
+    let (wrong,wrongWire)=try make(ch:bad)
+    try await reject(.challengeDenied){_ = try await wrong.renew(confirmed:true)}
+    try check(wrongWire.calls.filter{$0.method=="POST"}.count==1)
+    bad=challenge;bad["expiresAt"]=current
+    let (expired,expiredWire)=try make(ch:bad)
+    try await reject(.challengeDenied){_ = try await expired.renew(confirmed:true)}
+    try check(expiredWire.calls.filter{$0.method=="POST"}.count==1)
+    bad=challenge;bad["listenerEpoch"]="not-a-nonce"
+    let (badEpoch,badEpochWire)=try make(ch:bad)
+    try await reject(.challengeDenied){_ = try await badEpoch.renew(confirmed:true)}
+    try check(badEpochWire.calls.filter{$0.method=="POST"}.count==1)
+    print("PASS: renewal explicit foreground consent, pinned capability, wrong actor/expired challenge/malformed listener stop")
+    let originalKey=s.keys.key
+    s.keys.key=nil
+    let (lost,lostWire)=try make()
+    try await reject(.selectionDenied){_ = try await lost.renew(confirmed:true)}
+    try check(lostWire.calls.count==2 && s.keys.creates==1)
+    s.keys.key=Key()
+    let (swapped,swappedWire)=try make()
+    try await reject(.selectionDenied){_ = try await swapped.renew(confirmed:true)}
+    try check(swappedWire.calls.count==2 && s.keys.creates==1)
+    s.keys.key=originalKey
+    // Fixed eight-account capacity is checked before any signed POST. Fake
+    // populate exact existing slots with successive issuedAt values without
+    // touching the real vault. Selecting the latest ninth attempt is denied.
+    let originalRows=s.items.rows
+    guard let original=originalRows.values.first,let bytes=original[kSecValueData as String] as? Data,
+          let text=String(data:bytes,encoding:.utf8) else{throw Failure.invalid}
+    for slot in 1..<8{
+        var row=original,fields=text.components(separatedBy:"\n")
+        fields[8]=String(at+Int64(slot));fields[9]=String(at+Int64(slot)+86_400_000);fields[10]=token(UInt8(12+slot))
+        let account=AxisV2CredentialVault.account(scope:scope,actorId:actorId,slot:slot)
+        row[kSecAttrAccount as String]=account;row[kSecValueData as String]=Data(fields.joined(separator:"\n").utf8)
+        row[kSecValuePersistentRef as String]=Data(("slot-"+String(slot)).utf8);s.items.rows[account]=row
+    }
+    let full=try AxisV2CredentialLocator(scope:scope,actorId:actorId,fingerprint:locator.fingerprint,actorCreatedAt:at,
+                                      credentialIssuedAt:at+7,slot:7)
+    let fullWire=Wire();fullWire.responses=try [response(h),response(id)]
+    let capacity=AxisRemoteCredentialRenewal(locator:full,vault:s.vault,keyStore:s.keys,transport:fullWire,
+         foreground:{true},clock:{s.clock.time},uptime:{s.clock.uptime},nonce:{client})
+    try await reject(.selectionDenied){_ = try await capacity.renew(confirmed:true)}
+    try check(fullWire.calls.count==2 && s.items.adds==1)
+    s.items.rows=originalRows
+    print("PASS: renewal missing/replaced hardware key, bounded full vault deny before signed POST")
+    let (unknown,unknownWire)=try make(failAt:4)
+    try await reject(.outcomeUnknown){_ = try await unknown.renew(confirmed:true)}
+    try await reject(.stateDenied){_ = try await unknown.renew(confirmed:true)}
+    try check(unknownWire.calls.filter{$0.method=="POST"}.count==2 && unknownWire.calls.compactMap(\.bearer).isEmpty)
+    var badReceipt=receipt;badReceipt["generation"]=generation+2
+    let (badReply,replyWire)=try make(r:badReceipt)
+    try await reject(.receiptUnverified){_ = try await badReply.renew(confirmed:true)}
+    try check(replyWire.calls.count==4)
+    var badStatus=credential;badStatus["generation"]=generation
+    let (badGet,getWire)=try make(status:badStatus)
+    try await reject(.receiptUnverified){_ = try await badGet.renew(confirmed:true)}
+    try check(getWire.calls.count==5 && getWire.calls.compactMap(\.bearer)==[token(2)])
+    let (lockedFinish,lockedFinishWire)=try make()
+    let entered=AsyncStream<Void>.makeStream(),gate=AsyncStream<Void>.makeStream()
+    lockedFinishWire.pauseAt=4;lockedFinishWire.entered=entered.continuation;lockedFinishWire.gate=gate.stream
+    let dispatch=Task{@MainActor in try await lockedFinish.renew(confirmed:true)}
+    var wait=entered.stream.makeAsyncIterator();_ = await wait.next()
+    foreground=false;gate.continuation.yield(());gate.continuation.finish()
+    try await reject(.outcomeUnknown){_ = try await dispatch.value}
+    foreground=true
+    try check(lockedFinishWire.calls.count==4 && lockedFinishWire.calls.compactMap(\.bearer).isEmpty)
+    let (duplicate,duplicateWire)=try make()
+    let canonical=try JSONSerialization.data(withJSONObject:challenge)
+    guard let json=String(data:canonical,encoding:.utf8) else{throw Failure.invalid}
+    duplicateWire.responses[2]=AxisPinnedRemoteResponse(status:200,body:Data(("{\"v\":1,"+json.dropFirst()).utf8))
+    try await reject(.challengeDenied){_ = try await duplicate.renew(confirmed:true)}
+    try check(duplicateWire.calls.count==3)
+    print("PASS: lost or locked finish remains unknown with no retry; wrong receipt or authenticated generation and duplicate challenge never accepted")
+    let (good,wire)=try make()
+    let verified=try await good.renew(confirmed:true)
+    try check(verified.generation==generation+1 && verified.issuedAt==current && verified.selection.locator==locator)
+    try check(wire.calls.map(\.path)==["/api/health","/api/remote/identity","/api/remote/renewal/challenge-v1",
+                  "/api/remote/renewal/complete-v1","/api/remote/credential-v1","/api/health","/api/remote/identity"])
+    try check(wire.calls.compactMap(\.bearer)==[token(2)] && s.items.adds==1 && s.keys.creates==1)
+    guard let raw=try s.keys.key?.publicKeyX963(),let startBody=wire.calls[2].body,let endBody=wire.calls[3].body else{throw Failure.invalid}
+    let pub=try P256.Signing.PublicKey(x963Representation:raw)
+    func verify(_ raw:Data,_ fields:[String])throws{
+        let body=try AxisEnrollmentJSON.decode(raw)
+        guard let str=body["signature"] as? String,
+              let bytes=Data(base64Encoded:str.replacingOccurrences(of:"-",with:"+").replacingOccurrences(of:"_",with:"/")+"==") else{throw Failure.invalid}
+        let sig=try P256.Signing.ECDSASignature(rawRepresentation:bytes)
+        try check(pub.isValidSignature(sig,for:Data(fields.joined(separator:"\n").utf8)))
+    }
+    let fields=[actorId,locator.fingerprint,scope.endpoint,scope.tlsFingerprint,scope.runtimeId,scope.journalId,client]
+    try verify(startBody,["axis/remote-credential-renewal-start/v1"]+fields+[String(current+60_000)])
+    try verify(endBody,["axis/remote-credential-renewal-finish/v1"]+fields+[axisEnrollmentSHA256(Data(host.utf8)),"4",String(generation),listener,String(current+60_000)])
+    print("PASS: expired V2 selection, exact signed start/finish, independent bearer status, same actor, no storage or key creation")
+}
+
 @main private struct Tests {
     @MainActor static func main()async throws{
+        try await testRenewal()
         let i=try invitation(),s=Scenario(),(c,e,v)=try s.make(i)
         try await reject(.stateDenied){_ = try c.save(confirmed:true)}
         let scope=try await c.prepare()

@@ -671,8 +671,8 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
         ? error.code
         : '') {
       'expired' => tr(
-        '本机已保存授权已过期（24 小时）或手机时间不一致。请先在 Mac 检查旧设备，确需新授权时再手动配对。',
-        'Saved authorization expired (24 hours) or the phone clock differs. Check the old device on Mac before intentionally pairing again.',
+        '旧版授权已过期（24 小时）或手机日期时间异常。若系统时间正确，请在 Mac「手机与设备」检查旧设备并发起一次新授权。旧版授权无法续期，不必反复扫码或删除旧记录。',
+        'Legacy authorization expired (24 hours), or the phone date and time are invalid. If the clock is correct, check the original device under Phone & devices on Mac and request a new authorization once. Legacy authorization cannot be renewed; do not repeatedly scan or delete the old record.',
       ),
       'locked' => tr(
         '系统钥匙串当前被锁定。请保持手机解锁，再使用已保存授权；不需要扫码。',

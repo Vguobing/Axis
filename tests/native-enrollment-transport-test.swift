@@ -127,7 +127,8 @@ private func session(_ i:AxisEnrollmentV2Invitation,_ f:Fake,_ time:Time=Time())
         let ri=try invitation(.rotate),rp=try proof(ri),rf=Fake();rf.responses=try [health(),identity(ri),health(),identity(ri),paired(ri,wrongActor:true)]
         let rs=session(ri,rf);_ = try await rs.prepare();try await reject(.outcomeUnknown){_ = try await rs.submit(proof:rp,approval:approval(ri))}
         let v1=AxisPinnedRemoteTransport(scope:i.scope),v2=AxisPinnedRemoteTransport(scope:i.scope,lane:.enrollmentV2)
-        defer{v1.close();v2.close()}
+        let renewal=AxisPinnedRemoteTransport(scope:i.scope,lane:.credentialRenewalV1)
+        defer{v1.close();v2.close();renewal.close()}
         let body=try encode(p.map)
         // All are rejected before any network operation, including private IP.
         for path in ["/api/remote/pair-v2","/api/remote/bind-legacy-v2"] {try await invalid{_ = try await v1.request(method:"POST",path:path,body:body)}}
@@ -136,6 +137,22 @@ private func session(_ i:AxisEnrollmentV2Invitation,_ f:Fake,_ time:Time=Time())
         try await invalid{_ = try await v2.request(method:"POST",path:"/api/remote/bind-legacy-v2",body:body)}
         try await invalid{_ = try await v2.request(method:"POST",path:"/api/remote/bind-legacy-v2",body:body,bearer:"bad")}
         try await invalid{_ = try await v2.request(method:"GET",path:"/api/state",bearer:prior)}
-        print("PASS: cumulative timeout, expiry, unknown no-retry, v1/v2 lane and bearer route grammar")
+        for other in [v1,v2] {
+            for path in ["/api/remote/renewal/challenge-v1","/api/remote/renewal/complete-v1"] {
+                try await invalid{_ = try await other.request(method:"POST",path:path,body:body)}
+            }
+            try await invalid{_ = try await other.request(method:"GET",path:"/api/remote/credential-v1",bearer:prior)}
+        }
+        for path in ["/api/remote/pair","/api/remote/pair-v2","/api/remote/bind-legacy-v2","/api/remote/renewal/challenge-v1/",
+                     "/api/remote/renewal/complete-v1?x=1","/api/actions/a/decisions","/api/recovery/lookup"] {
+            try await invalid{_ = try await renewal.request(method:"POST",path:path,body:body)}
+        }
+        for path in ["/api/remote/renewal/challenge-v1","/api/remote/renewal/complete-v1"] {
+            try await invalid{_ = try await renewal.request(method:"POST",path:path,body:body,bearer:prior)}
+            try await invalid{_ = try await renewal.request(method:"GET",path:path)}
+        }
+        try await invalid{_ = try await renewal.request(method:"GET",path:"/api/remote/credential-v1")}
+        try await invalid{_ = try await renewal.request(method:"GET",path:"/api/state",bearer:prior)}
+        print("PASS: cumulative timeout, expiry, unknown no-retry, v1/v2/renewal lanes and bearer route grammar")
     }
 }

@@ -250,7 +250,7 @@ final class AxisPinnedRemoteTransport: @unchecked Sendable {
     // V2 is currently only for the isolated native enrollment session; it
     // has no general authenticated workspace route or legacy fallback.
     // V2 read-only is a separate lane, with no enrollment or mutation route.
-    enum Lane: Sendable { case legacyV1, enrollmentV2, authenticatedReadV2 }
+    enum Lane: Sendable { case legacyV1, enrollmentV2, authenticatedReadV2, credentialRenewalV1 }
     let scope: AxisPinnedRemoteScope
     private let lane: Lane
     private let lock = NSLock()
@@ -259,9 +259,14 @@ final class AxisPinnedRemoteTransport: @unchecked Sendable {
 
     init(scope: AxisPinnedRemoteScope, lane: Lane = .legacyV1) { self.scope = scope; self.lane = lane }
 
-    private enum Route { case publicRead, pair, approver, pairV2, bindLegacyV2 }
+    private enum Route { case publicRead, pair, approver, pairV2, bindLegacyV2, renewalProof }
     private func route(_ method: String, _ path: String) -> Route? {
         if method == "GET" && ["/api/health", "/api/remote/identity"].contains(path) { return .publicRead }
+        if lane == .credentialRenewalV1 {
+            if method == "POST" && ["/api/remote/renewal/challenge-v1", "/api/remote/renewal/complete-v1"].contains(path) { return .renewalProof }
+            if method == "GET" && path == "/api/remote/credential-v1" { return .approver }
+            return nil
+        }
         if lane == .authenticatedReadV2 {
             if method == "GET" && axisExactMatch(#"/api/state(?:\?sessionId=[a-zA-Z0-9-]{1,128})?"#, path) { return .approver }
             return nil
@@ -301,7 +306,7 @@ final class AxisPinnedRemoteTransport: @unchecked Sendable {
               url.absoluteString == scope.endpoint + path
         else { throw AxisPinnedRemoteError.invalidInput }
         switch route {
-        case .publicRead, .pair, .pairV2:
+        case .publicRead, .pair, .pairV2, .renewalProof:
             guard bearer == nil else { throw AxisPinnedRemoteError.invalidInput }
         case .approver, .bindLegacyV2:
             guard let bearer, canonicalBearer(bearer) else { throw AxisPinnedRemoteError.invalidInput }
@@ -329,7 +334,7 @@ final class AxisPinnedRemoteTransport: @unchecked Sendable {
         request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
         request.setValue("close", forHTTPHeaderField: "Connection")
         if let bearer { request.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization") }
-        if bearer != nil || route == .pairV2 {
+        if bearer != nil || route == .pairV2 || route == .renewalProof {
             request.setValue(scope.journalId, forHTTPHeaderField: "X-Axis-Journal-Id")
         }
         if let frozen {

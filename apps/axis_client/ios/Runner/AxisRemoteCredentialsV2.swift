@@ -97,6 +97,19 @@ struct AxisV2CredentialLocator: Equatable, Sendable {
     }
 }
 
+// Exact existing local selection only: no old bearer is exposed to the
+// renewal protocol. Expiry does not prove remote grant or authentication.
+// No generation is invented for pre-renewal V2 records.
+struct AxisV2RenewalSelection: Equatable, Sendable {
+    let locator:AxisV2CredentialLocator
+    let expiresAt:Int64
+    let previousBearerDigest:String
+    fileprivate init(locator:AxisV2CredentialLocator,record:AxisV2CredentialRecord) {
+        self.locator=locator;self.expiresAt=record.expiresAt
+        self.previousBearerDigest=axisEnrollmentSHA256(Data(record.bearer.utf8))
+    }
+}
+
 // Trusted v2 authenticated GET /api/state result, after complete pinned native
 // session validation. The current wire's device is {id,name,role}, not full
 // issuance metadata. Caller must construct this only from its verified scope,
@@ -247,6 +260,22 @@ final class AxisV2CredentialVault {
         try item.record.live(at:now());try verifyKey(item.record)
         guard try consistentHistory(selected.scope,selected.actorId)==values else{throw AxisV2CredentialFailure.conflict}
         try verifyKey(item.record);try item.record.live(at:now());return item.record
+    }
+    // Explicit foreground renewal may check the expired selected record
+    // without treating it as live. Require a positively known empty slot,
+    // exact latest selection and the same existing durable hardware key.
+    // No writes, deletions, fallback, new key, or token export here.
+    func checkRenewalSelection(_ selected:AxisV2CredentialLocator)throws->AxisV2RenewalSelection {
+        lock.lock();defer{lock.unlock()}
+        let values=try consistentHistory(selected.scope,selected.actorId)
+        guard let item=values.first(where:{$0.index==selected.slot}) else{throw AxisV2CredentialFailure.absent}
+        guard selected.matches(item.record),values.last==item else{throw AxisV2CredentialFailure.staleSelection}
+        guard values.count<Self.capacity else{throw AxisV2CredentialFailure.capacity}
+        guard item.record.credentialIssuedAt<=(try now()) else{throw AxisV2CredentialFailure.expired}
+        try verifyKey(item.record)
+        guard try consistentHistory(selected.scope,selected.actorId)==values else{throw AxisV2CredentialFailure.conflict}
+        try verifyKey(item.record)
+        return AxisV2RenewalSelection(locator:selected,record:item.record)
     }
     // Bounded add-only upgrades. The service's eight fixed unique account
     // slots cap storage even across concurrent processes. Keychain offers no

@@ -1486,6 +1486,12 @@ void main() {
         await tester.pumpAndSettle();
         expect(notice.hitTestable(), findsOneWidget);
         expect(tester.widget<Text>(notice).data, contains(entry.value));
+        if (entry.key == 'expired') {
+          final text = tester.widget<Text>(notice).data;
+          expect(text, contains('旧版授权无法续期'));
+          expect(text, contains('Mac「手机与设备」检查旧设备并发起一次新授权'));
+          expect(text, contains('不必反复扫码或删除旧记录'));
+        }
         expect(fixture.wire.calls, isEmpty);
         expect(fixture.credentials.forgets, 0);
         expect(fixture.credentials.saves, 0);
