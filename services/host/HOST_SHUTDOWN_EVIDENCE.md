@@ -43,6 +43,12 @@ The internal stopOwnedForMaintenanceEvidence operation is narrower:
 - Close outcomes of every local controller and owned remote listener are
   retained, not converted from rejection into success. A pending certificate
   acquisition and failed remote transport retirement are not clean closure.
+  A certificate provider may still be pending after cancellation of an unbound
+  listener; ordinary stop can report the socket closed, but host retirement
+  cannot succeed until the provider settles. A rejected transport close is
+  different: it leaves sticky `unknown / remote_close_unconfirmed` status
+  without scope even after clearing the slot; neither repeat stop nor restart
+  can reinterpret it as closed. Legacy strict status parsers reject unknown.
 - Only all successful closures, complete request drain, and actual
   SQLite database close (.isOpen false) allow explicit release of the held
   runtime lock and emission of axis-closed. Otherwise emit the unconfirmed

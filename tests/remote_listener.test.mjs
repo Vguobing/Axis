@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { once } from 'node:events';
 import net from 'node:net';
+import https from 'node:https';
 import { AxisStore } from '../services/host/store.mjs';
 import { createServer } from '../services/host/server.mjs';
 import { createRemoteListenerManager } from '../services/host/remote_listener.mjs';
@@ -22,13 +23,13 @@ function certificate(dir,ip='127.0.0.1',serverAuth=true){
   execFileSync('openssl',['req','-x509','-newkey','rsa:2048','-sha256','-nodes','-days','1','-subj','/CN=Axis synthetic listener','-addext',`subjectAltName=IP:${ip}`,'-addext','basicConstraints=critical,CA:FALSE',...(serverAuth?['-addext','extendedKeyUsage=serverAuth']:[]),'-keyout',key,'-out',cert],{stdio:'ignore'});
   return {key:readFileSync(key),certificate:readFileSync(cert)};
 }
-function fixture(t,{provider,interfaces,allowTestLoopback=true,checkIntervalMs=25,certificateTimeoutMs=3000}={}){
+function fixture(t,{provider,interfaces,allowTestLoopback=true,checkIntervalMs=25,certificateTimeoutMs=3000,closeShouldFail=false}={}){
   const dir=mkdtempSync(join(tmpdir(),'axis-remote-listener-')),admin=token(),store=new AxisStore(join(dir,'synthetic.sqlite'),admin);
   let snapshot=interfaces??syntheticLoopback(),readCount=0,providerCount=0;
   const cert=certificate(dir);
   const manager=createRemoteListenerManager({store,allowTestLoopback,checkIntervalMs,certificateTimeoutMs,
     networkInterfaces:()=>{readCount++;return snapshot;},certificateProvider:binding=>{providerCount++;return provider?provider(binding,cert):cert;}});
-  t.after(async()=>{await manager.close();store.close();rmSync(dir,{recursive:true,force:true});});
+  t.after(async()=>{try{if(closeShouldFail)await assert.rejects(manager.close(),fault('remote_close_unconfirmed'));else await manager.close();}finally{store.close();rmSync(dir,{recursive:true,force:true});}});
   return {dir,admin,store,cert,manager,setInterfaces:x=>snapshot=x,counts:()=>({readCount,providerCount}),start:(binding=validBinding)=>manager.start(admin,binding),status:()=>manager.status(admin),stop:()=>manager.stop(admin)};
 }
 const fault=code=>e=>e?.code===code;
@@ -157,4 +158,34 @@ test('retiring manager cannot confirm close while underlying certificate acquisi
   try{await assert.rejects(f.manager.close(),fault('remote_close_unconfirmed'));await failure;assert.equal(f.status().state,'closed');}
   finally{release(f.cert);await new Promise(resolve=>setImmediate(resolve));}
   assert.equal((await f.manager.close()).state,'closed');
+});
+
+
+test('failed actual temporary HTTPS socket close is sticky unknown, never closed or reopened',async t=>{
+  const f=fixture(t,{closeShouldFail:true}),started=await f.start();
+  const invite=f.manager.issueInvitation(f.admin);
+  const original= https.Server.prototype.close;
+  let exactServer,attempts=0;
+  const mock=t.mock.method(https.Server.prototype,'close',function(callback){
+    if(this.address()?.port!==started.port)return original.call(this,callback);
+    exactServer=this;attempts++;
+    // Exercise the actual transport with a refused close acknowledgment.
+    // Only the exact isolated listener is affected; leave it genuinely bound.
+    queueMicrotask(()=>callback(new Error('synthetic close callback rejection')));return this;
+  });
+  try{
+    const rejected=f.stop();assert.equal(f.status().state,'stopping');
+    assert.throws(()=>f.manager.issueInvitation(f.admin),fault('remote_scope_unavailable'));
+    await assert.rejects(rejected,fault('remote_close_unconfirmed'));
+    assert.ok(exactServer?.listening,'failed close must leave a genuinely bound control');
+    const unknown={state:'unknown',reason:'remote_close_unconfirmed'};
+    assert.deepEqual(f.status(),unknown);assert.deepEqual(await f.stop(),unknown);
+    assert.equal(attempts,1);assert.throws(()=>f.start(),fault('remote_scope_unavailable'));
+    await assert.rejects(remote(f,started.scope,'POST','/api/remote/pair',{body:{invitation:invite,name:'stale phone'}}));
+    await assert.rejects(f.manager.close(),fault('remote_close_unconfirmed'));
+  }finally{
+    mock.mock.restore();
+    if(exactServer?.listening)await new Promise((resolve,reject)=>original.call(exactServer,error=>error?reject(error):resolve()));
+  }
+  assert.deepEqual(f.status(),{state:'unknown',reason:'remote_close_unconfirmed'});
 });

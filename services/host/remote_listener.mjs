@@ -13,6 +13,7 @@ import { certificateFingerprint, closeRemoteTransport } from './remote_transport
 const SERVER_AUTH='1.3.6.1.5.5.7.3.1';
 const reject=(status,code,message)=>{throw new Fault(status,code,message);};
 const unavailable=()=>reject(503,'remote_scope_unavailable','Remote listener scope unavailable');
+const closeUnconfirmed=()=>reject(503,'remote_close_unconfirmed','Remote listener shutdown could not be confirmed');
 const invalid=()=>reject(400,'invalid_remote_binding','Select one private IPv4 interface and unprivileged port');
 function exact(value,keys){
   if(!value||typeof value!=='object'||Array.isArray(value)||![Object.prototype,null].includes(Object.getPrototypeOf(value)))return false;
@@ -127,6 +128,10 @@ export function createRemoteListenerManager({store,certificateProvider,networkIn
     return !v2PolicyPresent();
   }
   const observed=()=>{
+    // Releasing the logical slot never proves an unsuccessful transport close.
+    // Keep the uncertainty sticky even if the listener later disappears: only
+    // trusted process retirement may resolve it; ordinary stop never retries.
+    if(shutdownFailed)return Object.freeze({state:'unknown',reason:'remote_close_unconfirmed'});
     const slot=current;
     if(!slot)return Object.freeze({state:'closed',reason:lastReason});
     return Object.freeze({state:slot.phase,interfaceName:slot.binding.interfaceName,address:slot.binding.address,port:slot.scope?Number(new URL(slot.scope.endpoint).port):slot.binding.port,...(slot.binding.pairingVersion===2?{pairingVersion:2}:{}),...(slot.binding.renewalFixture===true?{renewalFixture:true}:{}),...(slot.phase==='active'&&slot.scope?{scope:slot.scope}:{}),...(slot.reason?{reason:slot.reason}:{})});
@@ -139,7 +144,7 @@ export function createRemoteListenerManager({store,certificateProvider,networkIn
   async function release(slot){
     if(slot.interval){clearInterval(slot.interval);slot.interval=null;}
     if(slot.bridge)try{slot.bridge.closeEnrollment();await closeRemoteTransport(slot.bridge.server);}
-    catch(error){shutdownFailed=true;throw error;}
+    catch{shutdownFailed=true;closeUnconfirmed();}
   }
   function shutdown(slot,reason){
     if(slot.stopPromise)return slot.stopPromise;
@@ -157,7 +162,7 @@ export function createRemoteListenerManager({store,certificateProvider,networkIn
     const stopping=wasActive&&slot.bridge?closeRemoteTransport(slot.bridge.server):null;
     slot.stopPromise=(async()=>{
       try{if(stopping)await stopping;else{await slot.startPromise?.catch(()=>{});await release(slot);}}
-      catch(error){shutdownFailed=true;throw error;}
+      catch{shutdownFailed=true;closeUnconfirmed();}
       finally{if(current===slot){current=null;lastReason=reason;}}
       return observed();
     })();
@@ -295,8 +300,7 @@ export function createRemoteListenerManager({store,certificateProvider,networkIn
     // An aborted start can leave the underlying certificate provider still
     // working, even though the socket is closed. Ordinary stop remains
     // bounded; host retirement cannot claim all owned work has settled.
-    if(shutdownFailed||providerFlight||result.state!=='closed')
-      reject(503,'remote_close_unconfirmed','Remote listener shutdown could not be confirmed');
+    if(shutdownFailed||providerFlight||result.state!=='closed')closeUnconfirmed();
     return result;
   }
   return Object.freeze({start,stop,status,interfaces,issueInvitation,revoke,close,prepareEnrollmentV2,prepareRenewalFixture,startRenewalFixture,
