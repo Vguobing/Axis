@@ -16,7 +16,7 @@ import {enrollmentTranscript} from '../services/host/remote_device_identity_cont
 
 let build,probe;
 before(()=>{if(process.platform!=='darwin')return;build=mkdtempSync(join(tmpdir(),'axis-v2-read-build-'));probe=join(build,'probe');
-  execFileSync('swiftc',['-parse-as-library','-module-cache-path',join(build,'cache'),...['AxisPinnedRemoteTransport.swift','AxisRemoteInstallationProof.swift','AxisNativeEnrollmentTransport.swift','AxisSecureInstallationKeyStorage.swift','AxisRemoteCredentialsV2.swift','AxisNativeVerifiedActorState.swift'].map(x=>resolve('apps/axis_client/ios/Runner',x)),resolve('tests/native-v2-state-probe.swift'),'-o',probe],{stdio:'inherit'});});
+  execFileSync('swiftc',['-parse-as-library','-module-cache-path',join(build,'cache'),...['AxisPinnedRemoteTransport.swift','AxisRemoteInstallationProof.swift','AxisNativeEnrollmentTransport.swift','AxisSecureInstallationKeyStorage.swift','AxisRemoteCredentialsV2.swift','AxisRemoteCredentialRenewal.swift','AxisNativeVerifiedActorState.swift'].map(x=>resolve('apps/axis_client/ios/Runner',x)),resolve('tests/native-v2-state-probe.swift'),'-o',probe],{stdio:'inherit'});});
 after(()=>{if(build)rmSync(build,{recursive:true,force:true});});
 const gate={timeout:40000,skip:process.platform==='darwin'?false:'Requires Apple TLS runtime'};
 async function fixture(t,version=2){
