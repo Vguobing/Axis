@@ -22,6 +22,12 @@ protocol AxisInstallationItemAPI: AnyObject {
     // Must query the data-protection Keychain without interactive authentication.
     func copy(_ query: [String: Any]) -> (OSStatus, Any?)
     func add(_ attributes: [String: Any]) -> OSStatus
+    func delete(_ query: [String: Any]) -> OSStatus
+}
+extension AxisInstallationItemAPI {
+    // Existing fake hardware/key-storage implementations cannot accidentally
+    // perform deletion. Only exact generation maintenance opts in.
+    func delete(_ query: [String: Any]) -> OSStatus { errSecParam }
 }
 
 private final class AxisSystemInstallationItems: AxisInstallationItemAPI {
@@ -40,6 +46,9 @@ private final class AxisSystemInstallationItems: AxisInstallationItemAPI {
     }
     func add(_ attributes: [String: Any]) -> OSStatus {
         SecItemAdd(secured(attributes) as CFDictionary, nil)
+    }
+    func delete(_ query: [String: Any]) -> OSStatus {
+        SecItemDelete(secured(query) as CFDictionary)
     }
 }
 
@@ -96,7 +105,8 @@ private final class AxisNativeInstallationEnclave: AxisInstallationEnclaveAPI {
 // Shared exact, add-only generic-password slot primitive for v2 hardware
 // blobs and separate bearer generations. Caller serializes its operation and
 // must verify semantic record contents/provenance. No enumeration of unknown
-// accounts, no update/delete APIs, no arbitrary group or service from UI.
+// accounts, no update, no arbitrary group or service from UI. Exact delete
+// is limited to the separate bearer-generation service, never key blobs.
 final class AxisDeviceOnlySlotIO {
     private let service: String
     private let marker: Data
@@ -253,6 +263,23 @@ final class AxisDeviceOnlySlotIO {
         attrs[kSecAttrGeneric as String]=marker
         attrs[kSecValueData as String]=data
         return items.add(attrs)
+    }
+
+    // Never callable for the enclave blob or legacy credential service.
+    // Caller owns the generation/consent/current-selection and writer fences.
+    // Exact second read before the persistent-ref query; non-sync selection
+    // by omitting synchronizable, no broad selectors or secret return flags.
+    func deleteExactBearerGeneration(_ tag:String,expected:Slot)throws->OSStatus{
+        guard service=="org.axis.remote-bearer-generations.v2",marker==Data("axis/local-bearer-generation/v2".utf8),
+              tag.utf8.count==64,tag.utf8.allSatisfy({(48...57).contains($0)||(97...102).contains($0)})
+        else{throw AxisSecureInstallationFailure.configuration}
+        guard try consistentSlot(tag)==expected else{throw AxisSecureInstallationFailure.changed}
+        try ready()
+        var query=base(tag)
+        query[kSecAttrAccessible as String]=kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        query[kSecValuePersistentRef as String]=expected.reference
+        // No kSecAttrSynchronizableAny, no class/service/account-only delete.
+        return items.delete(query)
     }
 }
 

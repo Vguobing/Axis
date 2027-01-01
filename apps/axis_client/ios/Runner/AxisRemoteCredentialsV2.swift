@@ -1,16 +1,19 @@
 // Isolated v2 bearer vault. Do not register with Runner or method channels yet.
-// No v1 service/account access, update, deletion, implicit migration or fallback.
+// No v1 service/account access, update, implicit migration or fallback. Only
+// separately consented exact obsolete known-generation maintenance can delete.
 // Fixed eight immutable slots per runtime/journal/actor (across endpoint moves).
 // Selection metadata is NOT authorization: restore only supplies a candidate to
 // a fresh pinned v2 state/actor validation; the host is authoritative.
 import Foundation
 import CoreFoundation
 import Security
+import Darwin
 
 enum AxisV2CredentialFailure: String, Error, Equatable {
     case malformed, scopeDenied, actorDenied, proofDenied, keyUnavailable, keyMismatch
     case expired, consentDenied, priorDenied, conflict, staleSelection, capacity
     case unavailable, addUnknown, readbackFailed, absent
+    case cleanupDenied, deleteUnknown, recoveryDenied
 }
 private func v2Match(_ pattern: String,_ value: String) -> Bool {
     let full=NSRange(value.startIndex...,in:value)
@@ -211,6 +214,78 @@ struct AxisV2RenewalStorageConsent:Sendable {
     }
 }
 
+// Native-only short-lived result of an actual pinned authenticated status
+// GET using the exact stored bearer. No token or persistent ref crosses to
+// Dart. For generationless initial receipts actualGeneration is observed,
+// not written back or treated as a known local generation for deletion.
+struct AxisV2LiveGenerationEvidence:Sendable {
+    let locator:AxisV2CredentialLocator
+    let actualGeneration:Int64
+    let verifiedAt:Int64
+    fileprivate let bearerDigest:String
+    let id:UUID
+    fileprivate init(record:AxisV2CredentialRecord,locator:AxisV2CredentialLocator,actualGeneration:Int64,verifiedAt:Int64){
+        self.locator=locator;self.actualGeneration=actualGeneration;self.verifiedAt=verifiedAt
+        bearerDigest=axisEnrollmentSHA256(Data(record.bearer.utf8));id=UUID()
+    }
+}
+
+enum AxisV2CleanupResult:Equatable,Sendable {
+    case deleted(freeSlots:Int)
+    case alreadyAbsent(freeSlots:Int)
+}
+
+// All compliant native vault mutations share one process writer and, in
+// the app, a private directory flock. No lock is taken on construction or
+// reads. Older binaries/foreign same-entitlement processes do not obey this
+// fence: real activation must prove exclusive writer build/entitlements.
+private final class AxisV2MutationGate {
+    private static let process=NSLock()
+    private let directory:URL?
+    private let ready:()->Bool
+    init(directory:URL?,ready:@escaping ()->Bool){self.directory=directory;self.ready=ready}
+    convenience init(ready:@escaping ()->Bool){
+        let parent=FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0]
+        self.init(directory:parent.appendingPathComponent("Axis-Remote-Vault-Writer-v1",isDirectory:true),ready:ready)
+    }
+    func withWriter<T>(_ work:()throws->T)throws->T{
+        guard ready(),Self.process.try() else{throw AxisV2CredentialFailure.conflict}
+        defer{Self.process.unlock()}
+        guard let directory else{return try work()} // injected synthetic API only
+        let parent=directory.deletingLastPathComponent()
+        if !FileManager.default.fileExists(atPath:parent.path){
+            do{try FileManager.default.createDirectory(at:parent,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])}
+            catch{throw AxisV2CredentialFailure.unavailable}
+        }
+        guard let resolved=realpath(parent.path,nil) else{throw AxisV2CredentialFailure.unavailable};defer{free(resolved)}
+        let base=String(cString:resolved),p=open(base,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC)
+        guard p>=0 else{throw AxisV2CredentialFailure.unavailable};defer{_ = close(p)}
+        var ps=stat()
+        guard fstat(p,&ps)==0,ps.st_uid==geteuid(),(ps.st_mode&S_IFMT)==S_IFDIR else{throw AxisV2CredentialFailure.unavailable}
+        let leaf=directory.lastPathComponent,created=mkdirat(p,leaf,0o700)==0
+        guard created || errno==EEXIST else{throw AxisV2CredentialFailure.unavailable}
+        let fd=openat(p,leaf,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC)
+        guard fd>=0 else{throw AxisV2CredentialFailure.unavailable};defer{_ = close(fd)}
+        var st=stat(),path=[CChar](repeating:0,count:Int(MAXPATHLEN))
+        let expected=base+"/"+leaf
+        guard fstat(fd,&st)==0,st.st_uid==geteuid(),(st.st_mode&S_IFMT)==S_IFDIR,(st.st_mode&0o777)==0o700,
+              fcntl(fd,F_GETPATH,&path)==0,String(cString:path)==expected,flock(fd,LOCK_EX|LOCK_NB)==0
+        else{throw AxisV2CredentialFailure.conflict}
+        defer{_ = flock(fd,LOCK_UN)}
+        func sameLock()throws{
+            var current=stat(),named=stat(),actual=[CChar](repeating:0,count:Int(MAXPATHLEN))
+            guard ready(),fstat(fd,&current)==0,fstatat(p,leaf,&named,AT_SYMLINK_NOFOLLOW)==0,
+                  current.st_dev==st.st_dev,current.st_ino==st.st_ino,named.st_dev==st.st_dev,named.st_ino==st.st_ino,
+                  current.st_uid==geteuid(),(current.st_mode&0o777)==0o700,
+                  fcntl(fd,F_GETPATH,&actual)==0,String(cString:actual)==expected else{throw AxisV2CredentialFailure.conflict}
+        }
+        try sameLock()
+        let result=try work()
+        try sameLock()
+        return result
+    }
+}
+
 final class AxisV2CredentialVault {
     static let service="org.axis.remote-bearer-generations.v2"
     static let capacity=8
@@ -218,6 +293,7 @@ final class AxisV2CredentialVault {
     private let slots:AxisDeviceOnlySlotIO
     private let keyStore:any AxisInstallationKeyStorage
     private let clock:()->Int64
+    private let writer:AxisV2MutationGate
     private let lock=NSLock()
     private var lastTime:Int64 = -1
     private var clockFaulted=false
@@ -225,15 +301,26 @@ final class AxisV2CredentialVault {
         let slots=try AxisDeviceOnlySlotIO(service:Self.service,marker:Self.marker,maxBytes:AxisV2CredentialRecord.maxBytes,accessGroup:appPrivateAccessGroup){
             guard protectedDataAvailable() else{throw AxisSecureInstallationFailure.locked}
         }
-        self.init(slots:slots,keyStore:keyStore,clock:clock)
+        self.init(slots:slots,keyStore:keyStore,clock:clock,writer:AxisV2MutationGate(ready:protectedDataAvailable))
     }
     convenience init(appPrivateAccessGroup:String,protectedDataAvailable:@escaping ()->Bool,keyStore:any AxisInstallationKeyStorage,clock:@escaping ()->Int64,items:any AxisInstallationItemAPI) throws {
         let slots=try AxisDeviceOnlySlotIO(service:Self.service,marker:Self.marker,maxBytes:AxisV2CredentialRecord.maxBytes,accessGroup:appPrivateAccessGroup,items:items){
             guard protectedDataAvailable() else{throw AxisSecureInstallationFailure.locked}
         }
-        self.init(slots:slots,keyStore:keyStore,clock:clock)
+        self.init(slots:slots,keyStore:keyStore,clock:clock,writer:AxisV2MutationGate(directory:nil,ready:{true}))
     }
-    private init(slots:AxisDeviceOnlySlotIO,keyStore:any AxisInstallationKeyStorage,clock:@escaping ()->Int64){self.slots=slots;self.keyStore=keyStore;self.clock=clock}
+#if AXIS_V2_MAINTENANCE_TEST
+    convenience init(appPrivateAccessGroup:String,protectedDataAvailable:@escaping ()->Bool,keyStore:any AxisInstallationKeyStorage,clock:@escaping ()->Int64,
+                     items:any AxisInstallationItemAPI,testWriterDirectory:URL) throws {
+        let slots=try AxisDeviceOnlySlotIO(service:Self.service,marker:Self.marker,maxBytes:AxisV2CredentialRecord.maxBytes,accessGroup:appPrivateAccessGroup,items:items){
+            guard protectedDataAvailable() else{throw AxisSecureInstallationFailure.locked}
+        }
+        self.init(slots:slots,keyStore:keyStore,clock:clock,writer:AxisV2MutationGate(directory:testWriterDirectory,ready:protectedDataAvailable))
+    }
+#endif
+    private init(slots:AxisDeviceOnlySlotIO,keyStore:any AxisInstallationKeyStorage,clock:@escaping ()->Int64,writer:AxisV2MutationGate){
+        self.slots=slots;self.keyStore=keyStore;self.clock=clock;self.writer=writer
+    }
     private func now() throws -> Int64 {
         let t=clock();guard !clockFaulted,(0...9_007_199_254_740_991).contains(t),t>=lastTime else{clockFaulted=true;throw AxisV2CredentialFailure.expired}
         lastTime=t;return t
@@ -256,7 +343,7 @@ final class AxisV2CredentialVault {
         do{fingerprint=try AxisEnrollmentTranscript.fingerprint(axisEnrollmentBase64URL(stored.signer.publicKeyX963()))}catch{throw AxisV2CredentialFailure.keyUnavailable}
         guard fingerprint==record.fingerprint else{throw AxisV2CredentialFailure.keyMismatch}
     }
-    private struct Entry:Equatable {
+    fileprivate struct Entry:Equatable {
         let index:Int
         let slot:AxisDeviceOnlySlotIO.Slot
         let record:AxisV2CredentialRecord
@@ -326,6 +413,9 @@ final class AxisV2CredentialVault {
     // compare-and-swap on secret data; we do not pretend an all-slot scan is
     // transactional. Races/uncertain add/readback stop, never replace or retry.
     func save(_ evidence:AxisV2CredentialEvidence,consent:AxisV2CredentialStorageConsent)throws->AxisV2CredentialLocator {
+        try writer.withWriter{try saveLocked(evidence,consent:consent)}
+    }
+    private func saveLocked(_ evidence:AxisV2CredentialEvidence,consent:AxisV2CredentialStorageConsent)throws->AxisV2CredentialLocator {
         lock.lock();defer{lock.unlock()}
         guard consent.matches(evidence) else{throw AxisV2CredentialFailure.consentDenied}
         let record=evidence.record
@@ -368,6 +458,9 @@ final class AxisV2CredentialVault {
     // host before treating it as connected. No local selection writes here,
     // no cleanup, no automatic retry or generation inference.
     func saveRenewed(_ receipt:AxisRenewalVerifiedReceipt,consent:AxisV2RenewalStorageConsent)throws->AxisV2CredentialLocator {
+        try writer.withWriter{try saveRenewedLocked(receipt,consent:consent)}
+    }
+    private func saveRenewedLocked(_ receipt:AxisRenewalVerifiedReceipt,consent:AxisV2RenewalStorageConsent)throws->AxisV2CredentialLocator {
         lock.lock();defer{lock.unlock()}
         let record=try AxisV2RenewalStorageConsent.record(receipt),selected=receipt.selection.locator
         guard consent.matches(receipt:receipt,record:record) else{throw AxisV2CredentialFailure.consentDenied}
@@ -403,6 +496,206 @@ final class AxisV2CredentialVault {
             guard try consistentHistory(record.scope,record.actorId)==after else{throw AxisV2CredentialFailure.readbackFailed}
             try fresh();return try saved.locator()
         }catch{throw AxisV2CredentialFailure.readbackFailed}
+    }
+
+    // A bounded metadata-only candidate for explicit recovery of a pointer
+    // left behind after successful vault add. It is not selected, not live
+    // proof and never a name-based or foreign-actor search.
+    func recoveryCandidate(after prior:AxisV2CredentialLocator)throws->AxisV2CredentialLocator{
+        lock.lock();defer{lock.unlock()}
+        let values=try consistentHistory(prior.scope,prior.actorId)
+        guard let old=values.first(where:{$0.index==prior.slot}),prior.matches(old.record),
+              let latest=values.last,latest.index != old.index,latest.record.scope==prior.scope,
+              latest.record.fingerprint==prior.fingerprint,latest.record.actorCreatedAt==prior.actorCreatedAt,
+              let gen=latest.record.generation,gen>(prior.generation ?? 0),
+              latest.record.credentialIssuedAt>=prior.credentialIssuedAt
+        else{throw AxisV2CredentialFailure.recoveryDenied}
+        try latest.record.live(at:now());try verifyKey(latest.record)
+        guard try consistentHistory(prior.scope,prior.actorId)==values else{throw AxisV2CredentialFailure.conflict}
+        try verifyKey(latest.record);try latest.record.live(at:now())
+        return try latest.locator()
+    }
+
+    // Publish recovered metadata only while the compliant vault writer
+    // gate excludes concurrent adds/deletes. The selector still implements
+    // its own exact CAS/lock. A fresh authenticated record must remain the
+    // latest unchanged local slot before AND after pointer publication.
+    func withVerifiedRecovery<T>(_ evidence:AxisV2LiveGenerationEvidence,selectionCheck:()throws->Bool,
+                                 postSelectionCheck:()throws->Bool,body:()throws->T)throws->T{
+        var possiblyPublished=false
+        do{
+            return try writer.withWriter{
+                lock.lock();defer{lock.unlock()}
+                let l=evidence.locator,history=try consistentHistory(l.scope,l.actorId)
+                func verify(_ values:[Entry])throws{
+                    guard let current=values.last,current.index==l.slot,l.matches(current.record),
+                          evidence.actualGeneration>0,l.generation.map({$0==evidence.actualGeneration}) ?? true,
+                          axisEnrollmentSHA256(Data(current.record.bearer.utf8))==evidence.bearerDigest
+                    else{throw AxisV2CredentialFailure.recoveryDenied}
+                    let t=try now();try current.record.live(at:t)
+                    guard evidence.verifiedAt<=t,t-evidence.verifiedAt<=30_000 else{throw AxisV2CredentialFailure.expired}
+                    try verifyKey(current.record)
+                }
+                guard try selectionCheck() else{throw AxisV2CredentialFailure.recoveryDenied}
+                try verify(history)
+                guard try consistentHistory(l.scope,l.actorId)==history,try selectionCheck() else{throw AxisV2CredentialFailure.conflict}
+                possiblyPublished=true
+                let result=try body()
+                guard try consistentHistory(l.scope,l.actorId)==history,try postSelectionCheck() else{throw AxisV2CredentialFailure.recoveryDenied}
+                try verify(history)
+                return result
+            }
+        }catch{
+            if possiblyPublished{throw AxisV2CredentialFailure.recoveryDenied};throw error
+        }
+    }
+
+    // Exact native pinned status verification. Trusted caller supplies a
+    // read-only selector/recovery snapshot check, never Dart or arbitrary
+    // network inputs. Fresh independent status is required for every
+    // maintenance phase, not an old renewal receipt.
+    @MainActor func verifyLiveGeneration(_ locator:AxisV2CredentialLocator,selectionCheck:()throws->Bool,
+        transport:(any AxisNativeEnrollmentRequesting)?=nil,timeout:TimeInterval=12,
+        uptime:()->TimeInterval={ProcessInfo.processInfo.systemUptime})async throws->AxisV2LiveGenerationEvidence{
+        let wire=transport ?? AxisPinnedRemoteTransport(scope:locator.scope,lane:.credentialRenewalV1)
+        defer{wire.close()}
+        guard timeout.isFinite,timeout>0,timeout<=30 else{throw AxisV2CredentialFailure.cleanupDenied}
+        var lastWall:Int64 = -1,lastUp:TimeInterval = -1
+        func mono()throws->TimeInterval{
+            let t=uptime();guard t.isFinite,t>=0,t>=lastUp else{throw AxisV2CredentialFailure.expired};lastUp=t;return t
+        }
+        let deadline=try mono()+timeout
+        func nowChecked()throws->Int64{
+            guard !Task.isCancelled,try selectionCheck() else{throw AxisV2CredentialFailure.cleanupDenied}
+            let t=clock()
+            guard t>=locator.credentialIssuedAt,t>=lastWall,t<locator.credentialIssuedAt+v2Lifetime else{throw AxisV2CredentialFailure.expired}
+            lastWall=t;return t
+        }
+        func remaining()throws->TimeInterval{
+            _=try nowChecked();let t=deadline-(try mono())
+            guard t>0,t<=30 else{throw AxisV2CredentialFailure.expired};return t
+        }
+        func get(_ path:String,bearer:String?=nil)async throws->[String:Any]{
+            let r=try await wire.request(method:"GET",path:path,body:nil,bearer:bearer,timeout:remaining())
+            _=try remaining()
+            guard r.status==200 else{throw AxisV2CredentialFailure.cleanupDenied}
+            return try AxisEnrollmentJSON.decode(r.body)
+        }
+        func preflight()async throws{
+            let h=try await get("/api/health")
+            guard Set(h.keys)==["ok","transport","capabilities"],let ok=h["ok"] as? NSNumber,CFGetTypeID(ok)==CFBooleanGetTypeID(),ok.boolValue,
+                  h["transport"] as? String=="synthetic-remote-tls-v2",AxisV2CapabilityProfile(h["capabilities"]) == .renewal
+            else{throw AxisV2CredentialFailure.cleanupDenied}
+            let i=try await get("/api/remote/identity"),scope=locator.scope
+            guard Set(i.keys)==["runtimeId","journalId","tlsFingerprint"],i["runtimeId"] as? String==scope.runtimeId,
+                  i["journalId"] as? String==scope.journalId,i["tlsFingerprint"] as? String==scope.tlsFingerprint
+            else{throw AxisV2CredentialFailure.cleanupDenied}
+        }
+        func integer(_ value:Any?)->Int64?{
+            guard let n=value as? NSNumber,CFGetTypeID(n) != CFBooleanGetTypeID(),
+                  ["c","s","i","l","q","C","S","I","L","Q"].contains(String(cString:n.objCType)),
+                  (0...9_007_199_254_740_991).contains(n.int64Value) else{return nil}
+            return n.int64Value
+        }
+        try await preflight()
+        let record=try loadSelected(locator)
+        let result=try await get("/api/remote/credential-v1",bearer:record.bearer)
+        let verifiedAt=try nowChecked()
+        guard Set(result.keys)==["v","actor","credentialIssuedAt","expiresAt","generation"],integer(result["v"])==1,
+              result["actor"] as? String==record.actorId,integer(result["credentialIssuedAt"])==record.credentialIssuedAt,
+              integer(result["expiresAt"])==record.expiresAt,let gen=integer(result["generation"]),gen>0,
+              record.generation.map({$0==gen}) ?? true
+        else{throw AxisV2CredentialFailure.cleanupDenied}
+        try await preflight()
+        guard try loadSelected(locator)==record,try selectionCheck() else{throw AxisV2CredentialFailure.conflict}
+        _=try remaining()
+        return AxisV2LiveGenerationEvidence(record:record,locator:locator,actualGeneration:gen,verifiedAt:verifiedAt)
+    }
+
+    fileprivate struct CleanupSeal:Equatable {
+        let index:Int,referenceDigest:String,dataDigest:String
+        let metadata:AxisDeviceOnlySlotIO.Metadata
+        init(_ e:Entry){index=e.index;referenceDigest=axisEnrollmentSHA256(e.slot.reference)
+            dataDigest=axisEnrollmentSHA256(e.slot.data);metadata=e.slot.metadata}
+    }
+    // Safe presentation fields are target generation/time/slot and count.
+    // Private persistent ref, data digests and seals bind exact consent.
+    final class CleanupPlan {
+        let generation:Int64,credentialIssuedAt:Int64,slot:Int,remainingStored:Int
+        let current:AxisV2CredentialLocator
+        fileprivate let id=UUID(),verifiedID:UUID,targetRef:Data,seals:[CleanupSeal]
+        private let latch=NSLock()
+        private var sent=false
+        fileprivate init(current:AxisV2CredentialLocator,evidence:AxisV2LiveGenerationEvidence,target:Entry,history:[Entry]) {
+            self.current=current;verifiedID=evidence.id;generation=target.record.generation!
+            credentialIssuedAt=target.record.credentialIssuedAt;slot=target.index;remainingStored=history.count-1
+            targetRef=target.slot.reference;seals=history.map(CleanupSeal.init)
+        }
+        fileprivate func take()->Bool{latch.lock();defer{latch.unlock()};guard !sent else{return false};sent=true;return true}
+    }
+    struct CleanupConsent {
+        fileprivate let planID:UUID
+        init(plan:CleanupPlan,confirmed:Bool)throws{
+            guard confirmed else{throw AxisV2CredentialFailure.consentDenied};planID=plan.id
+        }
+    }
+    private func currentEntry(_ evidence:AxisV2LiveGenerationEvidence,history:[Entry])throws->Entry {
+        let locator=evidence.locator
+        guard let gen=locator.generation,gen==evidence.actualGeneration,
+              let current=history.last,current.index==locator.slot,locator.matches(current.record),
+              axisEnrollmentSHA256(Data(current.record.bearer.utf8))==evidence.bearerDigest
+        else{throw AxisV2CredentialFailure.cleanupDenied}
+        let t=try now();try current.record.live(at:t)
+        guard evidence.verifiedAt<=t,t-evidence.verifiedAt<=30_000 else{throw AxisV2CredentialFailure.expired}
+        try verifyKey(current.record)
+        return current
+    }
+    func cleanupPlan(_ evidence:AxisV2LiveGenerationEvidence,targetGeneration:Int64,selectionCheck:()throws->Bool)throws->CleanupPlan {
+        lock.lock();defer{lock.unlock()}
+        guard try selectionCheck(),targetGeneration>0,targetGeneration<evidence.actualGeneration else{throw AxisV2CredentialFailure.cleanupDenied}
+        let l=evidence.locator,history=try consistentHistory(l.scope,l.actorId),current=try currentEntry(evidence,history:history)
+        guard let old=history.first(where:{$0.record.generation==targetGeneration}),old.index != current.index,old.record.scope==l.scope
+        else{throw AxisV2CredentialFailure.cleanupDenied}
+        guard try consistentHistory(l.scope,l.actorId)==history,try selectionCheck() else{throw AxisV2CredentialFailure.conflict}
+        _=try currentEntry(evidence,history:history)
+        return CleanupPlan(current:l,evidence:evidence,target:old,history:history)
+    }
+    // Synchronous exact one-record delete under native single-writer gate
+    // and caller's private selector lock. A new independent pinned status
+    // evidence (after consent) is mandatory; caller must verify live status
+    // again after return before reporting final completion.
+    func executeCleanup(_ plan:CleanupPlan,consent:CleanupConsent,evidence:AxisV2LiveGenerationEvidence,
+                        selectionCheck:()throws->Bool)throws->AxisV2CleanupResult {
+        var possiblyDispatched=false
+        do{
+            return try writer.withWriter{
+                lock.lock();defer{lock.unlock()}
+                guard consent.planID==plan.id,evidence.id != plan.verifiedID,evidence.locator==plan.current,
+                      try selectionCheck() else{throw AxisV2CredentialFailure.cleanupDenied}
+                let l=plan.current,history=try consistentHistory(l.scope,l.actorId),current=try currentEntry(evidence,history:history)
+                guard history.map(CleanupSeal.init)==plan.seals,
+                      let old=history.first(where:{$0.index==plan.slot}),old.record.generation==plan.generation,
+                      old.record.scope==l.scope,old.slot.reference==plan.targetRef,old.index != current.index,
+                      plan.generation<evidence.actualGeneration else{throw AxisV2CredentialFailure.cleanupDenied}
+                guard try consistentHistory(l.scope,l.actorId)==history,try selectionCheck() else{throw AxisV2CredentialFailure.conflict}
+                _=try currentEntry(evidence,history:history)
+                guard plan.take() else{throw AxisV2CredentialFailure.deleteUnknown}
+                possiblyDispatched=true
+                let status=try slots.deleteExactBearerGeneration(Self.account(scope:l.scope,actorId:l.actorId,slot:old.index),expected:old.slot)
+                guard status==errSecSuccess || status==errSecItemNotFound else{throw AxisV2CredentialFailure.deleteUnknown}
+                let after=try consistentHistory(l.scope,l.actorId)
+                guard after==history.filter({$0.index != old.index}),after.last==current,try selectionCheck(),
+                      try slots.consistentSlot(Self.account(scope:l.scope,actorId:l.actorId,slot:old.index))==nil
+                else{throw AxisV2CredentialFailure.deleteUnknown}
+                _=try currentEntry(evidence,history:after)
+                guard try consistentHistory(l.scope,l.actorId)==after,try selectionCheck() else{throw AxisV2CredentialFailure.deleteUnknown}
+                let free=Self.capacity-after.count
+                guard free>0 else{throw AxisV2CredentialFailure.deleteUnknown}
+                return status==errSecSuccess ? .deleted(freeSlots:free):.alreadyAbsent(freeSlots:free)
+            }
+        }catch{
+            if possiblyDispatched{throw AxisV2CredentialFailure.deleteUnknown};throw error
+        }
     }
 
 }

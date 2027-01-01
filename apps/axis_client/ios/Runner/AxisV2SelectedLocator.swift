@@ -102,6 +102,18 @@ protocol AxisV2SelectionStoring:AnyObject {
     func publish(_ next:AxisV2SelectedLocator,expected:AxisV2SelectedLocator?)throws
 }
 
+// A read-only snapshot of the exact protected selector files after an
+// interrupted write. Not a permission to use any credential or clear a
+// marker. No actor is inferred from an initial marker alone.
+struct AxisV2RecoverySnapshot:Equatable,Sendable {
+    let selected:AxisV2SelectedLocator?
+    let staged:AxisV2SelectedLocator?
+    let initial:AxisV2InitialIntent?
+    fileprivate init(selected:AxisV2SelectedLocator?,staged:AxisV2SelectedLocator?,initial:AxisV2InitialIntent?){
+        self.selected=selected;self.staged=staged;self.initial=initial
+    }
+}
+
 final class AxisV2SelectionFileStore:AxisV2SelectionStoring {
     private static let selected="selected.v1",stage="selected.pending",enrollment="enrollment.pending"
     private let directory:URL,available:()->Bool
@@ -337,5 +349,179 @@ final class AxisV2SelectionFileStore:AxisV2SelectionStoring {
             if let e=error as? AxisV2SelectionFailure{throw e}
             throw AxisV2SelectionFailure.storage
         }
+    }
+    // Hold the exact private selector lock across synchronous vault mutation.
+    // Check may be called repeatedly by vault before/after the exact delete.
+    // Other compliant writers cannot publish a selection during this block.
+    func withCurrentSelection<T>(_ expected:AxisV2SelectedLocator,_ body:(()throws->Bool)throws->T)throws->T{
+        try withDirectory{d,u in
+            func check()throws->Bool{try read(d,u)==expected}
+            guard try check() else{throw AxisV2SelectionFailure.conflict}
+            let result=try body(check)
+            guard try check() else{throw AxisV2SelectionFailure.unknown}
+            return result
+        }
+    }
+    private func snapshot(_ d:Int32,_ u:URL)throws->AxisV2RecoverySnapshot {
+        let selected=try readFile(d,u,Self.selected,maxBytes:AxisV2SelectedLocator.maxBytes).map(AxisV2SelectedLocator.decode)
+        let staged=try readFile(d,u,Self.stage,maxBytes:AxisV2SelectedLocator.maxBytes).map(AxisV2SelectedLocator.decode)
+        let initial=try intent(d,u)
+        if let initial{
+            // Initial publication can leave either stage or final pointer,
+            // never both. A marker without a credential pointer is unknown.
+            guard (selected==nil) != (staged==nil),let candidate=selected ?? staged,initial.matches(candidate)
+            else{throw AxisV2SelectionFailure.unknown}
+        }else if let staged{
+            guard let selected,staged.isSuccessor(of:selected) else{throw AxisV2SelectionFailure.unknown}
+        }else if selected==nil{throw AxisV2SelectionFailure.absent}
+        return AxisV2RecoverySnapshot(selected:selected,staged:staged,initial:initial)
+    }
+    func inspectRecovery()throws->AxisV2RecoverySnapshot{
+        do{return try withDirectory{d,u in
+            let a=try snapshot(d,u),b=try snapshot(d,u)
+            guard a==b else{throw AxisV2SelectionFailure.unknown};return a
+        }}catch let e as AxisV2SelectionFailure{throw e}catch{throw AxisV2SelectionFailure.unknown}
+    }
+    // No marker-only recovery or unverified pointer switch. Caller supplies
+    // a new explicit live-status proof of this exact durable vault record.
+    // Neither the actor nor a new receipt is created here.
+    fileprivate func recoverConfirmed(_ candidate:AxisV2SelectedLocator,snapshot expected:AxisV2RecoverySnapshot,
+                                      evidence:AxisV2LiveGenerationEvidence,clock:()->Int64)throws{
+        func live()throws{
+            try ready()
+            let now=clock()
+            guard evidence.locator==candidate.locator,evidence.actualGeneration>0,
+                  evidence.locator.generation.map({$0==evidence.actualGeneration}) ?? true,
+                  now>=evidence.verifiedAt,now-evidence.verifiedAt<=30_000,now<candidate.expiresAt
+            else{throw AxisV2SelectionFailure.unknown}
+        }
+        try live()
+        // Cross-resource gap with no temp stage: ordinary exact CAS may
+        // publish only an authenticated strictly newer same-actor record.
+        if expected.initial==nil,expected.staged==nil,let old=expected.selected{
+            guard candidate.isSuccessor(of:old),try inspectRecovery()==expected else{throw AxisV2SelectionFailure.unknown}
+            try live()
+            try publish(candidate,expected:old)
+            guard try load()==candidate else{throw AxisV2SelectionFailure.unknown}
+            return
+        }
+        do{
+            try withDirectory{d,u in
+                guard try snapshot(d,u)==expected,try snapshot(d,u)==expected else{throw AxisV2SelectionFailure.unknown}
+                if let stage=expected.staged{
+                    guard stage==candidate else{throw AxisV2SelectionFailure.unknown}
+                    if let marker=expected.initial{guard expected.selected==nil,marker.matches(candidate) else{throw AxisV2SelectionFailure.unknown}}
+                    else{guard let old=expected.selected,candidate.isSuccessor(of:old) else{throw AxisV2SelectionFailure.unknown}}
+                    // Only the exact existing staged file; do not overwrite
+                    // or delete a malformed/unrelated stage to gain space.
+                    let fd=openat(d,Self.stage,O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC)
+                    guard fd>=0 else{throw AxisV2SelectionFailure.unknown};defer{_ = close(fd)}
+                    let st=try statFD(fd,type:S_IFREG,permissions:0o600,oneLink:true)
+                    guard try readFile(d,u,Self.stage,maxBytes:AxisV2SelectedLocator.maxBytes)==candidate.encode(),fsync(fd)==0
+                    else{throw AxisV2SelectionFailure.unknown}
+                    try pathMatches(fd,d,Self.stage,st);try live()
+                    guard try snapshot(d,u)==expected else{throw AxisV2SelectionFailure.unknown}
+                    let code=expected.selected==nil ? renameatx_np(d,Self.stage,d,Self.selected,UInt32(RENAME_EXCL)) : renameat(d,Self.stage,d,Self.selected)
+                    guard code==0,fsync(d)==0 else{throw AxisV2SelectionFailure.unknown}
+                }else{
+                    guard let marker=expected.initial,expected.selected==candidate,marker.matches(candidate) else{throw AxisV2SelectionFailure.unknown}
+                }
+                guard try read(d,u,allowOwnIntent:expected.initial != nil)==candidate else{throw AxisV2SelectionFailure.unknown}
+                if let marker=expected.initial{
+                    try live()
+                    guard try intent(d,u)==marker,unlinkat(d,Self.enrollment,0)==0,fsync(d)==0 else{throw AxisV2SelectionFailure.unknown}
+                }
+                try live()
+                guard try read(d,u)==candidate else{throw AxisV2SelectionFailure.unknown}
+            }
+        }catch{throw AxisV2SelectionFailure.unknown}
+    }
+
+}
+
+
+// Explicit native-only maintenance. No UI dispatch, automatic cleanup,
+// reauthorization, Keychain enumeration, actor creation or production flag.
+// Every destructive action needs a separate confirmation and fresh pinned
+// status before AND after it. Whole credential vault is never deleted.
+@MainActor final class AxisV2GenerationMaintenance {
+    private let store:AxisV2SelectionFileStore,vault:AxisV2CredentialVault
+    private let clock:()->Int64
+    private let wire:(AxisPinnedRemoteScope)->(any AxisNativeEnrollmentRequesting)?
+    private let uptime:()->TimeInterval
+    init(store:AxisV2SelectionFileStore,vault:AxisV2CredentialVault,clock:@escaping ()->Int64,
+         wire:@escaping (AxisPinnedRemoteScope)->(any AxisNativeEnrollmentRequesting)?={_ in nil},
+         uptime:@escaping ()->TimeInterval={ProcessInfo.processInfo.systemUptime}){
+        self.store=store;self.vault=vault;self.clock=clock;self.wire=wire;self.uptime=uptime
+    }
+    private func verify(_ selected:AxisV2SelectedLocator,check:()throws->Bool)async throws->AxisV2LiveGenerationEvidence{
+        try await vault.verifyLiveGeneration(selected.locator,selectionCheck:check,transport:wire(selected.locator.scope),uptime:uptime)
+    }
+    func prepareCleanup(targetGeneration:Int64)async throws->AxisV2CredentialVault.CleanupPlan{
+        guard let selected=try store.load() else{throw AxisV2SelectionFailure.absent}
+        let evidence=try await verify(selected,check:{try store.load()==selected})
+        return try store.withCurrentSelection(selected){check in
+            try vault.cleanupPlan(evidence,targetGeneration:targetGeneration,selectionCheck:check)
+        }
+    }
+    func cleanup(_ plan:AxisV2CredentialVault.CleanupPlan,confirmed:Bool)async throws->AxisV2CleanupResult{
+        let consent=try AxisV2CredentialVault.CleanupConsent(plan:plan,confirmed:confirmed)
+        guard let selected=try store.load(),selected.locator==plan.current else{throw AxisV2SelectionFailure.conflict}
+        let evidence=try await verify(selected,check:{try store.load()==selected})
+        var localFinished=false
+        let result:AxisV2CleanupResult
+        do{
+            result=try store.withCurrentSelection(selected){check in
+                let value=try vault.executeCleanup(plan,consent:consent,evidence:evidence,selectionCheck:check)
+                localFinished=true;return value
+            }
+        }catch{
+            if localFinished{throw AxisV2CredentialFailure.deleteUnknown};throw error
+        }
+        // A local delete, even a verified absent slot, does not establish
+        // current remote liveness. Stop if status cannot be re-confirmed.
+        do{_ = try await verify(selected,check:{try store.load()==selected})}
+        catch{throw AxisV2CredentialFailure.deleteUnknown}
+        return result
+    }
+
+    final class RecoveryPlan {
+        let candidate:AxisV2SelectedLocator
+        fileprivate let id=UUID(),snapshot:AxisV2RecoverySnapshot,preparedEvidence:UUID
+        private var dispatched=false
+        fileprivate init(candidate:AxisV2SelectedLocator,snapshot:AxisV2RecoverySnapshot,evidence:AxisV2LiveGenerationEvidence){
+            self.candidate=candidate;self.snapshot=snapshot;preparedEvidence=evidence.id
+        }
+        fileprivate func take()->Bool{guard !dispatched else{return false};dispatched=true;return true}
+    }
+    func prepareRecovery()async throws->RecoveryPlan{
+        let snapshot=try store.inspectRecovery(),candidate:AxisV2SelectedLocator
+        if let stage=snapshot.staged{candidate=stage}
+        else if snapshot.initial != nil,let current=snapshot.selected{candidate=current}
+        else if let current=snapshot.selected{
+            // A stale pointer after vault add can only propose the exact
+            // latest known same-actor generation; current name is display
+            // metadata, never evidence of actor identity.
+            let next=try vault.recoveryCandidate(after:current.locator)
+            candidate=try AxisV2SelectedLocator(locator:next,name:current.name)
+        }else{throw AxisV2SelectionFailure.unknown}
+        let evidence=try await verify(candidate,check:{try store.inspectRecovery()==snapshot})
+        return RecoveryPlan(candidate:candidate,snapshot:snapshot,evidence:evidence)
+    }
+    func recover(_ plan:RecoveryPlan,confirmed:Bool)async throws->AxisV2SelectedLocator{
+        guard confirmed else{throw AxisV2CredentialFailure.consentDenied}
+        let selected=plan.candidate,snapshot=plan.snapshot
+        guard try store.inspectRecovery()==snapshot else{throw AxisV2SelectionFailure.unknown}
+        let fresh=try await verify(selected,check:{try store.inspectRecovery()==snapshot})
+        guard fresh.id != plan.preparedEvidence,plan.take() else{throw AxisV2SelectionFailure.unknown}
+        do{
+            try vault.withVerifiedRecovery(fresh,selectionCheck:{try store.inspectRecovery()==snapshot},
+                postSelectionCheck:{try store.load()==selected}){
+                    try store.recoverConfirmed(selected,snapshot:snapshot,evidence:fresh,clock:clock)
+                }
+        }catch{throw AxisV2SelectionFailure.unknown}
+        do{_ = try await verify(selected,check:{try store.load()==selected})}
+        catch{throw AxisV2SelectionFailure.unknown}
+        return selected
     }
 }
