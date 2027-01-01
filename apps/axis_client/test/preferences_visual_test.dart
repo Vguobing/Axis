@@ -175,6 +175,78 @@ void main() {
           }
         }
         await shot(page);
+        if (page == 'guide') {
+          final phone = find.text(
+            en ? 'Phone authorization & remote access' : '手机授权与异网连接',
+          );
+          expect(phone, findsOneWidget);
+          expect(
+            find.textContaining(en ? 'expires after 24 hours' : '有效期为 24 小时'),
+            findsOneWidget,
+          );
+          expect(
+            find.textContaining(en ? 'not enabled' : '异网远程连接尚未开放'),
+            findsOneWidget,
+          );
+          await tester.ensureVisible(phone);
+          await tester.pumpAndSettle();
+          await shot('guide-authorization');
+          final reconnect = find.text(
+            en ? 'Network interrupted after pairing' : '配对后网络中断',
+          );
+          expect(reconnect, findsOneWidget);
+          expect(
+            find.textContaining(
+              en ? 'Reconnect this authorization' : '重新连接（本次授权）',
+            ),
+            findsOneWidget,
+          );
+          if (mac) {
+            expect(
+              find.text(en ? 'Find a conversation' : '快速找到会话'),
+              findsOneWidget,
+            );
+            expect(
+              find.textContaining(
+                en
+                    ? 'Return opens the only matching conversation'
+                    : '只有一个匹配会话时可按回车直达',
+              ),
+              findsOneWidget,
+            );
+            final link = find.byKey(
+              const ValueKey('axis-settings-help-models'),
+            );
+            await tester.ensureVisible(link);
+            await tester.pumpAndSettle();
+            expect(link.hitTestable(), findsOneWidget);
+            expect(
+              find.textContaining(
+                en ? 'does not mean you are signed in' : '不代表已登录',
+              ),
+              findsOneWidget,
+            );
+            final handle = tester.ensureSemantics();
+            await tester.pump();
+            expect(tester.getSemantics(link).flagsCollection.isButton, isTrue);
+            handle.dispose();
+            await shot('guide-models');
+            await tester.tap(link);
+            await tester.pumpAndSettle();
+            expect(
+              find.byKey(const ValueKey('axis-model-services-content')),
+              findsOneWidget,
+            );
+            await tester.ensureVisible(nav);
+            await tester.tap(nav);
+            await tester.pumpAndSettle();
+          } else {
+            expect(
+              find.byKey(const ValueKey('axis-settings-help-models')),
+              findsNothing,
+            );
+          }
+        }
         if (page == 'about') {
           final update = find.widgetWithText(
             OutlinedButton,

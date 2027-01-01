@@ -1325,6 +1325,14 @@ class _AxisPreferencesState extends State<AxisPreferences> {
                     'Once connected, use bottom navigation to switch projects, conversations and approvals.',
                   ),
           ),
+          if (widget.isMac)
+            _guideItem(
+              tr('快速找到会话', 'Find a conversation'),
+              tr(
+                '按 Command+F 搜索项目或会话。只有一个匹配会话时可按回车直达；多个结果请自行选择。Esc 清除搜索。',
+                'Press Command+F to search projects or chats. Return opens the only matching conversation; choose manually when there are several. Esc clears search.',
+              ),
+            ),
           _guideItem(
             tr('项目与审批', 'Projects and approvals'),
             tr(
@@ -1344,9 +1352,23 @@ class _AxisPreferencesState extends State<AxisPreferences> {
                     'Closing the client leaves the host running. If disconnected, verify the host status first.',
                   )
                 : tr(
-                    '断开手机不会停止电脑端主机。已有授权时，先尝试恢复，不必重复配对。',
-                    'Disconnecting the phone leaves the host running. Try restoring saved authorization before pairing again.',
+                    '断开手机不会停止电脑端主机。已保存且未过期的授权可手动重新连接。',
+                    'Disconnecting the phone leaves the host running. A saved, unexpired authorization can reconnect manually.',
                   ),
+          ),
+          _guideItem(
+            tr('手机授权与异网连接', 'Phone authorization & remote access'),
+            tr(
+              '旧版手机授权（V1）有效期为 24 小时，过期不能续用。核对手机自动日期与时间，再在 Mac「手机与设备」发起新授权。异网远程连接尚未开放。',
+              'A legacy V1 authorization expires after 24 hours and cannot be renewed. Check automatic date and time on the phone, then start a new authorization in Mac Phone & devices. Access across different networks is not enabled.',
+            ),
+          ),
+          _guideItem(
+            tr('配对后网络中断', 'Network interrupted after pairing'),
+            tr(
+              'Mac 已接受配对且手机显示「重新连接（本次授权）」时，保持应用在前台，点击该按钮恢复，只读核实状态、不重复扫码。没有入口时查看提示。',
+              'If Mac accepted pairing and the phone offers “Reconnect this authorization”, keep the phone app open and tap it. This performs read-only status verification without scanning again. If absent, follow the notice.',
+            ),
           ),
           _guideItem(
             tr('未确认的请求', 'Unconfirmed requests'),
@@ -1370,10 +1392,28 @@ class _AxisPreferencesState extends State<AxisPreferences> {
           _guideItem(
             tr('当前能力', 'Current capabilities'),
             tr(
-              '当前消息由本机记录并返回固定回执；未接入真实 AI、命令或工程文件。审批仅写入明确批准的本地标记。',
-              'Messages are stored locally with scripted replies; no live AI, command or project file connection. Approvals only write explicitly approved local markers.',
+              '普通会话由本机记录并返回固定回执，真实 AI、命令或工程文件尚未接通。审批仅写入明确批准的本地标记。',
+              'Ordinary chats are stored locally with scripted replies; no live AI, command or project file connection. Approvals only write explicitly approved local markers.',
             ),
           ),
+          if (widget.isMac)
+            _guideItem(
+              tr('模型与账户', 'Models and accounts'),
+              tr(
+                '本机模型目录只表明发现了模型。DeepSeek 官方 API 即使显示可配置，也不代表已登录。账户与余额尚未核实；未知不等于零。',
+                'A local model catalogue only records discovery. Setup availability for the official DeepSeek API does not mean you are signed in. Account and balance are unconfirmed; unknown is not zero.',
+              ),
+            ),
+          if (_sections.contains(_SettingsSection.models))
+            ListTile(
+              key: const ValueKey('axis-settings-help-models'),
+              title: Text(tr('查看模型与服务', 'View models & services')),
+              subtitle: Text(
+                tr('仅查看当前已知状态', 'View only currently known status'),
+              ),
+              trailing: const Icon(Icons.chevron_right_rounded),
+              onTap: () => _selectSection(_SettingsSection.models),
+            ),
           if (widget.isMac)
             _guideItem(
               tr('终端', 'Terminal'),
