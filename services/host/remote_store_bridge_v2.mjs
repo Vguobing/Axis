@@ -3,7 +3,7 @@
 // explicit backup/migration on its trusted AxisStore and supply the same
 // frozen scope object for the lifetime of this certificate/listener.
 import { Fault } from './store.mjs';
-import { createDurableRemoteDeviceIdentityRegistry, createRemoteCredentialRenewalFixture, assertRemoteIdentitySchemaVersion, REMOTE_RENEWAL_FIXTURE_VERSION } from './remote_device_identity_registry.mjs';
+import { createDurableRemoteDeviceIdentityRegistry, createRemoteCredentialRenewalFixture, assertRemoteIdentitySchemaVersion, REMOTE_RENEWAL_FIXTURE_VERSION, remoteWorkspaceGuardSchemaPresent } from './remote_device_identity_registry.mjs';
 import { createRemoteTransport, certificateFingerprint, remoteRoute, parseRemoteHistoryPath } from './remote_transport.mjs';
 
 const FIELDS=['endpoint','tlsFingerprint','runtimeId','journalId'];
@@ -33,6 +33,9 @@ function knownFault(error){
 export function createRemoteStoreBridgeV2({store,key,certificate,getScope,allowTestLoopback=false,enableRenewalFixture=false}){
   if(typeof enableRenewalFixture!=='boolean'||(enableRenewalFixture&&allowTestLoopback!==true)||
      (store.db.prepare('PRAGMA user_version').get().user_version===REMOTE_RENEWAL_FIXTURE_VERSION)!==enableRenewalFixture)throw Error('renewal_fixture_only');
+  // A guarded internal journal must not be reachable through the legacy
+  // broad V2 business routes. No alternate listener or implicit downgrade.
+  if(enableRenewalFixture&&remoteWorkspaceGuardSchemaPresent(store.db))throw Error('workspace_guard_internal_only');
   const registry=createDurableRemoteDeviceIdentityRegistry(store,{allowTestLoopback});
   const renewal=enableRenewalFixture?createRemoteCredentialRenewalFixture(store,{allowTestLoopback}):null;
   const fingerprint=certificateFingerprint(certificate);
@@ -42,7 +45,8 @@ export function createRemoteStoreBridgeV2({store,key,certificate,getScope,allowT
     if(closed)return null;
     try{
       assertRemoteIdentitySchemaVersion(store.db);
-      if((store.db.prepare('PRAGMA user_version').get().user_version===REMOTE_RENEWAL_FIXTURE_VERSION)!==enableRenewalFixture)throw Error();
+      if((store.db.prepare('PRAGMA user_version').get().user_version===REMOTE_RENEWAL_FIXTURE_VERSION)!==enableRenewalFixture||
+        (enableRenewalFixture&&remoteWorkspaceGuardSchemaPresent(store.db)))throw Error();
     }catch{closeEnrollment();return null;}
     const candidate=getScope();
     if(!candidate||!Object.isFrozen(candidate)||Reflect.ownKeys(candidate).length!==FIELDS.length||

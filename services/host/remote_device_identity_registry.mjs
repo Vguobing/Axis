@@ -19,6 +19,18 @@ const CREATE=`CREATE TABLE axis_remote_device_identity_v2(
 // A distinct, explicit test-only migration barrier; versions 4-9 belong
 // to other fixture ledgers. Ordinary product startup cannot open version 10.
 export const REMOTE_RENEWAL_FIXTURE_VERSION=10;
+// Marker/table presence (including partial state) excludes the old generic
+// V2 route bridge from the new guarded internal journal. V10 still not public.
+export const REMOTE_WORKSPACE_GUARD_SCHEMA=Object.freeze({
+  marker:'remote_workspace_message_internal_v2',grant:'axis_remote_workspace_message_grant_v2',
+  burn:'axis_remote_workspace_message_burn_v2',receipt:'axis_remote_workspace_message_origin_v2'});
+export function remoteWorkspaceGuardSchemaPresent(db){
+  const {marker,grant,burn,receipt}=REMOTE_WORKSPACE_GUARD_SCHEMA;
+  return !!db.prepare('SELECT 1 FROM sqlite_schema WHERE name IN (?,?,?)').get(grant,burn,receipt)||
+    (!!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='axis_metadata' AND type='table'").get()&&
+     !!db.prepare('SELECT 1 FROM axis_metadata WHERE key=?').get(marker));
+}
+
 const GRANTS='axis_remote_renewal_grants_v1',CHALLENGES='axis_remote_renewal_challenges_v1',
   RENEW_MARKER='remote_credential_renewal_fixture_v1',CLOCK='remote_credential_renewal_clock_v1';
 const GRANT_CREATE=`CREATE TABLE axis_remote_renewal_grants_v1(
@@ -78,6 +90,61 @@ function prove(request){
     return fingerprint;
   }catch{fail('invalid_pair');}
 }
+// Shared exact V2 scope/identity evidence. The callers independently enforce
+// their authority, current transaction, clock, and operation-specific grant.
+function boundIdentityRow(db,actor,scope,keyFingerprint){
+  const row=db.prepare(`SELECT d.*,i.public_key,i.fingerprint,i.generation,i.credential_issued_at,m.value AS scope_digest
+    FROM devices d JOIN ${TABLE} i ON i.actor_id=d.id
+    JOIN axis_metadata m ON m.key='remote_scope:'||d.id WHERE d.id=?`).get(actor);
+  if(!row||row.role!=='approver'||row.revoked_at!==null||!actorId(row.id)||
+    (keyFingerprint!==null&&!equal(row.fingerprint,keyFingerprint))||!equal(row.scope_digest,digest(scope))||
+    !equal(row.fingerprint,installationFingerprint(row.public_key))||!safeTime(row.credential_issued_at)||
+    !safeTime(row.created_at)||row.created_at>row.credential_issued_at||row.expires_at!==row.credential_issued_at+CREDENTIAL_TTL||
+    !Number.isSafeInteger(row.generation)||row.generation<1)return null;
+  return row;
+}
+function advanceV10Clock(store,last){
+  const db=store.db;
+  assertRemoteIdentitySchemaVersion(db);
+  if(!db.isTransaction||db.prepare('PRAGMA user_version').get().user_version!==REMOTE_RENEWAL_FIXTURE_VERSION||
+    store.remoteCredentialRenewalFixture!==true)fail('clock_unavailable');
+  const at=store.clock(),persisted=Number(db.prepare('SELECT value FROM axis_metadata WHERE key=?').get(CLOCK).value);
+  const latest=db.prepare(`SELECT coalesce(max(credential_issued_at),0) n FROM ${TABLE}`).get().n;
+  if(!safeTime(at)||at<last||at<persisted||at<latest||
+    db.prepare('UPDATE axis_metadata SET value=? WHERE key=?').run(String(at),CLOCK).changes!==1)fail('clock_unavailable');
+  return at;
+}
+// Internal host boundary only: v10 exact clock/identity transaction helpers.
+// No listener, production admission, grant or write authority is conferred.
+export function createRemoteWorkspaceCredentialFenceV2(store,scope){
+  assertStore(store);verifySchemaAndRows(store);
+  if(store.remoteCredentialRenewalFixture!==true||store.db.prepare('PRAGMA user_version').get().user_version!==REMOTE_RENEWAL_FIXTURE_VERSION||
+    !exact(scope,SCOPE)||!Object.isFrozen(scope)||scope.runtimeId!==store.runtimeId||scope.journalId!==store.journalId||
+    !hex(scope.tlsFingerprint)||validateRemoteEndpoint(scope.endpoint)===null)fail('workspace_credential_scope_denied');
+  let last=-1,faulted=false;
+  const db=store.db;
+  function observe(){
+    if(faulted)fail('clock_unavailable');
+    try{return last=advanceV10Clock(store,last);}catch{faulted=true;fail('clock_unavailable');}
+  }
+  function read({actor,token},at){
+    if(faulted||!db.isTransaction||at!==last||Number(db.prepare('SELECT value FROM axis_metadata WHERE key=?').get(CLOCK)?.value)!==at)
+      fail('workspace_credential_scope_denied');
+    if(token!==undefined){
+      if(!bytes(token,32))return null;
+      const tokenRow=db.prepare('SELECT id FROM devices WHERE token_hash=?').get(hash(token));
+      if(!tokenRow||(actor!==undefined&&actor!==tokenRow.id))return null;
+      actor=tokenRow.id;
+    }
+    if(!actorId(actor))return null;
+    const current=boundIdentityRow(db,actor,scope,null);
+    if(!current||current.expires_at<=at||current.credential_issued_at>at||
+      (token!==undefined&&!equal(current.token_hash,hash(token))))return null;
+    return Object.freeze({actor:current.id,keyFingerprint:current.fingerprint,
+      generation:current.generation,credentialIssuedAt:current.credential_issued_at,expiresAt:current.expires_at});
+  }
+  return Object.freeze({observe,read,scopeDigest:digest(scope)});
+}
 const rowOut=r=>({id:r.id,name:r.name,role:r.role,createdAt:r.created_at,expiresAt:r.expires_at,revokedAt:r.revoked_at});
 function assertStore(store){
   if(!(store?.db instanceof DatabaseSync)||!hex(store.runtimeId)||!hex(store.journalId)||typeof store.clock!=='function'||
@@ -104,6 +171,7 @@ export function assertRemoteIdentitySchemaVersion(db){
   const renewDefs=[GRANTS,CHALLENGES].map(name=>db.prepare('SELECT type,sql FROM sqlite_schema WHERE name=?').get(name));
   const renewMarker=metadata?.type==='table'?db.prepare('SELECT value FROM axis_metadata WHERE key=?').get(RENEW_MARKER):undefined;
   const high=metadata?.type==='table'?db.prepare('SELECT value FROM axis_metadata WHERE key=?').get(CLOCK):undefined;
+  if(version!==REMOTE_RENEWAL_FIXTURE_VERSION&&remoteWorkspaceGuardSchemaPresent(db))fail('workspace_guard_internal_only');
   if(version===REMOTE_RENEWAL_FIXTURE_VERSION){
     if(renewMarker?.value!=='1'||renewDefs.some((d,i)=>d?.type!=='table'||d.sql!==[GRANT_CREATE,CHALLENGE_CREATE][i])||
       typeof high?.value!=='string'||String(Number(high.value))!==high.value||!safeTime(Number(high.value)))fail('invalid_renewal_schema');
@@ -300,14 +368,8 @@ export function createRemoteCredentialRenewalFixture(store,{allowTestLoopback=fa
   function checkScope(scope){if(closed||!scopeOK(scope))deny();}
   function checkedTime(){
     try{
-      assertRemoteIdentitySchemaVersion(db);
-      if(db.prepare('PRAGMA user_version').get().user_version!==REMOTE_RENEWAL_FIXTURE_VERSION)throw Error();
-      const at=store.clock(),persisted=Number(db.prepare('SELECT value FROM axis_metadata WHERE key=?').get(CLOCK).value);
-      const latest=db.prepare(`SELECT coalesce(max(credential_issued_at),0) n FROM ${TABLE}`).get().n;
-      if(closed||faulted||!safeTime(at)||at<last||at<persisted||at<latest)throw Error();
-      last=at;
-      if(db.prepare('UPDATE axis_metadata SET value=? WHERE key=?').run(String(at),CLOCK).changes!==1)throw Error();
-      return at;
+      if(closed||faulted)throw Error();
+      return last=advanceV10Clock(store,last);
     }catch{faulted=true;fail('clock_unavailable');}
   }
   // Commit the monotonic observation even when a logical authorization
@@ -323,14 +385,9 @@ export function createRemoteCredentialRenewalFixture(store,{allowTestLoopback=fa
     return result.value;
   }
   function binding(actor,scope,keyFingerprint){
-    const row=db.prepare(`SELECT d.*,i.public_key,i.fingerprint,i.generation,i.credential_issued_at,m.value AS scope_digest
-      FROM devices d JOIN ${TABLE} i ON i.actor_id=d.id
-      JOIN axis_metadata m ON m.key='remote_scope:'||d.id WHERE d.id=?`).get(actor);
-    if(!row||row.role!=='approver'||row.revoked_at!==null||!actorId(row.id)||
-      !equal(row.fingerprint,keyFingerprint)||!equal(row.scope_digest,digest(scope))||
-      !equal(row.fingerprint,installationFingerprint(row.public_key))||!safeTime(row.credential_issued_at)||
-      !safeTime(row.created_at)||row.created_at>row.credential_issued_at||row.expires_at!==row.credential_issued_at+CREDENTIAL_TTL||
-      !Number.isSafeInteger(row.generation)||row.generation<1)deny();
+    if(!hex(keyFingerprint))deny();
+    const row=boundIdentityRow(db,actor,scope,keyFingerprint);
+    if(!row)deny();
     return row;
   }
   const grantFor=actor=>db.prepare(`SELECT * FROM ${GRANTS} WHERE actor_id=?`).get(actor);

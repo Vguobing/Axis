@@ -124,8 +124,8 @@ export class AxisStore {
     try {const result=fn();this.db.exec('COMMIT');return result;}
     catch(err){this.db.exec('ROLLBACK');throw err;}
   }
-  event(kind,actor,actionId=null,detail=''){
-    this.db.prepare('INSERT INTO events(kind,action_id,actor,at,detail) VALUES(?,?,?,?,?)').run(kind,actionId,actor,this.clock(),detail);
+  event(kind,actor,actionId=null,detail='',at=this.clock()){
+    this.db.prepare('INSERT INTO events(kind,action_id,actor,at,detail) VALUES(?,?,?,?,?)').run(kind,actionId,actor,at,detail);
   }
   #remoteScopeDigest(scope){
     if(!scope||scope.runtimeId!==this.runtimeId||scope.journalId!==this.journalId||

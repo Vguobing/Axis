@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { chmodSync } from 'node:fs';
 import { Fault } from './store.mjs';
+import { REMOTE_RENEWAL_FIXTURE_VERSION, REMOTE_WORKSPACE_GUARD_SCHEMA } from './remote_device_identity_registry.mjs';
 const fail=(status,code,message)=>{throw new Fault(status,code,message);};
 const digest=s=>createHash('sha256').update(s).digest('hex');
 const text=(v,name,max=120,lines=false)=>{
@@ -9,6 +10,7 @@ const text=(v,name,max=120,lines=false)=>{
   return v.trim();
 };
 const key=v=>{if(typeof v!=='string'||!/^[a-zA-Z0-9_-]{16,128}$/.test(v))fail(400,'invalid_request_id','A stable requestId is required');return v;};
+export const WORKBENCH_SCRIPTED_REPLY='本地演练回执：已将你的消息保存到主机。此回复由固定程序生成，没有调用 AI。你可以通过「创建演练审批」体验下一步，或切换到另一个设备观察同一会话。';
 export class WorkbenchStore {
   constructor(core,path,oldVersion){
     this.core=core;this.db=core.db;
@@ -67,10 +69,13 @@ export class WorkbenchStore {
         return {...JSON.parse(prior.result),replayed:true};
       }
       const result=fn();
-      this.db.prepare('INSERT INTO workspace_requests(id,actor,kind,target,digest,result,created_at) VALUES(?,?,?,?,?,?,?)')
-        .run(requestId,actor.id,kind,target,h,JSON.stringify(result),this.core.clock());
+      this.#storeRequest(actor,requestId,kind,target,h,result,this.core.clock());
       return {...result,replayed:false};
     });
+  }
+  #storeRequest(actor,requestId,kind,target,h,result,at){
+    this.db.prepare('INSERT INTO workspace_requests(id,actor,kind,target,digest,result,created_at) VALUES(?,?,?,?,?,?,?)')
+      .run(requestId,actor.id,kind,target,h,JSON.stringify(result),at);
   }
   recovery(actor,{requestId,kind,target,digest:payloadDigest}){
     if(typeof requestId!=='string'||!/^[a-zA-Z0-9_-]{16,128}$/.test(requestId)||
@@ -118,14 +123,38 @@ export class WorkbenchStore {
   }
   send(actor,sid,{requestId,body}){
     body=text(body,'body',2000,true);
-    return this.once(actor,requestId,'message',sid,body,()=>{
-      this.exists(sid);
-      this.reserveMessageCapacity(sid,2);
-      const at=this.core.clock(),messageId=this.message(sid,'user',body,at);
-      const replyId=this.message(sid,'assistant','本地演练回执：已将你的消息保存到主机。此回复由固定程序生成，没有调用 AI。你可以通过「创建演练审批」体验下一步，或切换到另一个设备观察同一会话。',at);
-      this.core.event('workspace_message_recorded',actor.id,null,sid);
-      return {sessionId:sid,messageId,replyId};
-    });
+    return this.once(actor,requestId,'message',sid,body,()=>this.#recordMessage(actor,sid,body));
+  }
+  #recordMessage(actor,sid,body,fixedAt){
+    this.exists(sid);
+    this.reserveMessageCapacity(sid,2);
+    const at=fixedAt??this.core.clock(),messageId=this.message(sid,'user',body,at);
+    const replyId=this.message(sid,'assistant',WORKBENCH_SCRIPTED_REPLY,at);
+    this.core.event('workspace_message_recorded',actor.id,null,sid,fixedAt);
+    return {sessionId:sid,messageId,replyId};
+  }
+  // Internal guarded V2 caller owns the encompassing BEGIN IMMEDIATE and
+  // has already checked current token, scope, generation and session grant.
+  // Existing V1 send/once/recovery semantics are unchanged. Never replay
+  // this mutation; exact recovery is a distinct observation operation.
+  sendGuardedV2InTransaction(actor,sid,{requestId,body,digest:expectedDigest,at,scopeDigest,grantId,generation,projectId}){
+    if(!this.db.isTransaction||this.db.prepare('PRAGMA user_version').get().user_version!==REMOTE_RENEWAL_FIXTURE_VERSION||
+      this.core.remoteCredentialRenewalFixture!==true||!Number.isSafeInteger(at)||at<0||
+      actor?.role!=='approver')throw Error('guarded_message_denied');
+    key(requestId);body=text(body,'body',2000,true);
+    const h=digest(JSON.stringify(body));
+    const {burn,grant}=REMOTE_WORKSPACE_GUARD_SCHEMA;
+    const fenced=this.db.prepare(`SELECT 1 AS present FROM ${burn} b JOIN ${grant} g ON g.singleton=1
+      WHERE b.request_id=? AND b.actor_id=? AND b.session_id=? AND b.project_id=? AND b.origin_generation=? AND
+      b.origin_grant_id=? AND b.scope_digest=? AND b.digest=? AND b.created_at<=? AND
+      g.actor_id=b.actor_id AND g.session_id=b.session_id AND g.project_id=b.project_id AND g.generation=b.origin_generation AND
+      g.grant_id=b.origin_grant_id AND g.scope_digest=b.scope_digest AND g.revoked_at IS NULL AND g.expires_at>?`)
+      .get(requestId,actor.id,sid,projectId,generation,grantId,scopeDigest,h,at,at)?.present===1;
+    if(h!==expectedDigest||!fenced||this.db.prepare('SELECT 1 AS present FROM workspace_requests WHERE id=?').get(requestId))
+      throw Error('guarded_message_denied');
+    const result=this.#recordMessage(actor,sid,body,at);
+    this.#storeRequest(actor,requestId,'message',sid,h,result,at);
+    return result;
   }
   requestApproval(actor,sid,{requestId}){
     this.core.admin(actor);
