@@ -10,6 +10,7 @@ import 'axis_api.dart' show Json, newDecisionId, AxisHistoryPage, AxisApiError;
 import 'mutation_recovery.dart';
 import 'native_remote_wire.dart';
 import 'remote_credentials.dart';
+import 'remote_device_binding_page.dart';
 import 'remote_outbox.dart';
 import 'remote_session.dart';
 import 'workbench.dart';
@@ -54,6 +55,7 @@ class RemoteAxisHome extends StatefulWidget {
     this.onPreferences,
     this.sessionFactory = _nativeSession,
     this.credentialStore,
+    this.bindingNative = const NativeRemoteBinding(),
     this.outboxStore,
     this.pollInterval = const Duration(seconds: 3),
     this.now,
@@ -62,6 +64,7 @@ class RemoteAxisHome extends StatefulWidget {
   final VoidCallback? onPreferences;
   final RemoteSessionFactory sessionFactory;
   final RemoteCredentialsStore? credentialStore;
+  final RemoteBindingNative bindingNative;
   final RemoteOutboxStore? outboxStore;
   final Duration pollInterval;
   final int Function()? now;
@@ -82,6 +85,7 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
   final _name = TextEditingController(text: 'iPhone');
   bool _nameEdited = false, _restoreFeedback = false;
   bool _newDevice = false, _manualInvitation = false;
+  bool _bindingAvailable = false;
   late final RemoteCredentialsStore _credentials =
       widget.credentialStore ?? NativeRemoteCredentials(now: _clock);
   late final RemoteOutboxStore _outbox =
@@ -132,9 +136,33 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     unawaited(_loadModelLabel());
+    unawaited(_loadBindingAvailability());
     if (widget.pollInterval > Duration.zero) {
       _timer = Timer.periodic(widget.pollInterval, (_) => _startPoll());
     }
+  }
+
+  Future<void> _loadBindingAvailability() async {
+    try {
+      final enabled = await widget.bindingNative.available();
+      if (mounted) setState(() => _bindingAvailable = enabled);
+    } catch (_) {
+      /* no profile/feature: keep existing V1 journey */
+    }
+  }
+
+  Future<void> _openDeviceBinding() async {
+    if (!_bindingAvailable || _busy || _connected) return;
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => RemoteDeviceBindingPage(
+          english: widget.english,
+          native: widget.bindingNative,
+          initialName: _name.text,
+          now: _clock,
+        ),
+      ),
+    );
   }
 
   Future<void> _loadModelLabel() async {
@@ -1937,6 +1965,15 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
               ),
               style: theme.textTheme.bodySmall,
             ),
+            if (_bindingAvailable) ...[
+              const SizedBox(height: 14),
+              FilledButton.tonalIcon(
+                key: const ValueKey('remote-durable-binding'),
+                onPressed: _busy ? null : _openDeviceBinding,
+                icon: const Icon(Icons.verified_user_outlined),
+                label: Text(tr('长期设备授权', 'Durable device authorization')),
+              ),
+            ],
             const SizedBox(height: 14),
             _connectionJourneys(),
             if (_notice.isNotEmpty) ...[
