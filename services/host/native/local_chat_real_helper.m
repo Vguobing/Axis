@@ -118,6 +118,19 @@ static void guided_marker(const char *fixed){puts(fixed);fflush(stdout);}
 - (void)applicationDidBecomeActive:(NSNotification*)note {(void)note;[self emitWindowEvidence];}
 - (void)windowWillClose:(NSNotification*)note {(void)note;guided_marker("AXIS_GUIDED_WINDOW_CLOSED");}
 - (void)failed:(NSString*)reason {if(_terminal)return;_terminal=true;atomic_store(&_gate.revoked,true);atomic_store(&_gate.current,false);[self clearReview];[self go:AXIS_GUIDE_TERMINAL status:reason];self.stageTitle.stringValue=@"本次未完成，请勿重试";guided_marker("AXIS_GUIDED_STOPPED_UNCONFIRMED");}
+- (void)failedCode:(const char*)code reason:(NSString*)reason {if(_terminal)return;guided_marker(code);[self failed:reason];}
+- (BOOL)resourceGate:(NSString*)phase {
+    uint64_t total=0,available=0;bool observed=runtime_memory&&runtime_memory(&total,&available);
+    enum axis_guided_memory_state state=axis_guided_memory_classify(observed,total,available,AXIS_REQUIRED_AVAILABLE);
+    if(state==AXIS_GUIDE_MEMORY_READY&&axis_memory_gate(total,available))return YES;
+    if(state==AXIS_GUIDE_MEMORY_INSUFFICIENT){
+        // Only coarse, fixed numeric resource evidence, never path/FD/weight.
+        printf("AXIS_GUIDED_MEMORY_AVAILABLE_MIB=%llu REQUIRED_MIB=%llu\n",(unsigned long long)(available/(1024*1024)),(unsigned long long)((AXIS_REQUIRED_AVAILABLE+1024*1024-1)/(1024*1024)));fflush(stdout);
+        NSString *message=[NSString stringWithFormat:@"当前系统可用内存约 %.2f GiB，本次需要至少 %.2f GiB。%@请关闭暂时不用的大程序，等测试负责人重新核验后安排；本次已停止，不会自动重试。",(double)available/(double)AXIS_GIB,(double)AXIS_REQUIRED_AVAILABLE/(double)AXIS_GIB,phase];
+        [self failedCode:"AXIS_GUIDED_FAIL_MEMORY_LOW" reason:message];
+    }else [self failedCode:"AXIS_GUIDED_FAIL_MEMORY_UNAVAILABLE" reason:[NSString stringWithFormat:@"无法确认本机可用内存。%@请等待负责人核验；本次不会自动重试。",phase]];
+    return NO;
+}
 - (void)closeSelection {
     if(_modelFD>=0){close(_modelFD);_modelFD=-1;}
     if(self.securityScope){[self.selection stopAccessingSecurityScopedResource];self.securityScope=NO;}self.selection=nil;
@@ -165,25 +178,47 @@ static void guided_marker(const char *fixed){puts(fixed);fflush(stdout);}
             if(!denied){[self failed:@"本机隔离检查没有通过，已停止。没有读取模型。"] ;return;}
             guided_marker("AXIS_GUIDED_NEGATIVE_PROBES_PASSED");
             if(!runtime){[self failed:@"固定本机运行库没有通过核对，已停止。没有读取模型。"] ;return;}
-            self->_probed=true;guided_marker("AXIS_GUIDED_MODEL_CHOICE_READY");
+            self->_probed=true;if(![self resourceGate:@"尚未选择文件，也没有读取模型或派发请求。"] )return;guided_marker("AXIS_GUIDED_RESOURCE_READY");guided_marker("AXIS_GUIDED_MODEL_CHOICE_READY");
             [self go:AXIS_GUIDE_CHOOSE status:@"程序已确认系统拒绝五项隔离探测。外部检查由测试负责人核对。请亲自点击下方按钮，在下载目录找到并选择这个文件。"];
         });
     });
 }
 - (void)chooseOnce:(id)sender {
     (void)sender;if(_stage!=AXIS_GUIDE_CHOOSE||!_trust||!_probed||_terminal||_choosing||_selected||_attempted)return;
+    if(![self resourceGate:@"尚未打开文件选择器，也没有读取模型或派发请求。"] )return;
     _choosing=true;if(![self go:AXIS_GUIDE_PICKER status:@"请本人在文件选择器中选择下方固定模型文件；工具不会代你选择。"] )return;
     NSOpenPanel *panel=NSOpenPanel.openPanel;panel.canChooseFiles=YES;panel.canChooseDirectories=NO;panel.allowsMultipleSelection=NO;panel.resolvesAliases=NO;panel.prompt=@"选择模型";panel.message=@"请亲自选择这个文件：" @AXIS_MODEL_FILENAME;
     struct passwd *owner=getpwuid(getuid());if(owner&&owner->pw_dir){NSString *home=[NSString stringWithUTF8String:owner->pw_dir];if(home&&[home hasPrefix:@"/Users/"]&&![home containsString:@"/Library/Containers/"])panel.directoryURL=[NSURL fileURLWithPath:[home stringByAppendingPathComponent:@"Downloads"] isDirectory:YES];}
     guided_marker("AXIS_GUIDED_PICKER_PRESENTED");
     [panel beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response){
-        if(response!=NSModalResponseOK||panel.URLs.count!=1||self->_terminal){[self failed:@"未选定固定权重，停止。"];return;}
-        NSURL *u=panel.URL;if(!u.isFileURL||![u.lastPathComponent isEqualToString:@AXIS_MODEL_FILENAME]){[self failed:@"不符合固定模型名，不读取。"];return;}
-        self.selection=u;self.securityScope=[u startAccessingSecurityScopedResource];int fd=open(u.fileSystemRepresentation,O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC);struct stat s;
-        if(fd<0||fstat(fd,&s)||!axis_model_shape(&s)||s.st_uid!=getuid()||flock(fd,LOCK_SH|LOCK_NB)||!memory_ok()||!verify_self(&self->_manifest,false)){if(fd>=0)close(fd);[self closeSelection];[self failed:@"文件身份/资源/签名未确认，不读取模型。"];return;}
-        self->_modelFD=fd;self->_modelStat=s;self->_hashing=true;[self go:AXIS_GUIDE_FILE_CHECK status:@"正在只读核验文件身份和摘要。请等待，不需要点击其他按钮；此时尚未推理。"] ;signal(SIGALRM,SIG_DFL);alarm(60);
-        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0),^{bool ok=runtime_hash&&runtime_hash(fd,&s)&&memory_ok();dispatch_async(dispatch_get_main_queue(),^{alarm(0);self->_hashing=false;
-            if(!ok||self->_terminal){[self closeSelection];[self failed:@"权重摘要或资源未确认，没有推理。"];return;}
+        if(self->_terminal)return;
+        if(response!=NSModalResponseOK){[self failedCode:"AXIS_GUIDED_FAIL_PICKER_CANCELLED" reason:@"没有完成模型文件选择，本次已停止，没有读取模型或派发请求。请等待负责人安排。"] ;return;}
+        if(panel.URLs.count!=1){[self failedCode:"AXIS_GUIDED_FAIL_PICKER_SELECTION" reason:@"没有选定唯一一个模型文件，本次已停止，没有读取模型。"] ;return;}
+        NSURL *u=panel.URL;if(!u.isFileURL||![u.lastPathComponent isEqualToString:@AXIS_MODEL_FILENAME]){[self failedCode:"AXIS_GUIDED_FAIL_FILE_NAME" reason:@"选中的文件名不符合本次固定模型，不会读取。请等待负责人安排。"] ;return;}
+        // Memory may change while the user is selecting. Still no file open.
+        if(![self resourceGate:@"你已选择文件，但尚未打开或读取模型权重，也没有派发请求。"] )return;
+        if(!verify_self(&self->_manifest,false)||!verify_runtime_graph(&self->_manifest,NULL,&runtime_identity)){[self failedCode:"AXIS_GUIDED_FAIL_SIGNATURE" reason:@"独立程序签名或固定运行库未通过核对，没有打开或读取模型。"] ;return;}
+        self.selection=u;self.securityScope=[u startAccessingSecurityScopedResource];
+        int fd=open(u.fileSystemRepresentation,O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC);int openError=errno;struct stat s;
+        if(fd<0){[self closeSelection];if(openError==EPERM||openError==EACCES)[self failedCode:"AXIS_GUIDED_FAIL_FD_ACCESS" reason:@"系统未授予这个文件的只读访问权限，未读取文件。本次已停止；不需要扩大磁盘权限。"];
+            else if(openError==ELOOP)[self failedCode:"AXIS_GUIDED_FAIL_FD_LINK" reason:@"所选路径是链接或无法安全打开，未读取模型。本次已停止。"];
+            else [self failedCode:"AXIS_GUIDED_FAIL_FD_OPEN" reason:@"无法只读打开所选文件，没有读取模型。本次已停止。"] ;return;}
+        // Store only this explicitly selected FD so every failure closes it.
+        self->_modelFD=fd;
+        if(fstat(fd,&s)){[self closeSelection];[self failedCode:"AXIS_GUIDED_FAIL_FD_STAT" reason:@"无法确认已选文件身份，未读取模型。"] ;return;}
+        if(!S_ISREG(s.st_mode)){[self closeSelection];[self failedCode:"AXIS_GUIDED_FAIL_FD_NOT_REGULAR" reason:@"所选对象不是普通模型文件，未读取。"] ;return;}
+        if(s.st_nlink!=1){[self closeSelection];[self failedCode:"AXIS_GUIDED_FAIL_FD_HARDLINK" reason:@"模型文件链接身份不符合独立验证要求，未读取。"] ;return;}
+        if(s.st_size<0||(uint64_t)s.st_size!=AXIS_MODEL_BYTES||!axis_model_shape(&s)){[self closeSelection];[self failedCode:"AXIS_GUIDED_FAIL_FD_SIZE" reason:@"模型文件大小与本次固定权重不一致，未读取。"] ;return;}
+        if(s.st_uid!=getuid()){[self closeSelection];[self failedCode:"AXIS_GUIDED_FAIL_FD_OWNER" reason:@"所选文件不是当前用户拥有的普通文件，未读取模型。"] ;return;}
+        int mode=fcntl(fd,F_GETFL);if(mode<0||(mode&O_ACCMODE)!=O_RDONLY){[self closeSelection];[self failedCode:"AXIS_GUIDED_FAIL_FD_READONLY" reason:@"无法证明文件描述符严格只读，未读取模型。"] ;return;}
+        if(flock(fd,LOCK_SH|LOCK_NB)){[self closeSelection];[self failedCode:"AXIS_GUIDED_FAIL_FD_LOCK" reason:@"无法取得模型文件的只读共享锁，可能正被占用；没有读取模型。"] ;return;}
+        if(![self resourceGate:@"已核对文件身份，尚未读取模型权重或派发请求。"]){[self closeSelection];return;}
+        if(!verify_self(&self->_manifest,false)||!verify_runtime_graph(&self->_manifest,NULL,&runtime_identity)){[self closeSelection];[self failedCode:"AXIS_GUIDED_FAIL_SIGNATURE" reason:@"独立程序签名或固定运行库未通过最终核对，未读取模型。"] ;return;}
+        self->_modelStat=s;self->_hashing=true;[self go:AXIS_GUIDE_FILE_CHECK status:@"正在只读核验文件身份和摘要。请等待，不需要点击其他按钮；此时尚未推理。"] ;signal(SIGALRM,SIG_DFL);alarm(60);
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0),^{bool digestOK=runtime_hash&&runtime_hash(fd,&s);dispatch_async(dispatch_get_main_queue(),^{alarm(0);self->_hashing=false;
+            if(self->_terminal){[self closeSelection];return;}
+            if(!digestOK){[self closeSelection];[self failedCode:"AXIS_GUIDED_FAIL_FIXED_DIGEST" reason:@"无法确认所选模型的完整固定摘要或只读身份；没有运行推理。"] ;return;}
+            if(![self resourceGate:@"已完成只读文件核对，但尚未推理或派发请求。"]){[self closeSelection];return;}
             self->_selected=true;[self clearReview];guided_marker("AXIS_GUIDED_FIXED_FILE_VERIFIED");[self go:AXIS_GUIDE_REVIEW status:@"模型文件已核对。请看清下方问题，可以修改；确认不含私密内容后，亲自勾选并点击运行。只在本机运行，不联网。"] ;});});
     }];
 }
@@ -207,9 +242,12 @@ static void guided_marker(const char *fixed){puts(fixed);fflush(stdout);}
 - (void)runOnce:(id)sender {
     (void)sender;if(_stage!=AXIS_GUIDE_REVIEW||!_trust||!_probed||!_selected||_hashing||_terminal||_attempted||_modelFD<0||self.confirmButton.state!=NSControlStateValueOn)return;
     _attempted=true;[self lockUI];NSData *bytes=review_prompt(self.editor.string);
-    if([self.editor hasMarkedText]||!axis_guided_prompt_in_scope(bytes.bytes,bytes.length)||!axis_real_review_match(_reviewedPrompt,_reviewedBytes,_reviewedDigest,bytes.bytes,bytes.length)||!memory_ok()||!verify_runtime_graph(&_manifest,NULL,&runtime_identity)||!axis_proxy_environment_empty()){
-        [self closeSelection];[self failed:@"完整原文、资源或签名未确认，未派发。"];return;}
-    _promptBytes=_reviewedBytes;memcpy(_prompt,_reviewedPrompt,_promptBytes);memcpy(_inputDigest,_reviewedDigest,65);[self clearReview];_wireQueue=dispatch_queue_create("com.axis.local.chatRealPreview.guided.helper.once",DISPATCH_QUEUE_SERIAL);
+    if([self.editor hasMarkedText]||!axis_guided_prompt_in_scope(bytes.bytes,bytes.length)||!axis_real_review_match(_reviewedPrompt,_reviewedBytes,_reviewedDigest,bytes.bytes,bytes.length)){
+        [self closeSelection];[self failedCode:"AXIS_GUIDED_FAIL_REVIEW" reason:@"原文与本人已确认的固定问题不一致，没有派发。"] ;return;}
+    if(![self resourceGate:@"本次已确认原文，但尚未派发或推理。"]){[self closeSelection];return;}
+    if(!verify_runtime_graph(&_manifest,NULL,&runtime_identity)||!axis_proxy_environment_empty()){
+        [self closeSelection];[self failedCode:"AXIS_GUIDED_FAIL_SIGNATURE" reason:@"签名、固定运行库或环境未确认，没有派发。"] ;return;}
+    _promptBytes=_reviewedBytes;memcpy(_prompt,_reviewedPrompt,_promptBytes);memcpy(_inputDigest,_reviewedDigest,65);[self clearReview];_wireQueue=dispatch_queue_create("com.axis.local.chatRealPreview.guided.resource.helper.once",DISPATCH_QUEUE_SERIAL);
     _connection=xpc_connection_create(REAL_RECEIVER,_wireQueue);if(!_connection||!arm_fixture(_connection,&_manifest,false)){[self closeSelection];[self failed:@"真实 receiver 未认证，不派发。"];if(_connection)xpc_connection_cancel(_connection);return;}
     uint64_t now=axis_real_monotonic_ns();if(!now||now>UINT64_MAX-145*NSEC_PER_SEC){[self failed:@"单调时钟未确认。"];xpc_connection_cancel(_connection);[self closeSelection];return;}
     _wireDeadline=now+145*NSEC_PER_SEC;[self go:AXIS_GUIDE_RUNNING status:@"已确认原文，正在等待本机执行。只在完整结果确认后显示答案；请勿再次运行。"] ;guided_marker("AXIS_GUIDED_RUN_REQUESTED");

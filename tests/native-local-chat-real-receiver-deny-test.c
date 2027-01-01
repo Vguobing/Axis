@@ -14,6 +14,10 @@ extern int32_t axis_real_ledger_settle(const void *,const char *,void *,const un
 int main(void){
     // Presentation-only wizard: no skipped screen, restart, or multiple
     // primary action controls; review is a separate state from execution.
+    const uint64_t required=UINT64_C(4249496448),ram=UINT64_C(17179869184);
+    assert(axis_guided_memory_classify(true,ram,UINT64_C(2715205632),required)==AXIS_GUIDE_MEMORY_INSUFFICIENT);
+    assert(axis_guided_memory_classify(true,ram,required-1,required)==AXIS_GUIDE_MEMORY_INSUFFICIENT&&axis_guided_memory_classify(true,ram,required,required)==AXIS_GUIDE_MEMORY_READY);
+    assert(axis_guided_memory_classify(false,ram,required,required)==AXIS_GUIDE_MEMORY_UNKNOWN&&axis_guided_memory_classify(true,ram,ram+1,required)==AXIS_GUIDE_MEMORY_UNKNOWN);
     enum axis_guided_stage sequence[]={AXIS_GUIDE_SECURITY,AXIS_GUIDE_SECURITY_CHECK,AXIS_GUIDE_CHOOSE,AXIS_GUIDE_PICKER,AXIS_GUIDE_FILE_CHECK,AXIS_GUIDE_REVIEW,AXIS_GUIDE_RUNNING,AXIS_GUIDE_TERMINAL};
     for(size_t i=0;i<sizeof(sequence)/sizeof(sequence[0]);i++){
         struct axis_guided_controls controls=axis_guided_controls_for(sequence[i]);assert((int)controls.probe+(int)controls.choose+(int)controls.run<=1);
@@ -48,5 +52,5 @@ int main(void){
     xpc_object_t outsideMessage=axis_real_begin(&m,outside,sizeof(outside)-1,outsideDigest);assert(!axis_real_begin_valid(outsideMessage,&m,&p,&n,&input));
     xpc_dictionary_set_string(message,"model",m.digest);assert(!axis_real_begin_valid(message,&m,&p,&n,&input));
     message=axis_real_begin(&m,prompt,sizeof(prompt)-1,digest);xpc_dictionary_set_string(message,"extra","fake");assert(!axis_real_begin_valid(message,&m,&p,&n,&input));
-    puts("PASS real linked receiver rejects absent/forged admission before ledger; exact typed wire is not authority; strict monotonic deadline equality/late/zero rejected; fixed seal parsing, exact reviewed UTF8 and guided legal transition/one-primary/refusal passed");
+    puts("PASS real linked receiver rejects absent/forged admission before ledger; exact typed wire is not authority; strict monotonic deadline equality/late/zero rejected; fixed seal parsing, exact reviewed UTF8 and guided legal transition/one-primary and unchanged memory threshold/classification/refusal passed");
 }

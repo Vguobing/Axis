@@ -7,7 +7,7 @@ pub=0000000000000000000000000000000000000000000000000000000000000000
 if [[ $# == 2 && $1 == --public-key-hex && $2 =~ ^[0-9a-f]{64}$ ]]; then pub="$2"; elif [[ $# != 0 ]]; then echo 'usage: build-native-local-chat-real-preview.sh [--public-key-hex PUBLIC_PUBLISHER_KEY]' >&2; exit 64; fi
 [[ $(uname -m) == arm64 ]] || { echo 'Fixed M1 baseline runtime currently requires arm64' >&2; exit 65; }
 qa=$(mktemp -d /tmp/axis-native-real-chat-build.XXXXXX);trap 'rc=$?; if [[ $rc != 0 ]]; then rm -rf "$qa"; fi' EXIT
-chmod 700 "$qa";app="$qa/AxisLocalChatGuidedPreview.app";service="$app/Contents/XPCServices/com.axis.local.chatRealPreview.guided.receiver.xpc"
+chmod 700 "$qa";app="$qa/AxisLocalChatGuidedResourcePreview.app";service="$app/Contents/XPCServices/com.axis.local.chatRealPreview.guided.resource.receiver.xpc"
 frameworks="$app/Contents/Frameworks";plugin="$app/Contents/Resources/CPU/libggml-cpu-apple_m1.so"
 mkdir -p "$app/Contents/MacOS" "$service/Contents/MacOS" "$frameworks" "$(dirname "$plugin")"
 llama=/opt/homebrew/Cellar/llama.cpp/1.0.0;ggml=/opt/homebrew/opt/ggml;omp=/opt/homebrew/opt/libomp;base=services/host/native
@@ -40,20 +40,20 @@ swift=(-warnings-as-errors -target "arm64-apple-macos$minos" -parse-as-library -
 # hardened/manifest/resource gate and isolation checks; no llama pre-main.
 xcrun clang -dynamiclib "-mmacosx-version-min=$minos" "$qa/inference.o" "$qa/model.o" "$qa/contract.o" -framework Foundation -framework Security -framework CoreFoundation "$frameworks/libllama.1.dylib" "$frameworks/libggml.1.dylib" "$frameworks/libggml-base.1.dylib" -Wl,-install_name,@rpath/libAxisLocalLightInference.dylib -o "$frameworks/libAxisLocalLightInference.dylib"
 /usr/bin/install_name_tool -change @rpath/libllama.1.dylib @loader_path/libllama.1.dylib -change @rpath/libggml.1.dylib @loader_path/libggml.1.dylib -change @rpath/libggml-base.1.dylib @loader_path/libggml-base.1.dylib "$frameworks/libAxisLocalLightInference.dylib" 2>/dev/null
-xcrun swiftc "${swift[@]}" "$base/AxisLocalChatXPCManifest.swift" "$qa/helper.o" "$qa/contract.o" -framework AppKit -framework Foundation -framework Security -framework CoreFoundation -o "$app/Contents/MacOS/AxisLocalChatGuidedPreview"
+xcrun swiftc "${swift[@]}" "$base/AxisLocalChatXPCManifest.swift" "$qa/helper.o" "$qa/contract.o" -framework AppKit -framework Foundation -framework Security -framework CoreFoundation -o "$app/Contents/MacOS/AxisLocalChatGuidedResourcePreview"
 xcrun swiftc "${swift[@]}" "$base/AxisLocalChatXPCManifest.swift" "$base/AxisLocalChatRealReceiverLedger.swift" "$qa/receiver.o" "$qa/contract.o" -framework Foundation -framework Security -framework CoreFoundation -o "$service/Contents/MacOS/receiver"
 python3 - "$app" "$service" "$qa" <<'PY'
 import plistlib,sys,pathlib
 app,service,root=map(pathlib.Path,sys.argv[1:])
-for p,values in ((app,dict(CFBundleIdentifier='com.axis.local.chatRealPreview.guided',CFBundleExecutable='AxisLocalChatGuidedPreview',CFBundlePackageType='APPL',CFBundleName='天枢模型验证',CFBundleDisplayName='天枢 · 模型验证')),(service,dict(CFBundleIdentifier='com.axis.local.chatRealPreview.guided.receiver',CFBundleExecutable='receiver',CFBundlePackageType='XPC!',CFBundleName='天枢独立验证接收器',XPCService=dict(ServiceType='Application')))):
+for p,values in ((app,dict(CFBundleIdentifier='com.axis.local.chatRealPreview.guided.resource',CFBundleExecutable='AxisLocalChatGuidedResourcePreview',CFBundlePackageType='APPL',CFBundleName='天枢模型验证',CFBundleDisplayName='天枢 · 模型验证')),(service,dict(CFBundleIdentifier='com.axis.local.chatRealPreview.guided.resource.receiver',CFBundleExecutable='receiver',CFBundlePackageType='XPC!',CFBundleName='天枢独立验证接收器',XPCService=dict(ServiceType='Application')))):
     values.update(CFBundleVersion='1',CFBundleShortVersionString='1.0',LSMinimumSystemVersion='27.2');(p/'Contents/Info.plist').write_bytes(plistlib.dumps(values))
 (root/'helper.entitlements').write_bytes(plistlib.dumps({'com.apple.security.app-sandbox':True,'com.apple.security.files.user-selected.read-only':True}))
 (root/'receiver.entitlements').write_bytes(plistlib.dumps({'com.apple.security.app-sandbox':True}))
 PY
 /usr/bin/plutil -lint "$app/Contents/Info.plist" "$service/Contents/Info.plist" "$qa/helper.entitlements" "$qa/receiver.entitlements" >&2
-for f in "$app/Contents/MacOS/AxisLocalChatGuidedPreview" "$service/Contents/MacOS/receiver" "$frameworks/"*.dylib "$plugin"; do
+for f in "$app/Contents/MacOS/AxisLocalChatGuidedResourcePreview" "$service/Contents/MacOS/receiver" "$frameworks/"*.dylib "$plugin"; do
   deps=$(/usr/bin/otool -L "$f" | awk 'NR>1{print $1}')
-  case "$f" in "$app/Contents/MacOS/AxisLocalChatGuidedPreview"|"$service/Contents/MacOS/receiver")
+  case "$f" in "$app/Contents/MacOS/AxisLocalChatGuidedResourcePreview"|"$service/Contents/MacOS/receiver")
     if grep -qvE '^(/usr/lib/|/System/Library/)' <<<"$deps"; then echo 'Thin executable loads a non-system dependency before trust gate' >&2; exit 1; fi;;
     *) if grep -qvE '^(/usr/lib/|/System/Library/|@rpath/lib(AxisLocalLightInference|llama\.1|ggml\.1|ggml-base\.1|omp)\.dylib$|@loader_path/(\.\./\.\./Frameworks/)?lib(llama\.1|ggml\.1|ggml-base\.1|omp)\.dylib$)' <<<"$deps"; then echo 'Unapproved staged dependency' >&2; exit 1; fi;;
   esac
