@@ -47,6 +47,7 @@ MODULES = tuple(sorted((
     "remote_pairing.mjs","remote_control.mjs","remote_certificate.mjs","remote_listener.mjs",
     "remote_store_bridge.mjs","remote_store_bridge_v2.mjs","remote_device_identity_registry.mjs",
     "remote_device_list_v2.mjs","remote_device_identity_contract.mjs","remote_transport.mjs",
+    "remote_workspace_guard_schema.mjs",
 )))
 METADATA = ("services/host/package.json","apps/axis_client/pubspec.yaml","scripts/package-host-helper.sh")
 GIT = "/usr/bin/git"
@@ -257,6 +258,7 @@ def git_snapshot(commit,env,repo=ROOT):
     return files
 
 def validate_source(files):
+    require(set(files)==(set("services/host/"+name for name in MODULES)|set(METADATA)),"source closure inventory mismatch")
     def unique(pairs):
         out={}
         for key,value in pairs:

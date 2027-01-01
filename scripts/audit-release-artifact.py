@@ -34,7 +34,8 @@ MODULES = tuple(sorted(('host-manager.mjs','lifecycle.mjs','server.mjs','store.m
     'local_model_inventory_admin.mjs','native_model_qa_admin.mjs','provider_account_admin.mjs',
     'remote_pairing.mjs','remote_control.mjs','remote_certificate.mjs','remote_listener.mjs',
     'remote_store_bridge.mjs','remote_store_bridge_v2.mjs','remote_device_identity_registry.mjs',
-    'remote_device_list_v2.mjs','remote_device_identity_contract.mjs','remote_transport.mjs')))
+    'remote_device_list_v2.mjs','remote_device_identity_contract.mjs','remote_transport.mjs',
+    'remote_workspace_guard_schema.mjs')))
 NODE_LIBS = ('/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation',
              '/System/Library/Frameworks/Security.framework/Versions/A/Security',
              '/usr/lib/libc++.1.dylib','/usr/lib/libSystem.B.dylib')

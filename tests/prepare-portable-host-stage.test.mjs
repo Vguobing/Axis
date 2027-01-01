@@ -101,7 +101,16 @@ with tempfile.TemporaryDirectory() as tmp:
  assert len(commit)==40
  files=m["git_snapshot"](commit,env,repo=repo)
  version=m["validate_source"](files);assert version.startswith("0.0.")
- assert len(m["MODULES"])==21 and "provider_recovery_runtime_fixture.mjs" not in m["MODULES"]
+ assert len(m["MODULES"])==22 and "remote_workspace_guard_schema.mjs" in m["MODULES"]
+ assert not set(m["MODULES"]).intersection({"provider_recovery_runtime_fixture.mjs","remote_workspace_migration_v11.mjs","remote_workspace_schema_v11.mjs","remote_workspace_message_v2.mjs","ordinary_schema_evidence.mjs","portable_runtime_admission.mjs"})
+ changed=dict(files);changed.pop("services/host/remote_workspace_guard_schema.mjs")
+ try:m["validate_source"](changed)
+ except m["StageError"] as e:assert str(e)=="source closure inventory mismatch"
+ else:raise AssertionError("missing ordinary dependency accepted")
+ changed=dict(files);changed["services/host/remote_workspace_schema_v11.mjs"]=b"fixture-only"
+ try:m["validate_source"](changed)
+ except m["StageError"] as e:assert str(e)=="source closure inventory mismatch"
+ else:raise AssertionError("unreachable schema migration admitted to ordinary closure")
  bytes_=b"same size bytes";oid=hashlib.sha1(b"blob "+str(len(bytes_)).encode()+b"\\0"+bytes_).hexdigest().encode()
  assert m["git_blob_matches"](bytes_,oid)
  assert not m["git_blob_matches"](b"same size Bytes",oid)

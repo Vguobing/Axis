@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Synthetic filesystem/metadata tests; no actual device, runtime or accounts."""
 import importlib.util
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -95,6 +96,25 @@ class Tests(unittest.TestCase):
         self.assertEqual(A.check_portable_manifest(raw,self.e)['node-version'],A.NODE_VERSION)
         for broken in (raw.replace(b'Contents/MacOS/AxisNode',b'/usr/local/node'),raw.replace(b'a'*40,b'd'*40),raw+b'team=extra\n',raw.replace(b'A123456789',b'Z987654321')):
             with self.assertRaises(A.Invalid):A.check_portable_manifest(broken,self.e)
+    def test_host_closure_requires_guard_module_and_rejects_extra_schema_migration(self):
+        prefix='Contents/Resources/host/'
+        rows=[]
+        for name in A.MODULES:
+            data=('synthetic module: '+name).encode()
+            self.write(prefix+name,data)
+            rows.append({'path':prefix+name,'length':len(data),'sha256':hashlib.sha256(data).hexdigest()})
+        raw=lambda:json.dumps({'format':'axis-host-source-closure-v1','sourceRevision':self.e['revision'],
+            'hostVersion':self.e['version'],'architecture':'arm64','minOS':'13.5','files':rows}).encode()
+        helper=A.Bundle(self.app)
+        A.check_closure(raw(),self.e,helper)
+        extra=self.write(prefix+'remote_workspace_migration_v11.mjs',b'fixture-only')
+        with self.assertRaises(A.Invalid):A.check_closure(raw(),self.e,helper)
+        extra.unlink()
+        missing=self.app/(prefix+'remote_workspace_guard_schema.mjs')
+        missing.unlink()
+        with self.assertRaises(A.Invalid):A.check_closure(raw(),self.e,helper)
+        rows[:]=[row for row in rows if row['path']!=prefix+'remote_workspace_guard_schema.mjs']
+        with self.assertRaises(A.Invalid):A.check_closure(raw(),self.e,helper)
     def test_ios_cannot_claim_unsigned_fixture_ready(self):
         self.e['platform']='ios'
         self.write('Info.plist',plistlib.dumps(self.meta(exe='Runner',MinimumOSVersion='15.0',CFBundleSupportedPlatforms=['iPhoneOS'],UIDeviceFamily=[1,2])))

@@ -42,7 +42,8 @@ enum AxisPortableHostResolver {
         "native_model_qa_admin.mjs", "provider_account_admin.mjs", "remote_certificate.mjs",
         "remote_control.mjs", "remote_device_identity_contract.mjs", "remote_device_identity_registry.mjs",
         "remote_device_list_v2.mjs", "remote_listener.mjs", "remote_pairing.mjs", "remote_store_bridge.mjs",
-        "remote_store_bridge_v2.mjs", "remote_transport.mjs", "server.mjs", "store.mjs", "workbench.mjs"
+        "remote_store_bridge_v2.mjs", "remote_transport.mjs", "remote_workspace_guard_schema.mjs",
+        "server.mjs", "store.mjs", "workbench.mjs"
     ]
     private static let maxModuleBytes = 1024 * 1024
     private static func isHex(_ value: String, count: Int) -> Bool {
