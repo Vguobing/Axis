@@ -37,7 +37,9 @@ test('ordinary helper omissions fail during actual packaged module import and fi
   for(const denied of ['remote_workspace_message_v2.mjs','remote_workspace_migration_v11.mjs','remote_workspace_schema_v11.mjs','ordinary_schema_evidence.mjs','portable_runtime_admission.mjs','provider_recovery_runtime_fixture.mjs']) assert.ok(!names.includes(denied));
   const dir=await packageCopy(t,names);
   await unlink(join(dir,'remote_workspace_guard_schema.mjs'));
-  await assert.rejects(import(pathToFileURL(join(dir,'host-manager.mjs'))),error=>error?.code==='ERR_MODULE_NOT_FOUND'&&String(error.message).includes('remote_workspace_guard_schema.mjs'));
+  // The manager spawns server.mjs via a fixed new URL rather than importing it.
+  // Import the packaged server directly to exercise the actual ESM loader.
+  await assert.rejects(import(pathToFileURL(join(dir,'server.mjs'))),error=>error?.code==='ERR_MODULE_NOT_FOUND'&&String(error.message).includes('remote_workspace_guard_schema.mjs'));
 });
 
 test('development helper, portable stage, release audit and native resolver require exactly the same modules',async()=>{
