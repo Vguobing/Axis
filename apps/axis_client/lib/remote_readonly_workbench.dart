@@ -387,10 +387,7 @@ class RemoteReadonlyWorkbenchView extends StatelessWidget {
                     _ => tr('系统', 'System'),
                   }, style: theme.textTheme.labelMedium),
                   const SizedBox(height: 4),
-                  SelectableText(
-                    _visible(m['body']),
-                    style: theme.textTheme.bodyMedium,
-                  ),
+                  Text(_visible(m['body']), style: theme.textTheme.bodyMedium),
                 ],
               ),
             ),
