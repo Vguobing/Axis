@@ -30,6 +30,7 @@ if [[ "$(uname -s)" == Darwin ]]; then
   bash scripts/native-conversation-save-test.sh
   bash scripts/native-conversation-directory-save-test.sh
   bash scripts/native-conversation-export-channel-test.sh
+  bash scripts/native-local-project-preview-test.sh
   bash scripts/native-no-network-proxy-env-test.sh
   bash scripts/native-local-model-policy-test.sh
   bash scripts/native-local-model-file-grant-test.sh
