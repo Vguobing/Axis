@@ -30,6 +30,8 @@
         A7300000000000000000000A /* AxisNativeVerifiedActorState.swift in Sources */ = {isa = PBXBuildFile; fileRef = A73000000000000000000009 /* AxisNativeVerifiedActorState.swift */; };
         A7300000000000000000000C /* AxisV2EnrollmentCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7300000000000000000000B /* AxisV2EnrollmentCoordinator.swift */; };
         A73000000000000000000056 /* AxisRemoteCredentialRenewal.swift in Sources */ = {isa = PBXBuildFile; fileRef = A73000000000000000000055 /* AxisRemoteCredentialRenewal.swift */; };
+        A73000000000000000000058 /* AxisV2SelectedLocator.swift in Sources */ = {isa = PBXBuildFile; fileRef = A73000000000000000000057 /* AxisV2SelectedLocator.swift */; };
+        A7300000000000000000005A /* AxisV2ReconnectCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = A73000000000000000000059 /* AxisV2ReconnectCoordinator.swift */; };
         A7300000000000000000000E /* AxisRemoteEnrollmentV2Channel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7300000000000000000000D /* AxisRemoteEnrollmentV2Channel.swift */; };
 /* End PBXBuildFile section */
 
@@ -89,6 +91,8 @@
         A73000000000000000000009 /* AxisNativeVerifiedActorState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AxisNativeVerifiedActorState.swift; sourceTree = "<group>"; };
         A7300000000000000000000B /* AxisV2EnrollmentCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AxisV2EnrollmentCoordinator.swift; sourceTree = "<group>"; };
         A73000000000000000000055 /* AxisRemoteCredentialRenewal.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AxisRemoteCredentialRenewal.swift; sourceTree = "<group>"; };
+        A73000000000000000000057 /* AxisV2SelectedLocator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AxisV2SelectedLocator.swift; sourceTree = "<group>"; };
+        A73000000000000000000059 /* AxisV2ReconnectCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AxisV2ReconnectCoordinator.swift; sourceTree = "<group>"; };
         A7300000000000000000000D /* AxisRemoteEnrollmentV2Channel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AxisRemoteEnrollmentV2Channel.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -162,6 +166,8 @@
 				A7300000000000000000000D /* AxisRemoteEnrollmentV2Channel.swift */,
 				A7300000000000000000000B /* AxisV2EnrollmentCoordinator.swift */,
 				A73000000000000000000055 /* AxisRemoteCredentialRenewal.swift */,
+				A73000000000000000000057 /* AxisV2SelectedLocator.swift */,
+				A73000000000000000000059 /* AxisV2ReconnectCoordinator.swift */,
 				A73000000000000000000009 /* AxisNativeVerifiedActorState.swift */,
 				A73000000000000000000007 /* AxisRemoteCredentialsV2.swift */,
 				A73000000000000000000005 /* AxisSecureInstallationKeyStorage.swift */,
@@ -339,6 +345,8 @@
 				A7300000000000000000000E /* AxisRemoteEnrollmentV2Channel.swift in Sources */,
 				A7300000000000000000000C /* AxisV2EnrollmentCoordinator.swift in Sources */,
 				A73000000000000000000056 /* AxisRemoteCredentialRenewal.swift in Sources */,
+				A73000000000000000000058 /* AxisV2SelectedLocator.swift in Sources */,
+				A7300000000000000000005A /* AxisV2ReconnectCoordinator.swift in Sources */,
 				A7300000000000000000000A /* AxisNativeVerifiedActorState.swift in Sources */,
 				A73000000000000000000008 /* AxisRemoteCredentialsV2.swift in Sources */,
 				A73000000000000000000006 /* AxisSecureInstallationKeyStorage.swift in Sources */,

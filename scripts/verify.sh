@@ -24,6 +24,7 @@ if [[ "$(uname -s)" == Darwin ]]; then
   bash scripts/native-remote-credentials-v2-test.sh
   bash scripts/native-verified-actor-state-test.sh
   bash scripts/native-v2-enrollment-coordinator-test.sh
+  bash scripts/native-v2-selection-test.sh
   bash scripts/native-conversation-save-test.sh
   bash scripts/native-conversation-directory-save-test.sh
   bash scripts/native-conversation-export-channel-test.sh

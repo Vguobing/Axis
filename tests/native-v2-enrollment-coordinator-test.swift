@@ -332,9 +332,163 @@ private func consent(_ i:AxisEnrollmentV2Invitation,_ scope:AxisPinnedRemoteScop
     print("PASS: uncertain native add preserves exact slots and rejects replay; expired evidence cannot persist")
 }
 
+// Actual product-native session state machine + real isolated metadata
+// pointer + fake Keychain/network. Initial enroll -> explicit save -> reopen
+// -> 24h expiry -> same actor renewal/save -> reopen read-only verification.
+// No physical device, app entitlement, or production activation.
+@MainActor private func testSavedJourney()async throws {
+    let base=try invitation(),fixture=Scenario(),scope=base.scope
+    let folder=URL(fileURLWithPath:NSTemporaryDirectory(),isDirectory:true).appendingPathComponent("axis-channel-selector-"+UUID().uuidString,isDirectory:true)
+    try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
+    defer{try? FileManager.default.removeItem(at:folder)}
+    let dir=folder.appendingPathComponent("selection",isDirectory:true)
+    let h:[String:Any]=["ok":true,"transport":"synthetic-remote-tls-v2","capabilities":["history-v1","enrollment-v2","credential-renewal-v1"]]
+    let id:[String:Any]=["runtimeId":scope.runtimeId,"journalId":scope.journalId,"tlsFingerprint":scope.tlsFingerprint]
+    func pubs()throws->[AxisPinnedRemoteResponse]{try [response(h),response(id)]}
+    var factoryCalls=0,renewWire:Wire?,verifyWire:Wire?,initialWire:Wire?,verificationFactoryCalls=0
+    var foreground=true,hostGeneration:Int64=1
+    func selectionStore()->AxisV2SelectionFileStore{AxisV2SelectionFileStore(testDirectory:dir,available:{foreground})}
+    func makeSession()->AxisV2EnrollmentChannelSession{
+        AxisV2EnrollmentChannelSession(factory:{i,label in
+            factoryCalls+=1
+            try check(label==name)
+            let (c,e,v)=try fixture.make(i)
+            e.responses=try pubs()+pubs()+[receipt(i)]
+            v.responses=try pubs()+[snapshot()]+pubs()
+            initialWire=e;return c
+        },canStart:{foreground},deviceFactory:{
+            let store=selectionStore()
+            return AxisV2DeviceDependencies(selection:store,clock:{fixture.clock.time},
+                verify:{selected,timeout in
+                    verificationFactoryCalls+=1
+                    let wire=Wire()
+                    let l=selected.locator
+                    wire.responses=try pubs()+[response(["v":1,"actor":l.actorId,"generation":hostGeneration,
+                          "credentialIssuedAt":l.credentialIssuedAt,"expiresAt":selected.expiresAt])]
+                    let state=Wire();state.responses=try pubs()+[snapshot(issued:fixture.clock.time)]+pubs()
+                    verifyWire=wire
+                    return try await AxisV2ReconnectCoordinator(selected:selected,vault:fixture.vault,transport:wire,
+                        verifierFactory:{AxisNativeVerifiedActorState(receipt:$0,transport:state,wallClock:{fixture.clock.time},uptime:{fixture.clock.uptime})},
+                        available:{foreground},clock:{fixture.clock.time},uptime:{fixture.clock.uptime}).verify(timeout:timeout)
+                },renew:{selected,timeout in
+                    let wire=Wire(),l=selected.locator,now=fixture.clock.time,client=token(7)
+                    let challenge:[String:Any]=["v":1,"actor":l.actorId,"keyFingerprint":l.fingerprint,"endpoint":scope.endpoint,
+                        "tlsFingerprint":scope.tlsFingerprint,"runtimeId":scope.runtimeId,"journalId":scope.journalId,
+                        "clientNonce":client,"hostNonce":token(8),"grantEpoch":1,"currentGeneration":hostGeneration,
+                        "listenerEpoch":token(9),"expiresAt":now+60_000]
+                    let result:[String:Any]=["v":1,"device":["id":l.actorId,"name":name,"role":"approver","createdAt":l.actorCreatedAt,
+                        "expiresAt":now+86_400_000,"revokedAt":NSNull()],"token":token(3),"credentialIssuedAt":now,"generation":hostGeneration+1]
+                    let status:[String:Any]=["v":1,"actor":l.actorId,"credentialIssuedAt":now,"expiresAt":now+86_400_000,"generation":hostGeneration+1]
+                    wire.responses=try pubs()+[response(challenge),response(result,code:201),response(status)]+pubs()
+                    renewWire=wire
+                    let receipt=try await AxisRemoteCredentialRenewal(locator:l,vault:fixture.vault,keyStore:fixture.keys,
+                        transport:wire,foreground:{foreground},clock:{fixture.clock.time},uptime:{fixture.clock.uptime},nonce:{client})
+                        .renew(confirmed:true,timeout:timeout)
+                    hostGeneration+=1;return receipt
+                },saveRenewed:{receipt in try fixture.vault.saveRenewed(receipt,consent:AxisV2RenewalStorageConsent(receipt:receipt,confirmed:true))})
+        })
+    }
+    func ask(_ start:(@escaping AxisV2EnrollmentChannelSession.Completion)->Void)async throws->[String:Any]{
+        let result=try await withCheckedThrowingContinuation{(c:CheckedContinuation<[String:Any]?,Error>) in
+            start{c.resume(with:$0.mapError{$0 as Error})}
+        }
+        guard let result else{throw Failure.invalid};return result
+    }
+    func deny(_ expected:AxisV2ChannelFailure,_ action:()throws->Void)throws{
+        do{try action()}catch let e as AxisV2ChannelFailure{try check(e==expected);return};throw Failure.invalid
+    }
+    func denyAsync(_ expected:AxisV2ChannelFailure,_ action:()async throws->Void)async throws{
+        do{try await action()}catch let e as AxisV2ChannelFailure{try check(e==expected);return};throw Failure.invalid
+    }
+    func handle(_ m:[String:Any])throws->String{guard let h=m["handle"] as? String else{throw Failure.invalid};return h}
+    let group="FAKETEAM01.org.axis.fixture"
+    try deny(.storageProfileUnavailable){_ = try AxisV2EnrollmentBuildConfiguration.productGroup(flag:false,group:group,bundleID:"org.axis.fixture")}
+    try deny(.storageProfileUnavailable){_ = try AxisV2EnrollmentBuildConfiguration.productGroup(flag:1,group:group,bundleID:"org.axis.fixture")}
+    try check(try AxisV2EnrollmentBuildConfiguration.productGroup(flag:true,group:group,bundleID:"org.axis.fixture")==group)
+    let first=makeSession()
+    try check(!FileManager.default.fileExists(atPath:dir.path) && factoryCalls==0 && fixture.keys.reads==0)
+    let invitationJSON=String(decoding:try JSONSerialization.data(withJSONObject:base.map),as:UTF8.self)
+    let prepare=try AxisV2EnrollmentChannelSchema.prepare(["invitationJson":invitationJSON,"name":name,"timeoutMs":7000])
+    let prepared=try await ask{first.prepare(prepare,completion:$0)},firstHandle=try handle(prepared)
+    try deny(.busy){_ = try first.prepareReconnect()}
+    let confirmation=try AxisV2EnrollmentChannelSchema.confirm(["handle":firstHandle,"confirmed":true,"permitNewKey":true,"timeoutMs":7000])
+    let accepted=try await ask{first.confirm(confirmation,completion:$0)}
+    try check(accepted["actorId"] as? String==actorId && accepted["saved"] as? Bool==false && accepted["bearer"]==nil)
+    try check(fixture.items.adds==0 && initialWire?.calls.filter{$0.method=="POST"}.count==1)
+    do{_ = try selectionStore().load();throw Failure.invalid}catch AxisV2SelectionFailure.unknown{}
+    try check(FileManager.default.fileExists(atPath:dir.appendingPathComponent("enrollment.pending").path))
+    try deny(.saveDenied){_ = try first.save(AxisV2EnrollmentChannelSchema.save(["handle":firstHandle,"confirmed":false]))}
+    let persisted=try first.save(AxisV2EnrollmentChannelSchema.save(["handle":firstHandle,"confirmed":true]))
+    try check(persisted["generation"] is NSNull && persisted["saved"] as? Bool==true && persisted["bearer"]==nil && fixture.items.adds==1)
+    guard let old=try selectionStore().load() else{throw Failure.invalid}
+    try check(old.locator.actorId==actorId && old.locator.generation==nil)
+    first.shutdown()
+    let second=makeSession(),selected=try second.prepareReconnect(),h2=try handle(selected)
+    try check(selected["status"] as? String=="ready" && selected["generation"] is NSNull && verificationFactoryCalls==0)
+    let reconnect=try AxisV2EnrollmentChannelSchema.reconnect(["handle":h2,"timeoutMs":7000])
+    let verified=try await ask{second.reconnect(reconnect,completion:$0)}
+    try check(verified["status"] as? String=="verified" && verified["saved"] as? Bool==true && verified["generation"] is NSNull && verified["bearer"]==nil)
+    try check(verifyWire?.calls.compactMap(\.bearer)==[token(1)] && fixture.items.adds==1 && verificationFactoryCalls==1)
+    try second.close(h2)
+    try await denyAsync(.selectionConflict){_ = try await ask{second.prepare(prepare,completion:$0)}}
+    try check(factoryCalls==1)
+    print("PASS: product native initial enrollment, separately saved selector, reopen/verified read-only, no actor replacement")
+    fixture.clock.time=at+86_400_001
+    let third=makeSession(),expired=try third.prepareReconnect(),h3=try handle(expired)
+    try check(expired["status"] as? String=="renewal_required" && renewWire==nil)
+    try await denyAsync(.renewalRequired){_ = try await ask{third.reconnect(AxisV2EnrollmentChannelSchema.Reconnect(handle:h3,timeout:7),completion:$0)}}
+    try await denyAsync(.consentDenied){_ = try await ask{third.renew(AxisV2EnrollmentChannelSchema.Renew(handle:h3,confirmed:false,timeout:7),completion:$0)}}
+    try check(renewWire==nil)
+    let ready=try third.prepareReconnect(),h4=try handle(ready)
+    let renewed=try await ask{third.renew(AxisV2EnrollmentChannelSchema.Renew(handle:h4,confirmed:true,timeout:20),completion:$0)}
+    try check(renewed["status"] as? String=="renewed_unstored" && renewed["generation"] as? Int64==2 &&
+              renewed["actorId"] as? String==actorId && renewed["saved"] as? Bool==false && renewed["bearer"]==nil)
+    try check(hostGeneration==2 && fixture.items.adds==1 && (try selectionStore().load())==old)
+    try deny(.saveDenied){_ = try third.save(AxisV2EnrollmentChannelSchema.Save(handle:h4,confirmed:false))}
+    try check(renewWire?.calls.filter{$0.method=="POST"}.count==2 && fixture.items.adds==1)
+    let newResult=try third.save(AxisV2EnrollmentChannelSchema.Save(handle:h4,confirmed:true))
+    guard let new=try selectionStore().load() else{throw Failure.invalid}
+    try check(newResult["generation"] as? Int64==2 && new.locator.generation==2 && new.locator.actorId==actorId && fixture.items.adds==2)
+    try check(new.isSuccessor(of:old) && fixture.keys.creates==1)
+    third.shutdown()
+    let fourth=makeSession(),again=try fourth.prepareReconnect(),h5=try handle(again)
+    let reconnected=try await ask{fourth.reconnect(AxisV2EnrollmentChannelSchema.Reconnect(handle:h5,timeout:7),completion:$0)}
+    try check(reconnected["status"] as? String=="verified" && reconnected["generation"] as? Int64==2 &&
+              verifyWire?.calls.compactMap(\.bearer)==[token(3)])
+    try fourth.close(h5)
+    print("PASS: native product same actor 24h renewal, separately saved generation pointer, explicit reopen status verification")
+    foreground=false
+    try deny(.foregroundRequired){_ = try fourth.prepareReconnect()}
+    try check(fixture.items.adds==2)
+    foreground=true
+    let raceFixture=Scenario(),raceDir=folder.appendingPathComponent("race",isDirectory:true),raceStore=AxisV2SelectionFileStore(testDirectory:raceDir)
+    let (raceC,raceW,_)=try raceFixture.make(base)
+    func raceSession()->AxisV2EnrollmentChannelSession{
+        AxisV2EnrollmentChannelSession(factory:{_,_ in raceC},canStart:{foreground},deviceFactory:{
+            AxisV2DeviceDependencies(selection:raceStore,clock:{raceFixture.clock.time},verify:{_,_ in throw Failure.invalid},
+                renew:{_,_ in throw Failure.invalid},saveRenewed:{_ in throw Failure.invalid})
+        })
+    }
+    let race=raceSession(),racePrep=try await ask{race.prepare(prepare,completion:$0)},raceHandle=try handle(racePrep)
+    let raceResult=await withCheckedContinuation{(c:CheckedContinuation<Result<[String:Any]?,AxisV2ChannelFailure>,Never>) in
+        race.confirm(AxisV2EnrollmentChannelSchema.Confirm(handle:raceHandle,confirmed:true,permitNewKey:true,timeout:7)){c.resume(returning:$0)}
+        // The event arrives after durable intent but before async task runs.
+        foreground=false
+    }
+    if case .failure(.foregroundRequired)=raceResult{}else{throw Failure.invalid}
+    try check(raceW.calls.count==2 && raceFixture.keys.reads==0 && raceFixture.items.adds==0)
+    foreground=true;race.shutdown()
+    let restartedRace=raceSession()
+    try await denyAsync(.selectionUnconfirmed){_ = try await ask{restartedRace.prepare(prepare,completion:$0)}}
+    try deny(.selectionUnconfirmed){_ = try restartedRace.prepareReconnect()}
+    try check(raceW.calls.count==2 && raceFixture.keys.reads==0)
+    print("PASS: inactive race after durable initial fence blocks all network/key dispatch and restart re-enrollment")
+}
+
 @main private struct Tests {
     @MainActor static func main()async throws{
         try await testRenewal()
+        try await testSavedJourney()
         let i=try invitation(),s=Scenario(),(c,e,v)=try s.make(i)
         try await reject(.stateDenied){_ = try c.save(confirmed:true)}
         let scope=try await c.prepare()

@@ -18,9 +18,40 @@ enum AxisV2ChannelFailure:String,Error,Equatable {
     case proofDenied="proof_denied", submitDenied="submit_denied"
     case outcomeUnknown="outcome_unknown", enrolledUnverified="enrolled_unverified"
     case saveDenied="save_denied", saveUnconfirmed="save_unconfirmed", unavailable
+    case selectionAbsent="selection_absent", selectionConflict="selection_conflict", selectionUnconfirmed="selection_unconfirmed"
+    case reconnectDenied="reconnect_denied", renewalRequired="renewal_required", receiptUnverified="receipt_unverified"
 
     static func redact(_ error:Error)->Self{
         if let e=error as? Self{return e}
+        if let e=error as? AxisV2SelectionFailure{
+            switch e{
+            case .absent:return .selectionAbsent
+            case .conflict,.invalid:return .selectionConflict
+            case .unknown:return .selectionUnconfirmed
+            case .storage:return .unavailable
+            }
+        }
+        if let e=error as? AxisV2ReconnectFailure{
+            switch e{
+            case .expired:return .renewalRequired
+            case .cancelled:return .cancelled
+            case .selectionDenied:return .selectionConflict
+            case .unverified:return .reconnectDenied
+            }
+        }
+        if let e=error as? AxisRenewalFailure{
+            switch e{
+            case .consentDenied:return .consentDenied
+            case .notForeground:return .foregroundRequired
+            case .preflightDenied:return .preflightDenied
+            case .selectionDenied:return .selectionConflict
+            case .proofDenied:return .proofDenied
+            case .challengeDenied,.clockDenied:return .reconnectDenied
+            case .outcomeUnknown:return .outcomeUnknown
+            case .receiptUnverified:return .receiptUnverified
+            case .stateDenied:return .staleHandle
+            }
+        }
         guard let e=error as? AxisV2CoordinatorFailure else{return .unavailable}
         switch e{
         case .stateDenied:return .staleHandle
@@ -41,6 +72,8 @@ enum AxisV2EnrollmentChannelSchema{
     struct Prepare {let invitation:AxisEnrollmentV2Invitation;let name:String;let timeout:TimeInterval}
     struct Confirm {let handle:String;let confirmed:Bool;let permitNewKey:Bool;let timeout:TimeInterval}
     struct Save {let handle:String;let confirmed:Bool}
+    struct Reconnect {let handle:String;let timeout:TimeInterval}
+    struct Renew {let handle:String;let confirmed:Bool;let timeout:TimeInterval}
     private static func exact(_ value:Any?,_ keys:Set<String>)throws->[String:Any]{
         guard let map=value as? [String:Any],Set(map.keys)==keys else{throw AxisV2ChannelFailure.invalidInput}
         return map
@@ -88,6 +121,15 @@ enum AxisV2EnrollmentChannelSchema{
     static func close(_ value:Any?)throws->String{
         try handle(exact(value,["handle"])["handle"])
     }
+    static func empty(_ value:Any?)throws{_ = try exact(value,[])}
+    static func reconnect(_ value:Any?)throws->Reconnect{
+        let m=try exact(value,["handle","timeoutMs"])
+        return Reconnect(handle:try handle(m["handle"]),timeout:try timeout(m["timeoutMs"]))
+    }
+    static func renew(_ value:Any?)throws->Renew{
+        let m=try exact(value,["handle","confirmed","timeoutMs"])
+        return Renew(handle:try handle(m["handle"]),confirmed:try boolean(m["confirmed"]),timeout:try timeout(m["timeoutMs"]))
+    }
 }
 
 // Only trusted signed bundle metadata can enable native production storage.
@@ -95,6 +137,11 @@ enum AxisV2EnrollmentChannelSchema{
 // infer an entitlement by querying existing Keychain records. This checks
 // app-private spelling, not actual entitlement/hardware availability.
 enum AxisV2EnrollmentBuildConfiguration{
+    static func productGroup(flag:Any?,group:Any?,bundleID:String?)throws->String{
+        guard let enabled=flag as? NSNumber,CFGetTypeID(enabled)==CFBooleanGetTypeID(),enabled.boolValue
+        else{throw AxisV2ChannelFailure.storageProfileUnavailable}
+        return try privateGroup(group,bundleID:bundleID)
+    }
     static func privateGroup(_ value:Any?,bundleID:String?)throws->String{
         guard let group=value as? String,let bundleID,!bundleID.isEmpty,
               group.utf8.count<=255,group.hasSuffix("."+bundleID) else{throw AxisV2ChannelFailure.storageProfileUnavailable}
@@ -125,9 +172,21 @@ enum AxisV2EnrollmentBuildConfiguration{
     func didUnlock(){locked=false}
 }
 
+// One shared native lane for initial enrollment and persisted reconnect.
+// Only trusted native factories inject I/O. Flutter supplies no locator, key,
+// token or endpoint override; persistent selection is read on explicit click.
+@MainActor struct AxisV2DeviceDependencies {
+    let selection:any AxisV2SelectionStoring
+    let clock:()->Int64
+    let verify:(AxisV2SelectedLocator,TimeInterval)async throws->AxisV2ReconnectSummary
+    let renew:(AxisV2SelectedLocator,TimeInterval)async throws->AxisRenewalVerifiedReceipt
+    let saveRenewed:(AxisRenewalVerifiedReceipt)throws->AxisV2CredentialLocator
+}
+
 @MainActor final class AxisV2EnrollmentChannelSession{
     typealias Completion=(Result<[String:Any]?,AxisV2ChannelFailure>)->Void
     typealias Factory=(AxisEnrollmentV2Invitation,String)throws->AxisV2EnrollmentCoordinator
+    typealias DeviceFactory=()throws->AxisV2DeviceDependencies
     private enum Stage{case preparing,prepared,enrolling,verified}
     private struct Flight{let id:UUID;let callback:Completion;var task:Task<Void,Never>?}
     private struct Active{
@@ -135,25 +194,44 @@ enum AxisV2EnrollmentBuildConfiguration{
         var stage:Stage
         var flight:Flight?
         var verifiedScope:AxisPinnedRemoteScope?
+        let device:AxisV2DeviceDependencies?
+        var summary:AxisV2EnrollmentSummary?
+        var initialIntent:AxisV2InitialIntent?
+    }
+    private enum ReconnectStage{case prepared,reconnecting,verified,renewing,renewed}
+    private struct SavedActive {
+        let handle:String,device:AxisV2DeviceDependencies,selected:AxisV2SelectedLocator
+        var stage:ReconnectStage
+        var flight:Flight?
+        var receipt:AxisRenewalVerifiedReceipt?
     }
     private let factory:Factory
+    private let deviceFactory:DeviceFactory?
     private let canStart:()->Bool
     private var active:Active?
+    private var saved:SavedActive?
     private var disposed=false
-    init(factory:@escaping Factory,canStart:@escaping ()->Bool){self.factory=factory;self.canStart=canStart}
+    init(factory:@escaping Factory,canStart:@escaping ()->Bool,deviceFactory:DeviceFactory?=nil){
+        self.factory=factory;self.canStart=canStart;self.deviceFactory=deviceFactory
+    }
 
     private static func scope(_ v:AxisPinnedRemoteScope)->[String:Any]{
         ["endpoint":v.endpoint,"tlsFingerprint":v.tlsFingerprint,"runtimeId":v.runtimeId,"journalId":v.journalId]
     }
     func prepare(_ input:AxisV2EnrollmentChannelSchema.Prepare,completion:@escaping Completion){
         guard !disposed else{completion(.failure(.closed));return}
-        guard active==nil else{completion(.failure(.busy));return}
+        guard active==nil,saved==nil else{completion(.failure(.busy));return}
         guard canStart() else{completion(.failure(.foregroundRequired));return}
-        let coordinator:AxisV2EnrollmentCoordinator
-        do{coordinator=try factory(input.invitation,input.name)}
-        catch{completion(.failure(.redact(error)));return}
+        let coordinator:AxisV2EnrollmentCoordinator,device:AxisV2DeviceDependencies?
+        do{
+            device=try deviceFactory?()
+            if let device,try device.selection.load() != nil{throw AxisV2ChannelFailure.selectionConflict}
+            guard canStart() else{throw AxisV2ChannelFailure.foregroundRequired}
+            coordinator=try factory(input.invitation,input.name)
+        }catch{completion(.failure(.redact(error)));return}
         let handle=UUID().uuidString.lowercased(),epoch=UUID()
-        active=Active(handle:handle,request:input,coordinator:coordinator,stage:.preparing,flight:Flight(id:epoch,callback:completion,task:nil))
+        active=Active(handle:handle,request:input,coordinator:coordinator,stage:.preparing,flight:Flight(id:epoch,callback:completion,task:nil),
+                      device:device)
         let task=Task{[weak self,coordinator] in
             do{
                 try Task.checkCancellation()
@@ -178,16 +256,29 @@ enum AxisV2EnrollmentBuildConfiguration{
         guard value.stage == .prepared,let scope=value.verifiedScope else{completion(.failure(.staleHandle));return}
         guard canStart() else{detach(value);completion(.failure(.foregroundRequired));return}
         guard input.confirmed else{detach(value);completion(.failure(.consentDenied));return}
+        do{
+            if let device=value.device,try device.selection.load() != nil{throw AxisV2ChannelFailure.selectionConflict}
+        }catch{detach(value);completion(.failure(.redact(error)));return}
         let approval:AxisEnrollmentApproval
         do{approval=try AxisEnrollmentApproval(invitation:value.request.invitation,name:value.request.name,verifiedScope:scope,
                                                 confirmed:input.confirmed,permitNewKey:input.permitNewKey)}
         catch{detach(value);completion(.failure(.consentDenied));return}
+        if let device=value.device{
+            do{
+                guard canStart() else{throw AxisV2ChannelFailure.foregroundRequired}
+                do{try value.request.invitation.requireLive(at:device.clock())}catch{throw AxisV2ChannelFailure.consentDenied}
+                let intent=try AxisV2InitialIntent(handle:input.handle,invitation:value.request.invitation,name:value.request.name)
+                try device.selection.beginInitial(intent)
+                value.initialIntent=intent
+            }catch{detach(value);completion(.failure(.redact(error)));return}
+        }
         let epoch=UUID();value.stage = .enrolling;value.flight=Flight(id:epoch,callback:completion,task:nil);active=value
         let coordinator=value.coordinator
         let task=Task{[weak self,coordinator] in
             do{
                 try Task.checkCancellation()
                 guard self?.beginExecution(handle:input.handle,epoch:epoch)==true else{return}
+                if let device=value.device,let intent=value.initialIntent{try device.selection.verifyInitial(intent)}
                 let summary=try await coordinator.enroll(approval:approval,timeout:input.timeout)
                 self?.enrolled(handle:input.handle,epoch:epoch,summary:summary)
             }catch{self?.finishFailure(handle:input.handle,epoch:epoch,error:.redact(error))}
@@ -199,33 +290,173 @@ enum AxisV2EnrollmentBuildConfiguration{
         guard summary.scope==value.verifiedScope,Data(summary.name.utf8)==Data(value.request.name.utf8) else{
             finishFailure(handle:handle,epoch:epoch,error:.enrolledUnverified);return
         }
-        value.stage = .verified;value.flight=nil;active=value
+        value.stage = .verified;value.summary=summary;value.flight=nil;active=value
         f.callback(.success(["handle":handle,"scope":Self.scope(summary.scope),"actorId":summary.actorId,"name":summary.name,
                              "actorCreatedAt":summary.actorCreatedAt,"credentialIssuedAt":summary.credentialIssuedAt,
                              "expiresAt":summary.expiresAt,"saved":false]))
     }
+    private static func locatorMap(_ locator:AxisV2CredentialLocator)->[String:Any]{
+        ["scope":scope(locator.scope),"actorId":locator.actorId,"fingerprint":locator.fingerprint,
+         "actorCreatedAt":locator.actorCreatedAt,"credentialIssuedAt":locator.credentialIssuedAt,"slot":locator.slot,
+         "generation":locator.generation as Any? ?? NSNull(),"saved":true]
+    }
     func save(_ input:AxisV2EnrollmentChannelSchema.Save)throws->[String:Any]{
         guard !disposed else{throw AxisV2ChannelFailure.closed}
+        if let saved,saved.handle==input.handle{return try saveRenewed(input,current:saved)}
         guard let value=active,value.handle==input.handle else{throw AxisV2ChannelFailure.staleHandle}
         guard value.flight==nil else{throw AxisV2ChannelFailure.busy}
-        guard value.stage == .verified else{throw AxisV2ChannelFailure.staleHandle}
+        guard value.stage == .verified,let summary=value.summary else{throw AxisV2ChannelFailure.staleHandle}
         guard canStart() else{detach(value);throw AxisV2ChannelFailure.foregroundRequired}
         guard input.confirmed else{throw AxisV2ChannelFailure.saveDenied}
         defer{detach(value)}
         do{
+            if let device=value.device{
+                guard let intent=value.initialIntent else{throw AxisV2ChannelFailure.selectionUnconfirmed}
+                try device.selection.verifyInitial(intent)
+            }
             let locator=try value.coordinator.save(confirmed:input.confirmed)
-            // Locator is selection metadata only. Do not include key/bearer.
-            return ["scope":Self.scope(locator.scope),"actorId":locator.actorId,"fingerprint":locator.fingerprint,
-                    "actorCreatedAt":locator.actorCreatedAt,"credentialIssuedAt":locator.credentialIssuedAt,"slot":locator.slot,"saved":true]
+            // Confirmed only after BOTH exact vault and selector readback.
+            if let device=value.device {
+                do{
+                    let selection=try AxisV2SelectedLocator(locator:locator,name:summary.name)
+                    guard let intent=value.initialIntent else{throw AxisV2ChannelFailure.selectionUnconfirmed}
+                    try device.selection.publishInitial(selection,intent:intent)
+                    guard try device.selection.load()==selection else{throw AxisV2ChannelFailure.selectionUnconfirmed}
+                }catch{throw AxisV2ChannelFailure.selectionUnconfirmed}
+            }
+            return Self.locatorMap(locator)
         }catch{throw AxisV2ChannelFailure.redact(error)}
+    }
+    private func selectedMap(_ current:SavedActive,status:String)->[String:Any]{
+        let l=current.selected.locator
+        return ["handle":current.handle,"scope":Self.scope(l.scope),"actorId":l.actorId,"actorCreatedAt":l.actorCreatedAt,
+                "credentialIssuedAt":l.credentialIssuedAt,"expiresAt":current.selected.expiresAt,
+                "generation":l.generation as Any? ?? NSNull(),"status":status]
+    }
+    func prepareReconnect()throws->[String:Any]{
+        guard !disposed else{throw AxisV2ChannelFailure.closed}
+        guard active==nil,saved==nil else{throw AxisV2ChannelFailure.busy}
+        guard canStart() else{throw AxisV2ChannelFailure.foregroundRequired}
+        guard let deviceFactory else{throw AxisV2ChannelFailure.storageProfileUnavailable}
+        let device:AxisV2DeviceDependencies,selected:AxisV2SelectedLocator
+        do{
+            device=try deviceFactory()
+            guard let found=try device.selection.load() else{throw AxisV2ChannelFailure.selectionAbsent}
+            selected=found
+        }catch{throw AxisV2ChannelFailure.redact(error)}
+        let at=device.clock()
+        guard at>=selected.locator.credentialIssuedAt,at<=9_007_199_254_740_991,canStart()
+        else{throw AxisV2ChannelFailure.reconnectDenied}
+        let current=SavedActive(handle:UUID().uuidString.lowercased(),device:device,selected:selected,stage:.prepared)
+        saved=current
+        return selectedMap(current,status:at>=selected.expiresAt ? "renewal_required":"ready")
+    }
+    func reconnect(_ input:AxisV2EnrollmentChannelSchema.Reconnect,completion:@escaping Completion){
+        guard !disposed else{completion(.failure(.closed));return}
+        guard var value=saved,value.handle==input.handle else{completion(.failure(.staleHandle));return}
+        guard value.flight==nil else{completion(.failure(.busy));return}
+        guard value.stage == .prepared else{completion(.failure(.staleHandle));return}
+        guard canStart() else{detachSaved(value);completion(.failure(.foregroundRequired));return}
+        guard value.device.clock()<value.selected.expiresAt else{completion(.failure(.renewalRequired));return}
+        let epoch=UUID()
+        value.stage = .reconnecting;value.flight=Flight(id:epoch,callback:completion,task:nil);saved=value
+        let device=value.device,selection=value.selected
+        let task=Task{[weak self] in
+            do{
+                guard let self,self.beginSaved(handle:input.handle,epoch:epoch) else{return}
+                guard try device.selection.load()==selection else{throw AxisV2ChannelFailure.selectionConflict}
+                let summary=try await device.verify(selection,input.timeout)
+                self.finishedReconnect(handle:input.handle,epoch:epoch,summary:summary)
+            }catch{self?.finishSavedFailure(handle:input.handle,epoch:epoch,error:.redact(error))}
+        }
+        saved?.flight?.task=task
+    }
+    private func finishedReconnect(handle:String,epoch:UUID,summary:AxisV2ReconnectSummary){
+        guard var value=saved,value.handle==handle,let flight=value.flight,flight.id==epoch else{return}
+        do{
+            guard canStart(),!Task.isCancelled,summary.selected==value.selected,try value.device.selection.load()==value.selected
+            else{throw AxisV2ChannelFailure.reconnectDenied}
+            value.stage = .verified;value.flight=nil;saved=value
+            var map=selectedMap(value,status:"verified");map["name"]=summary.name;map["saved"]=true
+            flight.callback(.success(map))
+        }catch{finishSavedFailure(handle:handle,epoch:epoch,error:.redact(error))}
+    }
+    func renew(_ input:AxisV2EnrollmentChannelSchema.Renew,completion:@escaping Completion){
+        guard !disposed else{completion(.failure(.closed));return}
+        guard var value=saved,value.handle==input.handle else{completion(.failure(.staleHandle));return}
+        guard value.flight==nil else{completion(.failure(.busy));return}
+        guard value.stage == .prepared || value.stage == .verified else{completion(.failure(.staleHandle));return}
+        guard canStart() else{detachSaved(value);completion(.failure(.foregroundRequired));return}
+        guard input.confirmed else{detachSaved(value);completion(.failure(.consentDenied));return}
+        let epoch=UUID()
+        value.stage = .renewing;value.flight=Flight(id:epoch,callback:completion,task:nil);saved=value
+        let device=value.device,selection=value.selected
+        let task=Task{[weak self] in
+            do{
+                guard let self,self.beginSaved(handle:input.handle,epoch:epoch) else{return}
+                guard try device.selection.load()==selection else{throw AxisV2ChannelFailure.selectionConflict}
+                let receipt=try await device.renew(selection,input.timeout)
+                self.finishedRenew(handle:input.handle,epoch:epoch,receipt:receipt)
+            }catch{self?.finishSavedFailure(handle:input.handle,epoch:epoch,error:.redact(error))}
+        }
+        saved?.flight?.task=task
+    }
+    private func finishedRenew(handle:String,epoch:UUID,receipt:AxisRenewalVerifiedReceipt){
+        guard var value=saved,value.handle==handle,let flight=value.flight,flight.id==epoch else{return}
+        do{
+            guard canStart(),!Task.isCancelled,receipt.selection.locator==value.selected.locator,
+                  try value.device.selection.load()==value.selected else{throw AxisV2ChannelFailure.receiptUnverified}
+            value.stage = .renewed;value.flight=nil;value.receipt=receipt;saved=value
+            let l=value.selected.locator
+            flight.callback(.success(["handle":handle,"scope":Self.scope(l.scope),"actorId":l.actorId,"name":receipt.name,
+                "actorCreatedAt":l.actorCreatedAt,"credentialIssuedAt":receipt.issuedAt,"expiresAt":receipt.expiresAt,
+                "generation":receipt.generation,"saved":false,"status":"renewed_unstored"]))
+        }catch{finishSavedFailure(handle:handle,epoch:epoch,error:.receiptUnverified)}
+    }
+    private func saveRenewed(_ input:AxisV2EnrollmentChannelSchema.Save,current:SavedActive)throws->[String:Any]{
+        guard current.flight==nil else{throw AxisV2ChannelFailure.busy}
+        guard current.stage == .renewed,let receipt=current.receipt else{throw AxisV2ChannelFailure.staleHandle}
+        guard canStart() else{detachSaved(current);throw AxisV2ChannelFailure.foregroundRequired}
+        guard input.confirmed else{throw AxisV2ChannelFailure.saveDenied}
+        defer{detachSaved(current)}
+        guard try current.device.selection.load()==current.selected else{throw AxisV2ChannelFailure.selectionConflict}
+        let locator:AxisV2CredentialLocator
+        do{locator=try current.device.saveRenewed(receipt)}
+        catch{
+            if let e=error as? AxisV2CredentialFailure,
+               [.malformed,.scopeDenied,.actorDenied,.proofDenied,.keyUnavailable,.keyMismatch,.expired,.consentDenied,.priorDenied,
+                .staleSelection,.capacity,.absent].contains(e){throw AxisV2ChannelFailure.saveDenied}
+            throw AxisV2ChannelFailure.saveUnconfirmed
+        }
+        do{
+            let next=try AxisV2SelectedLocator(locator:locator,name:receipt.name)
+            guard next.isSuccessor(of:current.selected) else{throw AxisV2ChannelFailure.selectionConflict}
+            try current.device.selection.publish(next,expected:current.selected)
+            guard try current.device.selection.load()==next else{throw AxisV2ChannelFailure.selectionUnconfirmed}
+        }catch{throw AxisV2ChannelFailure.selectionUnconfirmed}
+        return Self.locatorMap(locator)
     }
     func close(_ handle:String)throws{
         guard !disposed else{throw AxisV2ChannelFailure.closed}
+        if let value=saved,value.handle==handle{detachSaved(value);return}
         guard let value=active,value.handle==handle else{throw AxisV2ChannelFailure.staleHandle}
         detach(value)
     }
-    func cancelActive(){if let value=active{detach(value)}}
+    func cancelActive(){if let value=active{detach(value)};if let value=saved{detachSaved(value)}}
     func shutdown(){disposed=true;cancelActive()}
+    private func beginSaved(handle:String,epoch:UUID)->Bool{
+        guard saved?.handle==handle,saved?.flight?.id==epoch else{return false}
+        guard canStart() else{finishSavedFailure(handle:handle,epoch:epoch,error:.foregroundRequired);return false}
+        return true
+    }
+    private func finishSavedFailure(handle:String,epoch:UUID,error:AxisV2ChannelFailure){
+        guard let value=saved,value.handle==handle,let f=value.flight,f.id==epoch else{return}
+        saved=nil;f.callback(.failure(error))
+    }
+    private func detachSaved(_ value:SavedActive){
+        saved=nil;value.flight?.task?.cancel()
+        value.flight?.callback(.failure(value.stage == .renewing ? .outcomeUnknown:.cancelled))
+    }
     // Check again when the asynchronously scheduled task actually starts.
     // A transition after the Flutter handler returned but before the task ran
     // cannot initiate public TLS, proof creation or enrollment.
@@ -265,8 +496,7 @@ enum AxisV2EnrollmentBuildConfiguration{
         // Factory is lazy; registration performs no profile check, Keychain
         // read, protected data probe, native key generation or network I/O.
         session=AxisV2EnrollmentChannelSession(factory:{invitation,name in
-            let group=try AxisV2EnrollmentBuildConfiguration.privateGroup(
-                Bundle.main.object(forInfoDictionaryKey:"AxisV2KeychainAccessGroup"),bundleID:Bundle.main.bundleIdentifier)
+            let group=try Self.productGroup()
             let clock={Int64(Date().timeIntervalSince1970*1000)}
             // Also close the proof/storage gate if foreground is lost while
             // a confirmed operation is awaiting a native response.
@@ -279,7 +509,20 @@ enum AxisV2EnrollmentBuildConfiguration{
             }catch{throw AxisV2ChannelFailure.storageProfileUnavailable}
             let signer=AxisInstallationProofSigner(store:keys,clock:clock)
             return AxisV2EnrollmentCoordinator(invitation:invitation,name:name,signer:signer,vault:vault)
-        },canStart:{gate.canStart()})
+        },canStart:{gate.canStart()},deviceFactory:{
+            let group=try Self.productGroup(),available={gate.canStart()},clock={Int64(Date().timeIntervalSince1970*1000)}
+            let keys=try AxisSecureInstallationKeyStorage(appPrivateAccessGroup:group,protectedDataAvailable:available)
+            let vault=try AxisV2CredentialVault(appPrivateAccessGroup:group,protectedDataAvailable:available,keyStore:keys,clock:clock)
+            return AxisV2DeviceDependencies(selection:AxisV2SelectionFileStore(available:available),clock:clock,
+                verify:{selected,timeout in
+                    try await AxisV2ReconnectCoordinator(selected:selected,vault:vault,available:available).verify(timeout:timeout)
+                },renew:{selected,timeout in
+                    try await AxisRemoteCredentialRenewal(locator:selected.locator,vault:vault,keyStore:keys,foreground:available)
+                        .renew(confirmed:true,timeout:timeout)
+                },saveRenewed:{receipt in
+                    try vault.saveRenewed(receipt,consent:AxisV2RenewalStorageConsent(receipt:receipt,confirmed:true))
+                })
+        })
         channel.setMethodCallHandler{[weak self] call,reply in
             DispatchQueue.main.async{
                 guard let self else{reply(Self.error(.closed));return}
@@ -313,6 +556,10 @@ enum AxisV2EnrollmentBuildConfiguration{
         channel.setMethodCallHandler(nil);session.shutdown()
         for observer in observers{NotificationCenter.default.removeObserver(observer)};observers=[]
     }
+    private static func productGroup()throws->String{
+        try AxisV2EnrollmentBuildConfiguration.productGroup(flag:Bundle.main.object(forInfoDictionaryKey:"AxisV2ProductConnectionEnabled"),
+                 group:Bundle.main.object(forInfoDictionaryKey:"AxisV2KeychainAccessGroup"),bundleID:Bundle.main.bundleIdentifier)
+    }
     private static func error(_ value:AxisV2ChannelFailure)->FlutterError{FlutterError(code:value.rawValue,message:nil,details:nil)}
     private func handle(_ call:FlutterMethodCall,reply:@escaping FlutterResult){
         let complete:AxisV2EnrollmentChannelSession.Completion={result in
@@ -320,6 +567,14 @@ enum AxisV2EnrollmentBuildConfiguration{
         }
         do{
             switch call.method{
+            case "availability":
+                try AxisV2EnrollmentChannelSchema.empty(call.arguments)
+                reply(["enabled":(try? Self.productGroup()) != nil])
+            case "prepareReconnect":
+                try AxisV2EnrollmentChannelSchema.empty(call.arguments)
+                reply(try session.prepareReconnect())
+            case "reconnect":session.reconnect(try AxisV2EnrollmentChannelSchema.reconnect(call.arguments),completion:complete)
+            case "renew":session.renew(try AxisV2EnrollmentChannelSchema.renew(call.arguments),completion:complete)
             case "prepare":session.prepare(try AxisV2EnrollmentChannelSchema.prepare(call.arguments),completion:complete)
             case "confirm":session.confirm(try AxisV2EnrollmentChannelSchema.confirm(call.arguments),completion:complete)
             case "save":reply(try session.save(AxisV2EnrollmentChannelSchema.save(call.arguments)))
