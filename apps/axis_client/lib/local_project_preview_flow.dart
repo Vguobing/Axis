@@ -39,6 +39,7 @@ final class NativeLocalProjectPreview {
     required bool english,
     required bool Function() isCurrent,
     required Future<bool> Function() verifyCurrent,
+    Map<String, Object>? qaScope,
   }) async {
     Future<bool> verified() async {
       try {
@@ -52,6 +53,7 @@ final class NativeLocalProjectPreview {
       if (!await verified()) return LocalProjectPreviewOutcome.changed;
       final chosen = await channel.invokeMethod<Object?>('choose', {
         'english': english,
+        'qaScope': ?qaScope,
       });
       if (!isCurrent()) return LocalProjectPreviewOutcome.changed;
       if (chosen == null) return LocalProjectPreviewOutcome.cancelled;

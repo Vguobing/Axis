@@ -95,8 +95,38 @@ final class AxisLocalPreviewLease: @unchecked Sendable {
         Darwin.close(fd)
         if scoped { url.stopAccessingSecurityScopedResource() }
     }
-    #if AXIS_LOCAL_PROJECT_PREVIEW_QA
+    #if AXIS_LOCAL_PROJECT_PREVIEW_QA || AXIS_LOCAL_PROJECT_PREVIEW_QA_TEST
     func matchesQA(_ m: AxisLocalPreviewQA.Manifest) -> Bool { m.matchesRoot(displayPath,root) }
+    func qaListing(_ m:AxisLocalPreviewQA.Manifest) throws -> AxisLocalPreviewListing {
+        do {
+            try validateRoot()
+            guard matchesQA(m) else{throw AxisLocalPreviewFailure.changed}
+            let scan=openat(fd,".",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK)
+            guard scan>=0 else{throw AxisLocalPreviewFailure.changed}
+            guard let stream=fdopendir(scan) else{close(scan);throw AxisLocalPreviewFailure.changed}
+            defer{closedir(stream)}
+            var names=Set<String>()
+            while true {
+                guard current() else{throw AxisLocalPreviewFailure.changed};errno=0
+                guard let entry=readdir(stream) else{if errno != 0{throw AxisLocalPreviewFailure.changed};break}
+                let name=withUnsafePointer(to:&entry.pointee.d_name){$0.withMemoryRebound(to:CChar.self,capacity:Int(MAXNAMLEN)+1){String(validatingUTF8:$0)}}
+                guard let name,[".","..",AxisLocalPreviewQA.fixtureName].contains(name),names.insert(name).inserted else{throw AxisLocalPreviewFailure.changed}
+            }
+            guard names==Set([".","..",AxisLocalPreviewQA.fixtureName]) else{throw AxisLocalPreviewFailure.changed}
+            let result=try listing()
+            guard !result.limited,result.rows.count==1,let row=result.rows.first,row.readable,
+                  m.matchesFile(row.name,row.evidence) else{throw AxisLocalPreviewFailure.changed}
+            return result
+        } catch {revoke();throw AxisLocalPreviewFailure.changed}
+    }
+    func qaRead(_ row:AxisLocalPreviewRow,_ m:AxisLocalPreviewQA.Manifest)throws->String {
+        do {
+            guard let actual=try qaListing(m).rows.first,previewSameFile(row.evidence,actual.evidence),row.name==actual.name else{throw AxisLocalPreviewFailure.changed}
+            let text=try read(actual)
+            guard text==AxisLocalPreviewQA.fixtureText else{throw AxisLocalPreviewFailure.changed}
+            return text
+        } catch {revoke();throw AxisLocalPreviewFailure.changed}
+    }
     #endif
     func revoke() { lock.lock(); revoked = true; lock.unlock() }
     var isActive: Bool { current() }
@@ -500,7 +530,14 @@ final class AxisLocalProjectPreviewChannel: NSObject, NSTableViewDataSource, NST
         verify(stamp) { [weak self] ok in
             guard let self, self.requireCurrent(stamp), ok else { if self?.generation == stamp { self?.finish("changed") }; return }
             DispatchQueue.global(qos: .userInitiated).async {
+                #if AXIS_LOCAL_PROJECT_PREVIEW_QA
+                let result = Result {
+                    guard let m=AxisLocalPreviewQA.current() else{throw AxisLocalPreviewFailure.changed}
+                    return try lease.qaListing(m)
+                }
+                #else
                 let result = Result { try lease.listing() }
+                #endif
                 DispatchQueue.main.async {
                     guard self.requireCurrent(stamp) else { return }
                     self.verify(stamp) { ok in
@@ -527,7 +564,14 @@ final class AxisLocalProjectPreviewChannel: NSObject, NSTableViewDataSource, NST
         verify(stamp) { [weak self] ok in
             guard let self, self.requireCurrent(stamp), ok else { if self?.generation == stamp { self?.finish("changed") }; return }
             DispatchQueue.global(qos: .userInitiated).async {
+                #if AXIS_LOCAL_PROJECT_PREVIEW_QA
+                let result = Result {
+                    guard let m=AxisLocalPreviewQA.current() else{throw AxisLocalPreviewFailure.changed}
+                    return try lease.qaRead(row,m)
+                }
+                #else
                 let result = Result { try lease.read(row) }
+                #endif
                 DispatchQueue.main.async {
                     guard self.requireCurrent(stamp) else { return }
                     self.verify(stamp) { ok in
