@@ -112,7 +112,7 @@ actor AxisNativeVerifiedActorState {
               i["journalId"] as? String==receipt.scope.journalId,
               i["tlsFingerprint"] as? String==receipt.scope.tlsFingerprint else{throw AxisVerifiedActorFailure.scopeDenied}
     }
-    private func parse(_ response:AxisPinnedRemoteResponse,selectedSession:String?) throws ->([String:Any],Int64) {
+    static func parseSnapshot(_ response:AxisPinnedRemoteResponse,selectedSession:String?,receipt:AxisNativeEnrollmentReceipt) throws ->([String:Any],Int64,[String:Any]) {
         guard response.status==200 else{throw AxisVerifiedActorFailure.remoteDenied}
         guard let d=try? AxisEnrollmentJSON.decode(response.body,maxBytes:1024*1024),
               Set(d.keys)==["device","sessions","actions","events","sequence","serverTime","workbench"],
@@ -156,7 +156,7 @@ actor AxisNativeVerifiedActorState {
             previous=seq
         }
         guard previous==sequence else{throw AxisVerifiedActorFailure.stateDenied}
-        return(device,serverTime)
+        return(device,serverTime,d)
     }
 
     // Explicit one-shot verification. Close in all outcomes; there is no
@@ -172,7 +172,7 @@ actor AxisNativeVerifiedActorState {
         try await preflight(deadline)
         let path=selectedSession.map{"/api/state?sessionId="+$0} ?? "/api/state"
         let response=try await get(path,deadline:deadline,bearer:receipt.bearer)
-        let (device,serverTime)=try parse(response,selectedSession:selectedSession)
+        let (device,serverTime,_)=try Self.parseSnapshot(response,selectedSession:selectedSession,receipt:receipt)
         try await preflight(deadline)
         _ = try remaining(deadline)
         let at=try now()

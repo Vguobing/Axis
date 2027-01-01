@@ -48,6 +48,34 @@ private func rejected(_ action: () async throws -> Void) async throws {
                 catch AxisVerifiedActorFailure.stateDenied{}
                 print("PASS v2 state fixture");return
             }
+            if mode == "workbench"{
+                let wire=AxisPinnedRemoteTransport(scope:scope,lane:.workbenchReadV2)
+                defer{wire.close()}
+                stage="workbench grammar"
+                for path in ["/api/remote/pair-v2","/api/remote/renewal/start-v1","/api/recovery/lookup","/api/actions/a/decisions","/api/sessions/s/messages"]{
+                    try await rejected{_ = try await wire.request(method:"POST",path:path,body:Data("{}".utf8),bearer:token)}
+                }
+                for path in ["/api/sessions/s/history?limit=1&beforeSeq=2","/api/sessions/s/history?beforeSeq=0&limit=1","/api/sessions/s/history?beforeSeq=2&limit=51","/api/state?sessionId=s&extra=1"]{
+                    try await rejected{_ = try await wire.request(method:"GET",path:path,bearer:token)}
+                }
+                try await rejected{_ = try await wire.request(method:"GET",path:"/api/remote/credential-v1")}
+                try await rejected{_ = try await wire.request(method:"GET",path:"/api/identity",bearer:token)}
+                stage="workbench wire"
+                let h=try object(try await wire.request(method:"GET",path:"/api/health").body)
+                try require(h["capabilities"] as? [String]==["history-v1","enrollment-v2","credential-renewal-v1"])
+                let id=try object(try await wire.request(method:"GET",path:"/api/remote/identity").body)
+                try require(id["runtimeId"] as? String==runtime && id["journalId"] as? String==journal)
+                let status=try object(try await wire.request(method:"GET",path:"/api/remote/credential-v1",bearer:token).body)
+                try require(status["actor"] as? String==actor && status["generation"] as? Int64==1)
+                let state=try object(try await wire.request(method:"GET",path:"/api/state?sessionId="+session,bearer:token).body)
+                guard let w=state["workbench"] as? JSON,let messages=w["messages"] as? [JSON],
+                      let cursor=messages.last?["seq"] as? Int64,cursor>1 else{throw Failure.invalid}
+                let response=try await wire.request(method:"GET",path:"/api/sessions/\(session)/history?beforeSeq=\(cursor)&limit=1",bearer:token)
+                let history=try object(response.body)
+                try require(response.status==200 && history["sessionId"] as? String==session && (history["messages"] as? [JSON])?.count==1)
+                try response.body.write(to:file.deletingPathExtension().appendingPathExtension("history"),options:.atomic)
+                print("PASS v2 state fixture");return
+            }
             let transport = AxisPinnedRemoteTransport(scope: scope, lane: .authenticatedReadV2)
             defer { transport.close() }
             stage = "route grammar"

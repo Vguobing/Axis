@@ -347,6 +347,7 @@ private func consent(_ i:AxisEnrollmentV2Invitation,_ scope:AxisPinnedRemoteScop
     func pubs()throws->[AxisPinnedRemoteResponse]{try [response(h),response(id)]}
     var factoryCalls=0,renewWire:Wire?,verifyWire:Wire?,initialWire:Wire?,verificationFactoryCalls=0
     var foreground=true,hostGeneration:Int64=1
+    var workbenchWire:Wire?,workbenchCalls=0,unexpectedRowField=false
     func selectionStore()->AxisV2SelectionFileStore{AxisV2SelectionFileStore(testDirectory:dir,available:{foreground})}
     func makeSession()->AxisV2EnrollmentChannelSession{
         AxisV2EnrollmentChannelSession(factory:{i,label in
@@ -385,7 +386,32 @@ private func consent(_ i:AxisEnrollmentV2Invitation,_ scope:AxisPinnedRemoteScop
                         transport:wire,foreground:{foreground},clock:{fixture.clock.time},uptime:{fixture.clock.uptime},nonce:{client})
                         .renew(confirmed:true,timeout:timeout)
                     hostGeneration+=1;return receipt
-                },saveRenewed:{receipt in try fixture.vault.saveRenewed(receipt,consent:AxisV2RenewalStorageConsent(receipt:receipt,confirmed:true))})
+                },saveRenewed:{receipt in try fixture.vault.saveRenewed(receipt,consent:AxisV2RenewalStorageConsent(receipt:receipt,confirmed:true))},
+                readWorkbench:{selected,request,minSeq,minTime,generation,timeout in
+                    workbenchCalls+=1
+                    let wire=Wire(),l=selected.locator,t=fixture.clock.time
+                    let status=try response(["v":1,"actor":l.actorId,"generation":hostGeneration,
+                            "credentialIssuedAt":l.credentialIssuedAt,"expiresAt":selected.expiresAt])
+                    func message(_ seq:Int)->[String:Any]{["seq":seq,"id":"m-\(seq)","sessionId":"s-1",
+                        "role":"user","body":"fixture message \(seq)","createdAt":t,"actionId":NSNull()]}
+                    var state=try AxisEnrollmentJSON.decode(snapshot(issued:t).body)
+                    var workbench=state["workbench"] as! [String:Any]
+                    workbench["messages"]=[message(5)]
+                    workbench["projects"]=[["id":"p-1","name":"fixture","createdAt":t]]
+                    workbench["sessions"]=[["id":"s-1","title":"fixture","projectId":"p-1","updatedAt":t,"messageCount":2,"pendingCount":0]]
+                    state["events"]=[["seq":1,"kind":"fixture","actionId":NSNull(),"actor":actorId,"at":t,"detail":""]]
+                    if unexpectedRowField{workbench["projects"]=[["id":"p-1","name":"fixture","createdAt":t,"extra":"should never cross bridge"]]}
+                    state["workbench"]=workbench
+                    wire.responses=try pubs()+[status,response(state)]
+                    if case .history=request {
+                        wire.responses.append(try response(["sessionId":"s-1","messages":[message(2)],"hasMore":false,"nextBeforeSeq":NSNull()]))
+                    }
+                    wire.responses+=try pubs()+[status]
+                    workbenchWire=wire
+                    return try await AxisV2WorkbenchReadCoordinator(selected:selected,selection:store,vault:fixture.vault,
+                        transport:wire,available:{foreground},clock:{fixture.clock.time},uptime:{fixture.clock.uptime})
+                        .read(request,minimumSequence:minSeq,minimumServerTime:minTime,expectedGeneration:generation,timeout:timeout)
+                })
         })
     }
     func ask(_ start:(@escaping AxisV2EnrollmentChannelSession.Completion)->Void)async throws->[String:Any]{
@@ -429,7 +455,33 @@ private func consent(_ i:AxisEnrollmentV2Invitation,_ scope:AxisPinnedRemoteScop
     let verified=try await ask{second.reconnect(reconnect,completion:$0)}
     try check(verified["status"] as? String=="verified" && verified["saved"] as? Bool==true && verified["generation"] is NSNull && verified["bearer"]==nil)
     try check(verifyWire?.calls.compactMap(\.bearer)==[token(1)] && fixture.items.adds==1 && verificationFactoryCalls==1)
-    try second.close(h2)
+    let stateInput=try AxisV2EnrollmentChannelSchema.workbenchState(["handle":h2,"timeoutMs":7000,"sessionId":NSNull()])
+    let stateResult=try await ask{second.workbench(stateInput,completion:$0)}
+    try check(Set(stateResult.keys)==["handle","scope","actorId","generation","state"] && stateResult["generation"] is NSNull &&
+        stateResult["actorId"] as? String==actorId && stateResult["bearer"]==nil)
+    try check(workbenchWire?.calls.map(\.path)==["/api/health","/api/remote/identity","/api/remote/credential-v1",
+        "/api/state","/api/health","/api/remote/identity","/api/remote/credential-v1"] &&
+        workbenchWire?.calls.compactMap(\.bearer)==[token(1),token(1),token(1)])
+    let wrong=try AxisV2EnrollmentChannelSchema.workbenchHistory(["handle":h2,"timeoutMs":7000,"sessionId":"s-1","beforeSeq":4,"limit":2])
+    try await denyAsync(.invalidInput){_ = try await ask{second.workbench(wrong,completion:$0)}}
+    try check(workbenchCalls==1)
+    let history=try AxisV2EnrollmentChannelSchema.workbenchHistory(["handle":h2,"timeoutMs":7000,"sessionId":"s-1","beforeSeq":5,"limit":2])
+    let historyResult=try await ask{second.workbench(history,completion:$0)}
+    try check(Set(historyResult.keys)==["handle","scope","actorId","generation","history"] &&
+        (historyResult["history"] as? [String:Any])?["nextBeforeSeq"] is NSNull &&
+        historyResult["generation"] is NSNull)
+    try check(workbenchWire?.calls.map(\.path)==["/api/health","/api/remote/identity","/api/remote/credential-v1",
+        "/api/state?sessionId=s-1","/api/sessions/s-1/history?beforeSeq=5&limit=2","/api/health","/api/remote/identity","/api/remote/credential-v1"] &&
+        workbenchWire?.calls.compactMap(\.bearer)==Array(repeating:token(1),count:4) &&
+        workbenchWire?.calls.allSatisfy{$0.method=="GET" && $0.body==nil}==true)
+    try await denyAsync(.invalidInput){_ = try await ask{second.workbench(history,completion:$0)}}
+    try check(workbenchCalls==2)
+    hostGeneration=2
+    try await denyAsync(.workbenchDenied){_ = try await ask{second.workbench(stateInput,completion:$0)}}
+    try check(workbenchWire?.calls.count==3 && workbenchCalls==3)
+    try await denyAsync(.staleHandle){_ = try await ask{second.workbench(stateInput,completion:$0)}}
+    hostGeneration=1
+    print("PASS: selected native V2 workbench state and exact bounded history, no exported credential, cursor replay and generation change denied")
     try await denyAsync(.selectionConflict){_ = try await ask{second.prepare(prepare,completion:$0)}}
     try check(factoryCalls==1)
     print("PASS: product native initial enrollment, separately saved selector, reopen/verified read-only, no actor replacement")
@@ -455,7 +507,25 @@ private func consent(_ i:AxisEnrollmentV2Invitation,_ scope:AxisPinnedRemoteScop
     let reconnected=try await ask{fourth.reconnect(AxisV2EnrollmentChannelSchema.Reconnect(handle:h5,timeout:7),completion:$0)}
     try check(reconnected["status"] as? String=="verified" && reconnected["generation"] as? Int64==2 &&
               verifyWire?.calls.compactMap(\.bearer)==[token(3)])
-    try fourth.close(h5)
+    let freshInput=try AxisV2EnrollmentChannelSchema.workbenchState(["handle":h5,"timeoutMs":7000,"sessionId":"s-1"])
+    let freshState=try await ask{fourth.workbench(freshInput,completion:$0)}
+    try check(freshState["generation"] as? Int64==2 && workbenchWire?.calls.compactMap(\.bearer)==Array(repeating:token(3),count:3))
+    unexpectedRowField=true
+    try await denyAsync(.workbenchDenied){_ = try await ask{fourth.workbench(freshInput,completion:$0)}}
+    try check(workbenchWire?.calls.count==4)
+    unexpectedRowField=false
+    let fifth=makeSession(),h6=try handle(fifth.prepareReconnect())
+    _ = try await ask{fifth.reconnect(AxisV2EnrollmentChannelSchema.Reconnect(handle:h6,timeout:7),completion:$0)}
+    let cancelInput=try AxisV2EnrollmentChannelSchema.workbenchState(["handle":h6,"timeoutMs":7000,"sessionId":NSNull()])
+    let previousCalls=workbenchCalls
+    let cancelled=await withCheckedContinuation{(c:CheckedContinuation<Result<[String:Any]?,AxisV2ChannelFailure>,Never>) in
+        fifth.workbench(cancelInput){c.resume(returning:$0)}
+        foreground=false
+    }
+    if case .failure(.foregroundRequired)=cancelled{}else{throw Failure.invalid}
+    try check(workbenchCalls==previousCalls)
+    foreground=true
+    print("PASS: renewed native workbench generation, unexpected nested fields and inactive pre-dispatch denied")
     print("PASS: native product same actor 24h renewal, separately saved generation pointer, explicit reopen status verification")
     foreground=false
     try deny(.foregroundRequired){_ = try fourth.prepareReconnect()}

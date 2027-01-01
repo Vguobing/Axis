@@ -8,7 +8,7 @@ import {once} from 'node:events';
 import net from 'node:net';
 import {randomBytes,randomUUID,generateKeyPairSync,sign} from 'node:crypto';
 import {AxisStore} from '../services/host/store.mjs';
-import {migrateRemoteDeviceIdentityV2} from '../services/host/remote_device_identity_registry.mjs';
+import {migrateRemoteDeviceIdentityV2,migrateRemoteCredentialRenewalFixture} from '../services/host/remote_device_identity_registry.mjs';
 import {createRemoteStoreBridgeV2} from '../services/host/remote_store_bridge_v2.mjs';
 import {createRemoteStoreBridge} from '../services/host/remote_store_bridge.mjs';
 import {certificateFingerprint,closeRemoteTransport,pinnedRemoteRequest} from '../services/host/remote_transport.mjs';
@@ -19,18 +19,19 @@ before(()=>{if(process.platform!=='darwin')return;build=mkdtempSync(join(tmpdir(
   execFileSync('swiftc',['-parse-as-library','-module-cache-path',join(build,'cache'),...['AxisPinnedRemoteTransport.swift','AxisRemoteInstallationProof.swift','AxisNativeEnrollmentTransport.swift','AxisSecureInstallationKeyStorage.swift','AxisRemoteCredentialsV2.swift','AxisRemoteCredentialRenewal.swift','AxisNativeVerifiedActorState.swift'].map(x=>resolve('apps/axis_client/ios/Runner',x)),resolve('tests/native-v2-state-probe.swift'),'-o',probe],{stdio:'inherit'});});
 after(()=>{if(build)rmSync(build,{recursive:true,force:true});});
 const gate={timeout:40000,skip:process.platform==='darwin'?false:'Requires Apple TLS runtime'};
-async function fixture(t,version=2){
+async function fixture(t,version=2,renewal=false){
   const dir=mkdtempSync(join(tmpdir(),'axis-v2-read-disposable-')),keyPath=join(dir,'key.pem'),certificatePath=join(dir,'crt.pem');
   const admin=randomBytes(32).toString('base64url');let bridge,store;
   t.after(async()=>{if(bridge){bridge.closeEnrollment();await closeRemoteTransport(bridge.server);}if(store)store.close();rmSync(dir,{recursive:true,force:true});});
   execFileSync('openssl',['req','-x509','-newkey','rsa:2048','-sha256','-nodes','-days','1','-subj','/CN=Axis isolated read fixture','-addext','subjectAltName=IP:127.0.0.1','-addext','extendedKeyUsage=serverAuth','-addext','basicConstraints=critical,CA:FALSE','-keyout',keyPath,'-out',certificatePath],{stdio:'ignore'});
   const key=readFileSync(keyPath),certificate=readFileSync(certificatePath),at=Date.now();
-  store=new AxisStore(join(dir,'disposable.sqlite'),admin,{clock:()=>at});
+  store=new AxisStore(join(dir,'disposable.sqlite'),admin,{clock:()=>at,allowRemoteCredentialRenewalFixture:renewal});
   const reserve=net.createServer();reserve.listen(0,'127.0.0.1');await once(reserve,'listening');const port=reserve.address().port;await new Promise(r=>reserve.close(r));
   const scope=Object.freeze({endpoint:'https://127.0.0.1:'+port,tlsFingerprint:certificateFingerprint(certificate),runtimeId:store.runtimeId,journalId:store.journalId});
   const legacy=store.issueRemoteDevice('Synthetic old',scope);
   if(version===2)migrateRemoteDeviceIdentityV2(store,{backupBeforeMigration(s){const path=join(dir,'backup.sqlite');closeSync(openSync(path,'wx',0o600));s.db.prepare('VACUUM INTO ?').run(path);const fd=openSync(path,'r+');try{fsyncSync(fd);}finally{closeSync(fd);}return true;}});
-  bridge=(version===2?createRemoteStoreBridgeV2:createRemoteStoreBridge)({store,key,certificate,getScope:()=>scope,allowTestLoopback:true});
+  if(renewal)migrateRemoteCredentialRenewalFixture(store,{backupBeforeMigration(s){const path=join(dir,'renewal-backup.sqlite');closeSync(openSync(path,'wx',0o600));s.db.prepare('VACUUM INTO ?').run(path);const fd=openSync(path,'r+');try{fsyncSync(fd);}finally{closeSync(fd);}return true;}});
+  bridge=(version===2?createRemoteStoreBridgeV2:createRemoteStoreBridge)({store,key,certificate,getScope:()=>scope,allowTestLoopback:true,...(renewal?{enableRenewalFixture:true}:{})});
   const observed=[];bridge.server.on('request',req=>observed.push({path:req.url,method:req.method,auth:req.headers.authorization!==undefined,journal:req.headers['x-axis-journal-id']}));
   bridge.server.listen(port,'127.0.0.1');await once(bridge.server,'listening');
   const a=store.auth(admin),p=store.workbench.createProject(a,{requestId:randomUUID(),name:'Synthetic project'});
@@ -57,11 +58,12 @@ async function run(f,mode,credential,override=f.scope){
   try{
     const [code]=await once(child,'close');assert.equal(code,0,err.match(/FAIL v2 state fixture at [a-z ]+/)?.[0]??'Swift state probe failed');
     assert.match(out,/PASS v2 state fixture/);
+    if(mode==='workbench')return JSON.parse(readFileSync(prefix+'.history','utf8'));
     if(mode==='success'){
       const state=readFileSync(prefix+'.state','utf8'),health=readFileSync(prefix+'.health','utf8'),identity=readFileSync(prefix+'.identity','utf8');
       return {state,health,identity};
     }
-  }finally{clearTimeout(timer);for(const path of [input,prefix+'.state',prefix+'.health',prefix+'.identity'])rmSync(path,{force:true});}
+  }finally{clearTimeout(timer);for(const path of [input,prefix+'.state',prefix+'.health',prefix+'.identity',prefix+'.history'])rmSync(path,{force:true});}
 }
 function expected(f,includeSensitive){
   return [
@@ -114,4 +116,15 @@ test('actual native verifier creates fresh actor evidence from v2 journal and re
   f.store.revoke(f.store.auth(f.admin),first.device.id);
   await run(f,'evidence-revoked',first);
   assert.deepEqual(f.observed,expected(f,true));
+});
+
+test('actual Swift workbench lane pinned credential status and exact history with no mutation',gate,async t=>{
+  const f=await fixture(t,2,true),first=await f.enroll(),history=await run(f,'workbench',first);
+  const snapshot=f.store.snapshot(f.store.auth(first.token,{remoteScope:f.scope}),f.sessionId);
+  const before=snapshot.workbench.messages.at(-1).seq;
+  const query='/api/sessions/'+f.sessionId+'/history?beforeSeq='+before+'&limit=1';
+  const auth=path=>({path,method:'GET',auth:true,journal:f.scope.journalId});
+  assert.deepEqual(f.observed,[...expected(f,false),auth('/api/remote/credential-v1'),auth('/api/state?sessionId='+f.sessionId),auth(query)]);
+  assert.deepEqual(history,JSON.parse(JSON.stringify(f.store.workbench.history(f.sessionId,before,1))));
+  assert.ok(!JSON.stringify(history).includes(first.token));
 });

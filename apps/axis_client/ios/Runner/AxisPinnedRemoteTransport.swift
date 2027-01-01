@@ -250,7 +250,7 @@ final class AxisPinnedRemoteTransport: @unchecked Sendable {
     // V2 is currently only for the isolated native enrollment session; it
     // has no general authenticated workspace route or legacy fallback.
     // V2 read-only is a separate lane, with no enrollment or mutation route.
-    enum Lane: Sendable { case legacyV1, enrollmentV2, authenticatedReadV2, credentialRenewalV1 }
+    enum Lane: Sendable { case legacyV1, enrollmentV2, authenticatedReadV2, credentialRenewalV1, workbenchReadV2 }
     let scope: AxisPinnedRemoteScope
     private let lane: Lane
     private let lock = NSLock()
@@ -265,6 +265,11 @@ final class AxisPinnedRemoteTransport: @unchecked Sendable {
         if lane == .credentialRenewalV1 {
             if method == "POST" && ["/api/remote/renewal/challenge-v1", "/api/remote/renewal/complete-v1"].contains(path) { return .renewalProof }
             if method == "GET" && path == "/api/remote/credential-v1" { return .approver }
+            return nil
+        }
+        if lane == .workbenchReadV2 {
+            if method == "GET" && (path == "/api/remote/credential-v1" ||
+               axisExactMatch(#"/api/state(?:\?sessionId=[a-zA-Z0-9-]{1,128})?"#, path) || axisRemoteHistoryPath(path)) {return .approver}
             return nil
         }
         if lane == .authenticatedReadV2 {

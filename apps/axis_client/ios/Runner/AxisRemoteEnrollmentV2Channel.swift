@@ -20,6 +20,7 @@ enum AxisV2ChannelFailure:String,Error,Equatable {
     case saveDenied="save_denied", saveUnconfirmed="save_unconfirmed", unavailable
     case selectionAbsent="selection_absent", selectionConflict="selection_conflict", selectionUnconfirmed="selection_unconfirmed"
     case reconnectDenied="reconnect_denied", renewalRequired="renewal_required", receiptUnverified="receipt_unverified"
+    case workbenchDenied="workbench_denied", staleState="stale_state"
 
     static func redact(_ error:Error)->Self{
         if let e=error as? Self{return e}
@@ -29,6 +30,15 @@ enum AxisV2ChannelFailure:String,Error,Equatable {
             case .conflict,.invalid:return .selectionConflict
             case .unknown:return .selectionUnconfirmed
             case .storage:return .unavailable
+            }
+        }
+        if let e=error as? AxisV2WorkbenchFailure{
+            switch e{
+            case .invalidInput:return .invalidInput
+            case .closed:return .cancelled
+            case .selectionDenied:return .selectionConflict
+            case .staleState:return .staleState
+            default:return .workbenchDenied
             }
         }
         if let e=error as? AxisV2ReconnectFailure{
@@ -74,6 +84,7 @@ enum AxisV2EnrollmentChannelSchema{
     struct Save {let handle:String;let confirmed:Bool}
     struct Reconnect {let handle:String;let timeout:TimeInterval}
     struct Renew {let handle:String;let confirmed:Bool;let timeout:TimeInterval}
+    struct Workbench {let handle:String;let request:AxisV2WorkbenchRead;let timeout:TimeInterval}
     private static func exact(_ value:Any?,_ keys:Set<String>)throws->[String:Any]{
         guard let map=value as? [String:Any],Set(map.keys)==keys else{throw AxisV2ChannelFailure.invalidInput}
         return map
@@ -125,6 +136,18 @@ enum AxisV2EnrollmentChannelSchema{
     static func reconnect(_ value:Any?)throws->Reconnect{
         let m=try exact(value,["handle","timeoutMs"])
         return Reconnect(handle:try handle(m["handle"]),timeout:try timeout(m["timeoutMs"]))
+    }
+    static func workbenchState(_ value:Any?)throws->Workbench{
+        let m=try exact(value,["handle","sessionId","timeoutMs"])
+        let session=AxisV2WorkbenchReadCoordinator.identifier(m["sessionId"])
+        guard session != nil || m["sessionId"] is NSNull else{throw AxisV2ChannelFailure.invalidInput}
+        return Workbench(handle:try handle(m["handle"]),request:.state(session),timeout:try timeout(m["timeoutMs"]))
+    }
+    static func workbenchHistory(_ value:Any?)throws->Workbench{
+        let m=try exact(value,["handle","sessionId","beforeSeq","limit","timeoutMs"])
+        guard let s=AxisV2WorkbenchReadCoordinator.identifier(m["sessionId"]),let before=AxisV2WorkbenchReadCoordinator.integer(m["beforeSeq"]),before>0,
+              let limit=AxisV2WorkbenchReadCoordinator.integer(m["limit"]),(1...50).contains(limit) else{throw AxisV2ChannelFailure.invalidInput}
+        return Workbench(handle:try handle(m["handle"]),request:.history(s,before,Int(limit)),timeout:try timeout(m["timeoutMs"]))
     }
     static func renew(_ value:Any?)throws->Renew{
         let m=try exact(value,["handle","confirmed","timeoutMs"])
@@ -181,6 +204,7 @@ enum AxisV2EnrollmentBuildConfiguration{
     let verify:(AxisV2SelectedLocator,TimeInterval)async throws->AxisV2ReconnectSummary
     let renew:(AxisV2SelectedLocator,TimeInterval)async throws->AxisRenewalVerifiedReceipt
     let saveRenewed:(AxisRenewalVerifiedReceipt)throws->AxisV2CredentialLocator
+    var readWorkbench:((AxisV2SelectedLocator,AxisV2WorkbenchRead,Int64,Int64,Int64?,TimeInterval)async throws->AxisV2WorkbenchReadResult)? = nil
 }
 
 @MainActor final class AxisV2EnrollmentChannelSession{
@@ -198,12 +222,15 @@ enum AxisV2EnrollmentBuildConfiguration{
         var summary:AxisV2EnrollmentSummary?
         var initialIntent:AxisV2InitialIntent?
     }
-    private enum ReconnectStage{case prepared,reconnecting,verified,renewing,renewed}
+    private enum ReconnectStage{case prepared,reconnecting,verified,readingWorkbench,renewing,renewed}
     private struct SavedActive {
         let handle:String,device:AxisV2DeviceDependencies,selected:AxisV2SelectedLocator
         var stage:ReconnectStage
         var flight:Flight?
         var receipt:AxisRenewalVerifiedReceipt?
+        var lastSequence:Int64=0,lastServerTime:Int64=0,observedGeneration:Int64?
+        var workbenchSession:String?,nextBeforeSeq:Int64?
+
     }
     private let factory:Factory
     private let deviceFactory:DeviceFactory?
@@ -381,6 +408,44 @@ enum AxisV2EnrollmentBuildConfiguration{
             flight.callback(.success(map))
         }catch{finishSavedFailure(handle:handle,epoch:epoch,error:.redact(error))}
     }
+    func workbench(_ input:AxisV2EnrollmentChannelSchema.Workbench,completion:@escaping Completion){
+        guard !disposed else{completion(.failure(.closed));return}
+        guard var value=saved,value.handle==input.handle else{completion(.failure(.staleHandle));return}
+        guard value.flight==nil else{completion(.failure(.busy));return}
+        guard value.stage == .verified else{completion(.failure(.staleHandle));return}
+        guard canStart() else{detachSaved(value);completion(.failure(.foregroundRequired));return}
+        guard value.device.clock()<value.selected.expiresAt else{detachSaved(value);completion(.failure(.renewalRequired));return}
+        guard let read=value.device.readWorkbench else{completion(.failure(.unavailable));return}
+        if case .history(let s,let before,_)=input.request{
+            guard value.workbenchSession==s,value.nextBeforeSeq==before else{completion(.failure(.invalidInput));return}
+        }
+        let epoch=UUID(),selection=value.selected,device=value.device,minSeq=value.lastSequence,minTime=value.lastServerTime,gen=value.observedGeneration
+        value.stage = .readingWorkbench;value.flight=Flight(id:epoch,callback:completion,task:nil);saved=value
+        let task=Task{[weak self] in
+            do{
+                guard let self,self.beginSaved(handle:input.handle,epoch:epoch) else{return}
+                guard try device.selection.load()==selection else{throw AxisV2ChannelFailure.selectionConflict}
+                let result=try await read(selection,input.request,minSeq,minTime,gen,input.timeout)
+                self.finishedWorkbench(handle:input.handle,epoch:epoch,request:input.request,result:result)
+            }catch{self?.finishSavedFailure(handle:input.handle,epoch:epoch,error:.redact(error))}
+        }
+        saved?.flight?.task=task
+    }
+    private func finishedWorkbench(handle:String,epoch:UUID,request:AxisV2WorkbenchRead,result:AxisV2WorkbenchReadResult){
+        guard var value=saved,value.handle==handle,let flight=value.flight,flight.id==epoch else{return}
+        do{
+            guard canStart(),!Task.isCancelled,result.selected==value.selected,try value.device.selection.load()==value.selected,
+                value.device.clock()<value.selected.expiresAt,result.sequence>=value.lastSequence,result.serverTime>=value.lastServerTime,
+                value.observedGeneration==nil || result.observedGeneration==value.observedGeneration else{throw AxisV2ChannelFailure.staleState}
+            value.stage = .verified;value.flight=nil;value.lastSequence=result.sequence;value.lastServerTime=result.serverTime
+            value.observedGeneration=result.observedGeneration;value.workbenchSession=result.selectedSession;value.nextBeforeSeq=result.nextBeforeSeq;saved=value
+            let field:String
+            switch request{case .state:field="state";case .history:field="history"}
+            let l=value.selected.locator
+            flight.callback(.success(["handle":handle,"scope":Self.scope(l.scope),"actorId":l.actorId,
+                "generation":l.generation as Any? ?? NSNull(),field:result.body]))
+        }catch{finishSavedFailure(handle:handle,epoch:epoch,error:.redact(error))}
+    }
     func renew(_ input:AxisV2EnrollmentChannelSchema.Renew,completion:@escaping Completion){
         guard !disposed else{completion(.failure(.closed));return}
         guard var value=saved,value.handle==input.handle else{completion(.failure(.staleHandle));return}
@@ -521,6 +586,9 @@ enum AxisV2EnrollmentBuildConfiguration{
                         .renew(confirmed:true,timeout:timeout)
                 },saveRenewed:{receipt in
                     try vault.saveRenewed(receipt,consent:AxisV2RenewalStorageConsent(receipt:receipt,confirmed:true))
+                },readWorkbench:{selected,request,minSeq,minTime,generation,timeout in
+                    try await AxisV2WorkbenchReadCoordinator(selected:selected,selection:AxisV2SelectionFileStore(available:available),vault:vault,available:available)
+                        .read(request,minimumSequence:minSeq,minimumServerTime:minTime,expectedGeneration:generation,timeout:timeout)
                 })
         })
         channel.setMethodCallHandler{[weak self] call,reply in
@@ -575,6 +643,8 @@ enum AxisV2EnrollmentBuildConfiguration{
                 reply(try session.prepareReconnect())
             case "reconnect":session.reconnect(try AxisV2EnrollmentChannelSchema.reconnect(call.arguments),completion:complete)
             case "renew":session.renew(try AxisV2EnrollmentChannelSchema.renew(call.arguments),completion:complete)
+            case "workbenchState":session.workbench(try AxisV2EnrollmentChannelSchema.workbenchState(call.arguments),completion:complete)
+            case "workbenchHistory":session.workbench(try AxisV2EnrollmentChannelSchema.workbenchHistory(call.arguments),completion:complete)
             case "prepare":session.prepare(try AxisV2EnrollmentChannelSchema.prepare(call.arguments),completion:complete)
             case "confirm":session.confirm(try AxisV2EnrollmentChannelSchema.confirm(call.arguments),completion:complete)
             case "save":reply(try session.save(AxisV2EnrollmentChannelSchema.save(call.arguments)))
