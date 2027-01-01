@@ -6,6 +6,7 @@
 #include "../services/host/native/local_chat_real_wire.h"
 #include "../services/host/native/local_chat_real_runtime_seal.h"
 #include "../services/host/native/local_chat_guided_state.h"
+#include "../services/host/native/local_model_policy.h"
 extern int32_t axis_real_receiver_guard(const void *,const char *,int32_t);
 extern void *axis_real_ledger_begin(const void *,const char *,const unsigned char *,intptr_t,char *,char *,char *);
 extern intptr_t axis_real_ledger_burn(const void *,const char *,void *,unsigned char *,intptr_t);
@@ -14,7 +15,8 @@ extern int32_t axis_real_ledger_settle(const void *,const char *,void *,const un
 int main(void){
     // Presentation-only wizard: no skipped screen, restart, or multiple
     // primary action controls; review is a separate state from execution.
-    const uint64_t required=UINT64_C(4249496448),ram=UINT64_C(17179869184);
+    _Static_assert(AXIS_REQUIRED_AVAILABLE==UINT64_C(4249496448),"LIGHT resource policy changed; review explicit safety threshold");
+    const uint64_t required=AXIS_REQUIRED_AVAILABLE,ram=UINT64_C(17179869184);
     assert(axis_guided_memory_classify(true,ram,UINT64_C(2715205632),required)==AXIS_GUIDE_MEMORY_INSUFFICIENT);
     assert(axis_guided_memory_classify(true,ram,required-1,required)==AXIS_GUIDE_MEMORY_INSUFFICIENT&&axis_guided_memory_classify(true,ram,required,required)==AXIS_GUIDE_MEMORY_READY);
     assert(axis_guided_memory_classify(false,ram,required,required)==AXIS_GUIDE_MEMORY_UNKNOWN&&axis_guided_memory_classify(true,ram,ram+1,required)==AXIS_GUIDE_MEMORY_UNKNOWN);

@@ -8,7 +8,7 @@ base=services/host/native
 flags=(-Wall -Wextra -Werror -Wno-unused-function -Wno-deprecated-declarations -mmacosx-version-min=12.0)
 xcrun clang "${flags[@]}" -fobjc-arc -D AXIS_REAL_RECEIVER_NO_MAIN=1 -c "$base/local_chat_real_receiver.m" -o "$qa/receiver.o"
 xcrun clang "${flags[@]}" -c "$base/local_chat_contract.c" -o "$qa/contract.o"
-xcrun clang "${flags[@]}" -c tests/native-local-chat-real-receiver-deny-test.c -o "$qa/test.o"
+xcrun clang "${flags[@]}" -D AXIS_LOCAL_MODEL_PROFILE_LIGHT=1 -c tests/native-local-chat-real-receiver-deny-test.c -o "$qa/test.o"
 arch=$(uname -m); xcrun swiftc -warnings-as-errors -parse-as-library -target "$arch-apple-macos12.0" -module-cache-path "$qa/cache" "$base/AxisLocalChatXPCManifest.swift" "$base/AxisLocalChatRealReceiverLedger.swift" "$qa/receiver.o" "$qa/contract.o" "$qa/test.o" -framework Foundation -framework Security -framework CoreFoundation -o "$qa/test"
 "$qa/test"
 # The schema/transaction implementation is derived without relabeling from
