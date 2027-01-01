@@ -18,6 +18,8 @@
 
 **14:31 续期产品入口候选：** GitHub同步35次至 `22bd148` 已独立验证。`a2bb60d` 管理主机真实异常/正常重开、`82e13ef` Mac管理UI真实Dart→Node、`1998ce1` 手机Flutter授权入口、`1285731` 原生同actor续期、选择持久化及首次绑定unknown fence。全量Flutter438 PASS，最新原生19+4组及iPhoneSDK、6个真实协议/管理进程专项独立通过。实装Mac0128/iPhone0129；默认新路径关闭，未证实实体Keychain/生产工作台、旧8槽回收与待确认恢复。下一交付0130预留，先完整真实闭环再启。详情 [全局路线](docs/PROJECT-STATUS.md) 与 [今日日志](docs/work-log/2027-01-01.md)。
 
+**14:54 P0两条实际进展：** `b54c8e7` 原生手机只读工作台实TLS/state/history，`3b3ccbe` 受双配置门控制的原生旧代次维护/同actor恢复、Dart `d93d812`；全量Flutter446、固定Node495/13已知SKIP、最新native维护8+coordinator21通过。`88e7351` 实际嵌入XPC源码/双组件编译、本机已有Apple Development真实QA签名成功，但外部写OS容器配置EPERM，未发生真实通信、未启用模型，必须改为组件本身验签自配置并另获实测许可；不弱化OS权限。实装仍Mac0128/iPhone0129，公开main上一轮 be31c32，下一0130预留。见[全局路线](docs/PROJECT-STATUS.md)与[今日日志](docs/work-log/2027-01-01.md)。
+
 ## 接手先看：当前可操作状态（2026-12-31 21:10 CST）
 
 | 事项 | 当前事实与下一关 |
