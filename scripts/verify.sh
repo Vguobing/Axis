@@ -25,6 +25,7 @@ if [[ "$(uname -s)" == Darwin ]]; then
   bash scripts/native-verified-actor-state-test.sh
   bash scripts/native-v2-enrollment-coordinator-test.sh
   bash scripts/native-v2-selection-test.sh
+  bash scripts/native-v2-maintenance-test.sh
   bash scripts/native-conversation-save-test.sh
   bash scripts/native-conversation-directory-save-test.sh
   bash scripts/native-conversation-export-channel-test.sh
@@ -45,6 +46,7 @@ if [[ "$(uname -s)" == Darwin ]]; then
   bash scripts/native-provider-signing-qa-test.sh
   bash scripts/native-local-chat-receiver-ledger-test.sh
   bash scripts/native-local-chat-xpc-test.sh
+  bash scripts/native-local-chat-xpc-fixture-test.sh
   bash scripts/native-portable-host-config-test.sh
   bash scripts/native-portable-host-resolver-test.sh
   bash scripts/native-portable-runtime-guard-test.sh
