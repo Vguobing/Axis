@@ -97,8 +97,12 @@ private func child(_ args:[String])throws{
                                    ["credentialExpiresAt":at+86_400_001],["projectId":"a/b"],["grantId":"BAD"],["unrecognized":1]]{
             try rejected{_ = try grant(override:wrong)}
         }
-        let nilGen=try grant(1,localGen:.some(nil))
-        try check(nilGen.generation==1,"status observes actual gen even if selected nil")
+        // A host status number does not establish a durable local generation.
+        try deny(.unverified){_ = try grant(1,localGen:.some(nil))}
+        try deny(.unverified){_ = try grant(2,localGen:.some(nil))}
+        try deny(.unverified){_ = try grant(1,localGen:.some(2))}
+        try deny(.unverified){_ = try grant(2,localGen:.some(1))}
+        try check(try grant(2,localGen:.some(2)).generation==2,"known exact generation accepted")
         let s=try selected()
         try rejected{_ = try AxisV2WorkspaceGrant(pinnedResponse:response(["v":2]),verifiedScope:s.scope,selected:s,now:at+10)}
         print("PASS: strict pinned status grammar, exact current actor/scope/key/generation and expiry")

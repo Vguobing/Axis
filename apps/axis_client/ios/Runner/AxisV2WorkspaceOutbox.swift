@@ -107,7 +107,9 @@ struct AxisV2WorkspaceGrant:Equatable,Sendable {
               selected.scope==verifiedScope,AxisV2WorkspaceValues.hex(selected.fingerprint,64),
               let project=m["projectId"] as? String,AxisV2WorkspaceValues.id(project),
               let session=m["sessionId"] as? String,AxisV2WorkspaceValues.id(session),
-              let gen=int(m["generation"]),gen>0,selected.generation.map({$0==gen}) ?? true,
+              // The selected durable locator must already bind this generation.
+              // Observing a host number cannot upgrade an unknown legacy locator.
+              let gen=int(m["generation"]),gen>0,let selectedGen=selected.generation,selectedGen==gen,
               let issued=int(m["credentialIssuedAt"]),issued==selected.credentialIssuedAt,
               issued<=AxisV2WorkspaceValues.max-AxisV2WorkspaceValues.ttl,
               let credentialExpiry=int(m["credentialExpiresAt"]),credentialExpiry==issued+AxisV2WorkspaceValues.ttl,
