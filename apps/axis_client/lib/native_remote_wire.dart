@@ -91,10 +91,10 @@ final class NativeRemoteWire implements RemoteWire {
       return await channel.invokeMethod<Object?>(method, arguments);
     } on PlatformException catch (error) {
       throw RemoteTransportException(
-        _safeCodes.contains(error.code) ? error.code : 'network_denied',
+        _safeCodes.contains(error.code) ? error.code : 'request_denied',
       );
     } catch (_) {
-      throw const RemoteTransportException('network_denied');
+      throw const RemoteTransportException('request_denied');
     }
   }
 

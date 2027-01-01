@@ -256,6 +256,20 @@ struct NativeRemoteChannelTest {
         session.request(try input(first)) { if case .failure(let e) = $0 { stale.append(e) } }
         try check(stale == [.staleHandle], "old request stale")
 
+        for code in [URLError.notConnectedToInternet, .networkConnectionLost, .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed] {
+            try check(AxisPinnedRemoteError.urlLoadingFailure(URLError(code)) == .networkDenied, "explicit connection error")
+        }
+        try check(AxisPinnedRemoteError.urlLoadingFailure(URLError(.timedOut)) == .deadline, "explicit timeout")
+        for code in [URLError.secureConnectionFailed, .serverCertificateUntrusted, .serverCertificateHasBadDate,
+                     .clientCertificateRejected] {
+            try check(AxisPinnedRemoteError.urlLoadingFailure(URLError(code)) == .trustDenied, "TLS errors never transient")
+        }
+        for code in [URLError.unknown, .badServerResponse, .httpTooManyRedirects, .userAuthenticationRequired] {
+            try check(AxisPinnedRemoteError.urlLoadingFailure(URLError(code)) == .requestDenied, "unknown/protocol error not transient")
+        }
+        try check(AxisPinnedRemoteError.urlLoadingFailure(NSError(domain: "synthetic", code: URLError.networkConnectionLost.rawValue)) == .requestDenied, "wrong error domain")
+        try check(AxisPinnedRemoteError.urlLoadingFailure(URLError(.cancelled)) == .cancelled, "cancellation not network loss")
+
         let second = try session.open(scope)
         try check(second != first && made.count == 2, "new scope unique")
         var secondResults = [Result<AxisPinnedRemoteResponse, AxisRemoteChannelError>]()
@@ -274,7 +288,7 @@ struct NativeRemoteChannelTest {
         try await wait("next flight") { made[1].callCount == 2 }
         try made[1].resolve(.failure(ChannelFixtureError.sensitiveSyntheticError))
         try await wait("redacted error") { secondResults.count == 2 }
-        if case .failure(.networkDenied) = secondResults[1] {} else {
+        if case .failure(.requestDenied) = secondResults[1] {} else {
             throw ChannelFixtureError.failure("unknown error redacted")
         }
 

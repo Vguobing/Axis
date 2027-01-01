@@ -9,6 +9,23 @@ import Network
 enum AxisPinnedRemoteError: String, Error {
     case invalidInput, busy, closed, cancelled, deadline
     case trustDenied, redirectDenied, requestDenied, responseDenied, networkDenied
+
+    // Only explicit URL loading connection failures are transient. A TLS,
+    // proxy, malformed-response or unknown error cannot authorize recovery.
+    static func urlLoadingFailure(_ error: Error) -> Self {
+        let value = error as NSError
+        guard value.domain == NSURLErrorDomain else { return .requestDenied }
+        switch URLError.Code(rawValue: value.code) {
+        case .timedOut: return .deadline
+        case .notConnectedToInternet, .networkConnectionLost, .cannotConnectToHost,
+             .cannotFindHost, .dnsLookupFailed: return .networkDenied
+        case .secureConnectionFailed, .serverCertificateHasBadDate, .serverCertificateUntrusted,
+             .serverCertificateHasUnknownRoot, .serverCertificateNotYetValid,
+             .clientCertificateRejected, .clientCertificateRequired: return .trustDenied
+        case .cancelled: return .cancelled
+        default: return .requestDenied
+        }
+    }
 }
 
 private func axisExactMatch(_ pattern: String, _ value: String) -> Bool {
@@ -580,12 +597,12 @@ private final class AxisPinnedRemoteOperation: NSObject, URLSessionDataDelegate,
         // CFNetwork disabled proxy/retry before sending; fixture tests are the gate.
         let network = metrics.transactionMetrics.filter { $0.resourceFetchType == .networkLoad }
         if network.count > 1 || network.contains(where: { $0.isProxyConnection || $0.isReusedConnection }) {
-            cancel(.networkDenied)
+            cancel(.requestDenied)
         }
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        if error != nil { cancel(.networkDenied); return }
+        if let error { cancel(.urlLoadingFailure(error)); return }
         lock.lock()
         let status = self.status
         let data = bytes

@@ -170,7 +170,8 @@ final class RemoteSession {
         if (isSafeRemoteCredentialErrorCode(error.code)) rethrow;
         throw const RemoteCredentialException('storage_denied');
       }
-      _fail('network_denied');
+      // Unclassified exceptions are not evidence of transient connectivity.
+      _fail('request_denied');
     } finally {
       _busy = false;
     }

@@ -215,6 +215,8 @@ void main() {
       'trust_denied',
       'closed',
       'deadline',
+      'network_denied',
+      'request_denied',
       'redirect_denied',
       'unknown-$token',
     ]) {
@@ -234,7 +236,7 @@ void main() {
       } on RemoteTransportException catch (error) {
         expect(
           error.code,
-          code.startsWith('unknown-') ? 'network_denied' : code,
+          code.startsWith('unknown-') ? 'request_denied' : code,
         );
         expect(error.toString(), isNot(contains(token)));
         expect(error.toString(), isNot(contains('secret')));

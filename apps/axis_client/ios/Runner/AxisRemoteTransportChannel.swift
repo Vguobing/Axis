@@ -20,7 +20,7 @@ enum AxisRemoteChannelError: String, Error, Equatable {
 
     static func redacted(_ error: Error) -> Self {
         if let channel = error as? Self { return channel }
-        guard let transport = error as? AxisPinnedRemoteError else { return .networkDenied }
+        guard let transport = error as? AxisPinnedRemoteError else { return .requestDenied }
         switch transport {
         case .invalidInput: return .invalidInput
         case .busy: return .busy

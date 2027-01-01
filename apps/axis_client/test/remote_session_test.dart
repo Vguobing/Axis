@@ -313,6 +313,29 @@ void main() {
   );
 
   test(
+    'unexpected session error is closed and classified as request denied',
+    () async {
+      final wire = FakeWire();
+      final session = await opened(wire);
+      await session.pair(invitation, name: 'Synthetic phone');
+      wire.onRequest = (call) => call.path.startsWith(statePath)
+          ? throw StateError('synthetic raw error')
+          : wire.normal(call);
+      await expectLater(
+        session.state(),
+        throwsA(
+          isA<RemoteTransportException>().having(
+            (e) => e.code,
+            'code',
+            'request_denied',
+          ),
+        ),
+      );
+      expect(session.isClosed, true);
+    },
+  );
+
+  test(
     'restore verifies expected actor, not any valid role or malformed state',
     () async {
       final candidates = [

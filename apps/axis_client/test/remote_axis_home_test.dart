@@ -1713,7 +1713,15 @@ void main() {
     );
   }
 
-  for (final code in ['trust_denied', 'actor_denied', 'rejected']) {
+  for (final code in [
+    'trust_denied',
+    'actor_denied',
+    'rejected',
+    'unexpected',
+    'request_denied',
+    'cancelled',
+    'busy',
+  ]) {
     testWidgets(
       'accepted pairing then $code does not offer temporary reconnect',
       (tester) async {
@@ -1725,6 +1733,7 @@ void main() {
           if (code == 'rejected') {
             return f.jsonReply(401, {'error': 'unauthorized'});
           }
+          if (code == 'unexpected') throw StateError('synthetic unexpected');
           throw RemoteTransportException(code);
         };
         await fixture.pair(tester, remember: true, expectConnected: false);
@@ -1742,6 +1751,152 @@ void main() {
       },
     );
   }
+
+  testWidgets(
+    'temporary expiry timer removes visible action without user input or network',
+    (tester) async {
+      final fixture = _Fixture();
+      var now = f.clock;
+      await fixture.pump(tester, now: () => now);
+      final original = fixture.wire.onRequest!;
+      fixture.wire.onRequest = (call) => call.path.startsWith(f.statePath)
+          ? throw const RemoteTransportException('deadline')
+          : original(call);
+      await fixture.pair(tester, expectConnected: false);
+      final reconnect = find.byKey(const ValueKey('remote-restore-temporary'));
+      expect(reconnect, findsOneWidget);
+      final count = fixture.wire.calls.length;
+      now += 86400000;
+      await tester.pump(const Duration(days: 1));
+      await tester.pumpAndSettle();
+      expect(reconnect, findsNothing);
+      expect(find.textContaining('旧版授权已过期'), findsOneWidget);
+      expect(fixture.wire.calls.length, count);
+      expect(fixture.credentials.saves, 0);
+      expect(fixture.credentials.forgets, 0);
+    },
+  );
+
+  testWidgets(
+    'verified connected session expires itself without polling or credential storage',
+    (tester) async {
+      final fixture = _Fixture();
+      var now = f.clock;
+      await fixture.pump(tester, now: () => now);
+      await fixture.pair(tester);
+      final count = fixture.wire.calls.length;
+      now += 86400000;
+      await tester.pump(const Duration(days: 1));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('composer')), findsNothing);
+      expect(
+        find.byKey(const ValueKey('remote-restore-temporary')),
+        findsNothing,
+      );
+      expect(find.textContaining('旧版授权已过期'), findsOneWidget);
+      expect(fixture.wire.calls.length, count);
+      expect(fixture.wire.closes, hasLength(1));
+      expect(fixture.credentials.saves, 0);
+      expect(fixture.credentials.forgets, 0);
+    },
+  );
+
+  testWidgets(
+    'old temporary expiry timer after background cannot overwrite disconnect feedback',
+    (tester) async {
+      final fixture = _Fixture();
+      var now = f.clock;
+      await fixture.pump(tester, now: () => now);
+      final original = fixture.wire.onRequest!;
+      fixture.wire.onRequest = (call) => call.path.startsWith(f.statePath)
+          ? throw const RemoteTransportException('deadline')
+          : original(call);
+      await fixture.pair(tester, expectConnected: false);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      await tester.pump();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      final count = fixture.wire.calls.length;
+      now += 86400000;
+      await tester.pump(const Duration(days: 1));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('remote-restore-temporary')),
+        findsNothing,
+      );
+      expect(find.textContaining('离开应用后已断开'), findsOneWidget);
+      expect(find.textContaining('旧版授权已过期'), findsNothing);
+      expect(fixture.wire.calls.length, count);
+    },
+  );
+
+  testWidgets(
+    'expiry timer closes an in-flight exact restore and late success cannot revive it',
+    (tester) async {
+      final fixture = _Fixture();
+      var now = f.clock;
+      await fixture.pump(tester, now: () => now);
+      final original = fixture.wire.onRequest!;
+      fixture.wire.onRequest = (call) => call.path.startsWith(f.statePath)
+          ? throw const RemoteTransportException('deadline')
+          : original(call);
+      await fixture.pair(tester, expectConnected: false);
+      now += 86400000 - 1000;
+      await tester.pump(const Duration(milliseconds: 86400000 - 1000));
+      final reconnect = find.byKey(const ValueKey('remote-restore-temporary'));
+      final gate = Completer<RemoteWireResponse>();
+      fixture.wire.onRequest = (call) =>
+          call.path.startsWith(f.statePath) ? gate.future : original(call);
+      await tester.ensureVisible(reconnect);
+      await tester.tap(reconnect);
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(
+        fixture.wire.calls.where((c) => c.path.startsWith(f.statePath)),
+        hasLength(2),
+      );
+      now += 1000;
+      await tester.pump(const Duration(seconds: 1));
+      gate.complete(f.jsonReply(200, f.stateBody()));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('composer')), findsNothing);
+      expect(reconnect, findsNothing);
+      expect(find.textContaining('旧版授权已过期'), findsOneWidget);
+      expect(
+        fixture.wire.calls.where((c) => c.path == f.pairPath),
+        hasLength(1),
+      );
+      expect(fixture.credentials.saves, 0);
+      expect(fixture.credentials.forgets, 0);
+    },
+  );
+
+  testWidgets(
+    'unclassified explicit restore error destroys temporary receipt rather than keeping it',
+    (tester) async {
+      final fixture = _Fixture();
+      await fixture.pump(tester);
+      final original = fixture.wire.onRequest!;
+      fixture.wire.onRequest = (call) => call.path.startsWith(f.statePath)
+          ? throw const RemoteTransportException('deadline')
+          : original(call);
+      await fixture.pair(tester, expectConnected: false);
+      final reconnect = find.byKey(const ValueKey('remote-restore-temporary'));
+      fixture.wire.onRequest = (call) => call.path.startsWith(f.statePath)
+          ? throw StateError('synthetic unknown failure')
+          : original(call);
+      await tester.ensureVisible(reconnect);
+      await tester.tap(reconnect);
+      await tester.pumpAndSettle();
+      expect(reconnect, findsNothing);
+      expect(
+        fixture.wire.calls.where((c) => c.path == f.pairPath),
+        hasLength(1),
+      );
+      expect(fixture.credentials.saves, 0);
+      expect(fixture.credentials.forgets, 0);
+    },
+  );
 
   testWidgets(
     'expired temporary receipt cannot use even a stale visible reconnect button',

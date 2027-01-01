@@ -95,6 +95,8 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
   // In-memory only, for explicit foreground reconnect after a lost connection.
   // Explicit disconnect, lock, or app departure clears it.
   RemoteCredentialRecord? _temporary;
+  Timer? _temporaryExpiry;
+  RemoteSession? _restoringTemporarySession;
   Timer? _timer;
   // Routine polling is a read flight, not a user-visible busy transition.
   // Explicit operations reserve the foreground slot, then await this flight
@@ -190,6 +192,10 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
     if (!mounted) return;
     if (state == AppLifecycleState.resumed) {
       setState(() => _foreground = true);
+      final record = _temporary;
+      if (record != null && !record.isLiveAt(_clock())) {
+        _expireTemporary(record);
+      }
       return; // no automatic connection or credential load
     }
     _foregroundGeneration++;
@@ -198,7 +204,7 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
     // requests/polling but do not invalidate an in-flight explicit pair.
     if (state == AppLifecycleState.inactive) return;
     _invite.clear();
-    _temporary = null;
+    _clearTemporary();
     final dialog = _modalContext;
     if (dialog != null &&
         dialog.mounted &&
@@ -223,7 +229,7 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
     _timer?.cancel();
     _cancelScan();
     _epoch++;
-    _temporary = null;
+    _clearTemporary();
     unawaited(_session?.close() ?? Future<void>.value());
     _connectionScroll.dispose();
     _invite.dispose();
@@ -351,7 +357,7 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
     _cancelScan();
     final old = _session;
     final epoch = ++_epoch;
-    _temporary = null;
+    _clearTemporary();
     _uncertainMessageKeys.clear();
     if (!mounted) {
       await old?.close();
@@ -381,6 +387,62 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
       await old?.close();
     } finally {
       if (_current(epoch)) setState(() => _closing = false);
+    }
+  }
+
+  void _clearTemporary() {
+    _temporaryExpiry?.cancel();
+    _temporaryExpiry = null;
+    _temporary = null;
+    _restoringTemporarySession = null;
+  }
+
+  void _rememberTemporary(RemoteCredentialRecord record) {
+    _clearTemporary();
+    // Callers require the current epoch; successful explicit verification may
+    // finish during iOS's inactive permission alert, not during background.
+    // The transient-failure caller additionally requires foreground itself.
+    if (!record.isLiveAt(_clock())) return;
+    _temporary = record;
+    _scheduleTemporaryExpiry(record);
+  }
+
+  void _scheduleTemporaryExpiry(RemoteCredentialRecord record) {
+    // One timer is bound to the exact in-memory record, never to a saved
+    // credential or a newly selected actor. No network or Keychain operation.
+    if (!identical(record, _temporary)) return;
+    final now = _clock();
+    if (!record.isLiveAt(now)) {
+      _expireTemporary(record);
+      return;
+    }
+    _temporaryExpiry = Timer(
+      Duration(milliseconds: record.expiresAt - now),
+      () {
+        if (!mounted || !identical(record, _temporary)) return;
+        _scheduleTemporaryExpiry(record);
+      },
+    );
+  }
+
+  void _expireTemporary(RemoteCredentialRecord record) {
+    if (!mounted || !identical(record, _temporary)) return;
+    final session = _session;
+    final ownsSession =
+        session != null &&
+        (identical(session, _restoringTemporarySession) ||
+            (session.scope == record.scope &&
+                session.actorId == record.actorId));
+    _clearTemporary();
+    final notice = _savedLoadFailure(
+      const RemoteCredentialException('expired'),
+    );
+    if (ownsSession) {
+      // Invalidates the epoch before closing, so a late read cannot publish
+      // an expired actor or recreate the receipt.
+      unawaited(_disconnect(notice: notice));
+    } else {
+      _say(notice);
     }
   }
 
@@ -573,7 +635,7 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
       );
       return;
     }
-    _temporary = null;
+    _clearTemporary();
     await _serial<void>((epoch) async {
       final session = widget.sessionFactory(invite.scope);
       _install(session);
@@ -646,7 +708,11 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
         'token': pair.body['token'],
       }, now: _clock());
       try {
-        await _acceptState(epoch, session, await session.state());
+        final state = await session.state();
+        if (!record.isLiveAt(_clock())) {
+          throw const RemoteCredentialException('expired');
+        }
+        await _acceptState(epoch, session, state);
       } catch (error) {
         if (_current(epoch, session)) {
           // Pairing already returned an exact, validated receipt. A transient
@@ -658,7 +724,7 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
               record.isLiveAt(_clock()) &&
               error is RemoteTransportException &&
               (error.code == 'network_denied' || error.code == 'deadline');
-          if (canReconnect) _temporary = record;
+          if (canReconnect) _rememberTemporary(record);
           await _failed(
             epoch,
             message: canReconnect
@@ -675,7 +741,13 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
         return;
       }
       if (!_current(epoch, session)) return;
-      _temporary = record;
+      if (!record.isLiveAt(_clock())) {
+        await _disconnect(
+          notice: _savedLoadFailure(const RemoteCredentialException('expired')),
+        );
+        return;
+      }
+      _rememberTemporary(record);
       if (remember) {
         try {
           await session.saveCredentials(_credentials, consent: true);
@@ -775,15 +847,8 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
   }
 
   bool _restoreInvalidatesTemporary(Object error) =>
-      error is RemoteCredentialException ||
-      (error is RemoteTransportException &&
-          const {
-            'trust_denied',
-            'identity_denied',
-            'redirect_denied',
-            'actor_denied',
-            'response_denied',
-          }.contains(error.code));
+      !(error is RemoteTransportException &&
+          (error.code == 'network_denied' || error.code == 'deadline'));
 
   Future<void> _restore({required bool temporary}) async {
     if (_busy) return;
@@ -818,18 +883,20 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
         return;
       }
       if (!record.isLiveAt(_clock())) {
-        if (temporary) _temporary = null;
+        if (temporary) _clearTemporary();
         _say(_savedLoadFailure(const RemoteCredentialException('expired')));
         return;
       }
+      if (!temporary) _clearTemporary();
       final session = widget.sessionFactory(record.scope);
       _install(session);
+      if (temporary) _restoringTemporarySession = session;
       try {
         await session.open();
       } catch (error) {
         if (_current(epoch, session)) {
           if (temporary && _restoreInvalidatesTemporary(error)) {
-            _temporary = null;
+            _clearTemporary();
           }
           await _failed(
             epoch,
@@ -846,7 +913,7 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
         final state = await session.restoreCredentials(_LoadedRecord(record));
         if (!_current(epoch, session)) return;
         if (state != null && [401, 403, 409].contains(state.status)) {
-          if (temporary) _temporary = null;
+          if (temporary) _clearTemporary();
           await _failed(
             epoch,
             message: tr(
@@ -857,11 +924,14 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
           return;
         }
         if (state == null) throw const RemoteTransportException('actor_denied');
+        if (!record.isLiveAt(_clock())) {
+          throw const RemoteCredentialException('expired');
+        }
         await _acceptState(epoch, session, state);
       } catch (error) {
         if (_current(epoch, session)) {
           if (temporary && _restoreInvalidatesTemporary(error)) {
-            _temporary = null;
+            _clearTemporary();
           }
           await _failed(
             epoch,
@@ -873,7 +943,15 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
         return;
       }
       if (_current(epoch, session)) {
-        _temporary = record;
+        if (!record.isLiveAt(_clock())) {
+          await _disconnect(
+            notice: _savedLoadFailure(
+              const RemoteCredentialException('expired'),
+            ),
+          );
+          return;
+        }
+        _rememberTemporary(record);
       }
     });
   }
