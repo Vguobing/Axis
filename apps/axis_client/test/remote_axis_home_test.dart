@@ -166,15 +166,18 @@ final class _Fixture {
     'decidedBy': null,
   }..remove('replayed');
   Completer<RemoteWireResponse>? identityGate;
-  _Fixture() {
+  final String deviceActor;
+  String approvedDeviceName = 'Synthetic phone';
+  _Fixture({this.deviceActor = f.actor}) {
     wire.onRequest = (call) {
       if (call.path == f.identityPath && identityGate != null) {
         return identityGate!.future;
       }
       if (call.path == f.pairPath) {
-        final original = f.pairBody();
+        final original = f.pairBody(id: deviceActor);
         final input =
             jsonDecode(utf8.decode(call.body!)) as Map<String, dynamic>;
+        approvedDeviceName = input['name'] as String;
         return f.jsonReply(201, {
           ...original,
           'device': {...original['device'] as Map, 'name': input['name']},
@@ -200,7 +203,8 @@ final class _Fixture {
             f.jsonReply(200, historyPage(before, limit));
       }
       if (call.path.startsWith(f.statePath)) {
-        final state = f.stateBody();
+        final state = f.stateBody(id: deviceActor);
+        (state['device'] as Map)['name'] = approvedDeviceName;
         state['sequence'] = sequence;
         state['workbench'] = {
           ...(state['workbench'] as Map),
@@ -721,6 +725,13 @@ void main() {
       await tester.tap(find.byTooltip('刷新主机'));
       await tester.pumpAndSettle();
       expect(find.text('状态待核实'), findsOneWidget);
+      expect(find.textContaining('上次：'), findsOneWidget);
+      expect(
+        tester
+            .widget<Tooltip>(find.byKey(const ValueKey('remote-auth-expiry')))
+            .message,
+        '当前授权待核实',
+      );
       expect(find.textContaining('上次主机记录：已批准'), findsOneWidget);
       expect(
         find.byKey(const ValueKey('remote-approve-action-one')),
@@ -1606,6 +1617,13 @@ void main() {
         'iPhone 15 Pro Max',
       );
       expect(fixture.credentials.saves, 0);
+      expect(find.text('iPhone 15 Pro Max'), findsOneWidget);
+      expect(
+        tester
+            .widget<Tooltip>(find.byKey(const ValueKey('remote-auth-expiry')))
+            .message,
+        startsWith('到期于 '),
+      );
       final ending = tester
           .widget<Text>(find.byKey(const ValueKey('remote-auth-ending')))
           .data!;
@@ -1619,6 +1637,81 @@ void main() {
         find.byKey(const ValueKey('remote-auth-ending')).hitTestable(),
         findsOneWidget,
       );
+    },
+  );
+
+  testWidgets(
+    'verified host label and local expiry survive explicit saved restore at narrow width',
+    (tester) async {
+      final fixture = _Fixture(
+        deviceActor: 'remote-11234567-89ab-4cde-8fab-012345679abc',
+      );
+      await fixture.pump(tester, size: const Size(320, 844));
+      await fixture.pair(tester, remember: true);
+      await tester.tap(find.byKey(const ValueKey('remote-disconnect')));
+      await tester.pumpAndSettle();
+      fixture.approvedDeviceName = 'iPhone 15 Pro Max';
+      final saved = find.byKey(const ValueKey('remote-restore-saved'));
+      await tester.ensureVisible(saved);
+      await tester.tap(saved);
+      await tester.pumpAndSettle();
+      expect(find.text('iPhone 15 Pro Max'), findsOneWidget);
+      expect(find.text('授权尾号 …679abc'), findsOneWidget);
+      expect(
+        tester
+            .widget<Tooltip>(find.byKey(const ValueKey('remote-auth-expiry')))
+            .message,
+        startsWith('到期于 '),
+      );
+      expect(
+        fixture.wire.calls.where((c) => c.path == f.pairPath),
+        hasLength(1),
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'host-approved unusual formatting is not rendered as another authorization',
+    (tester) async {
+      final fixture = _Fixture();
+      await fixture.pump(tester, size: const Size(320, 844), english: true);
+      await fixture.pair(tester, remember: true);
+      await tester.tap(find.byKey(const ValueKey('remote-disconnect')));
+      await tester.pumpAndSettle();
+      fixture.approvedDeviceName = 'Phone\u202eOther';
+      final saved = find.byKey(const ValueKey('remote-restore-saved'));
+      await tester.ensureVisible(saved);
+      await tester.tap(saved);
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Name contains non-displayable characters'),
+        findsOneWidget,
+      );
+      expect(find.text('Phone\u202eOther'), findsNothing);
+      expect(find.text('Auth ending …6789ab'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'long verified Unicode label remains available without overflow or identity merging',
+    (tester) async {
+      final fixture = _Fixture();
+      await fixture.pump(tester, size: const Size(320, 680));
+      await fixture.pair(tester, remember: true);
+      await tester.tap(find.byKey(const ValueKey('remote-disconnect')));
+      await tester.pumpAndSettle();
+      final label = '工作手机${'🧪' * 30}';
+      fixture.approvedDeviceName = label;
+      final saved = find.byKey(const ValueKey('remote-restore-saved'));
+      await tester.ensureVisible(saved);
+      await tester.tap(saved);
+      await tester.pumpAndSettle();
+      expect(find.text(label), findsOneWidget);
+      expect(find.byTooltip('Mac 核准的授权名称：$label'), findsOneWidget);
+      expect(find.text('授权尾号 …6789ab'), findsOneWidget);
+      expect(tester.takeException(), isNull);
     },
   );
 
@@ -1789,6 +1882,11 @@ void main() {
       await tester.pump(const Duration(days: 1));
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('composer')), findsNothing);
+      expect(find.byKey(const ValueKey('remote-auth-expiry')), findsNothing);
+      expect(
+        find.byKey(const ValueKey('remote-approved-device-name')),
+        findsNothing,
+      );
       expect(
         find.byKey(const ValueKey('remote-restore-temporary')),
         findsNothing,

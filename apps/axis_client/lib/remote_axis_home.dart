@@ -2232,8 +2232,33 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
       if (group != previousGroup) groupHeads.add(action['id'] as String);
       previousGroup = group;
     }
-    final actorId = (snapshot['device'] as Json)['id'] as String;
+    final device = snapshot['device'] as Json;
+    final actorId = device['id'] as String;
+    final approvedName = device['name'] as String;
+    // A host-approved label is not a verified hardware identity. Do not
+    // render format/direction controls as an apparently different label.
+    final displayName =
+        RegExp(
+          r'[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]',
+        ).hasMatch(approvedName)
+        ? tr('名称含不可显示字符', 'Name contains non-displayable characters')
+        : approvedName;
     final authEnding = actorId.substring(actorId.length - 6);
+    final record = _temporary;
+    final live =
+        _fresh &&
+        record != null &&
+        record.actorId == actorId &&
+        record.scope == _session?.scope &&
+        record.isLiveAt(_clock());
+    final expiry = live
+        ? DateTime.fromMillisecondsSinceEpoch(record.expiresAt).toLocal()
+        : null;
+    String pad(int n) => n.toString().padLeft(2, '0');
+    final expiryLabel = expiry == null
+        ? null
+        : '${expiry.year}-${pad(expiry.month)}-${pad(expiry.day)} '
+              '${pad(expiry.hour)}:${pad(expiry.minute)}:${pad(expiry.second)}';
     return Column(
       children: [
         Padding(
@@ -2245,16 +2270,51 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
                   crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Text(
-                      tr('手机审批设备', 'Phone approver'),
-                      style: Theme.of(context).textTheme.labelMedium,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
+                    Tooltip(
+                      message: live
+                          ? tr(
+                              'Mac 核准的授权名称：$displayName',
+                              'Mac-authorized name: $displayName',
+                            )
+                          : tr(
+                              '上次核验名称：$displayName',
+                              'Last verified name: $displayName',
+                            ),
+                      child: Text(
+                        live
+                            ? displayName
+                            : tr('上次：$displayName', 'Last: $displayName'),
+                        key: const ValueKey('remote-approved-device-name'),
+                        style: Theme.of(context).textTheme.labelMedium,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
-                    Text(
-                      '${tr('授权尾号', 'Auth ending')} …$authEnding',
-                      key: const ValueKey('remote-auth-ending'),
-                      style: Theme.of(context).textTheme.labelSmall,
+                    Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            '${tr('授权尾号', 'Auth ending')} …$authEnding',
+                            key: const ValueKey('remote-auth-ending'),
+                            style: Theme.of(context).textTheme.labelSmall,
+                          ),
+                        ),
+                        const SizedBox(width: 4),
+                        Tooltip(
+                          key: const ValueKey('remote-auth-expiry'),
+                          triggerMode: TooltipTriggerMode.tap,
+                          message: expiryLabel == null
+                              ? tr(
+                                  '当前授权待核实',
+                                  'Current authorization unverified',
+                                )
+                              : tr(
+                                  '到期于 $expiryLabel（本地时间）',
+                                  'Expires $expiryLabel (local time)',
+                                ),
+                          child: const Icon(Icons.info_outline, size: 14),
+                        ),
+                      ],
                     ),
                   ],
                 ),
