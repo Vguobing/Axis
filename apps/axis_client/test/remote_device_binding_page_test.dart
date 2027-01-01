@@ -1,7 +1,11 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
+import 'dart:ui' as ui;
 
+import 'package:axis_client/axis_theme.dart';
 import 'package:axis_client/remote_axis_home.dart';
+import 'package:flutter/rendering.dart';
 import 'package:axis_client/remote_device_binding_page.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -237,7 +241,83 @@ Future<void> openReadonly(WidgetTester t, FakeNative n) async {
   await tap(t, 'v2-reconnect');
 }
 
+Future<void> visualCandidate(WidgetTester t, FakeNative n, String dir) async {
+  final repaint = GlobalKey();
+  t.view.physicalSize = const Size(390, 844);
+  t.view.devicePixelRatio = 1;
+  addTearDown(t.view.resetPhysicalSize);
+  addTearDown(t.view.resetDevicePixelRatio);
+  final theme = AxisTheme.create(Brightness.dark);
+  var actualTheme = theme;
+  await t.runAsync(() async {
+    final file = File('/System/Library/Fonts/STHeiti Medium.ttc');
+    if (await file.exists()) {
+      final font = FontLoader('AxisReadVisualQA')
+        ..addFont(file.readAsBytes().then(ByteData.sublistView));
+      await font.load();
+      actualTheme = theme.copyWith(
+        textTheme: theme.textTheme.apply(fontFamily: 'AxisReadVisualQA'),
+        primaryTextTheme: theme.primaryTextTheme.apply(
+          fontFamily: 'AxisReadVisualQA',
+        ),
+      );
+    }
+    final icons = File(
+      'build/macos/Build/Products/Debug/Axis.app/Contents/Frameworks/App.framework/Versions/A/Resources/flutter_assets/fonts/MaterialIcons-Regular.otf',
+    );
+    if (await icons.exists()) {
+      final f = FontLoader('MaterialIcons')
+        ..addFont(icons.readAsBytes().then(ByteData.sublistView));
+      await f.load();
+    }
+  });
+  await t.pumpWidget(
+    RepaintBoundary(
+      key: repaint,
+      child: MaterialApp(
+        theme: actualTheme,
+        debugShowCheckedModeBanner: false,
+        home: RemoteAxisHome(
+          english: false,
+          bindingNative: n,
+          pollInterval: Duration.zero,
+          now: () => now,
+        ),
+      ),
+    ),
+  );
+  await t.pumpAndSettle();
+  await tap(t, 'remote-durable-binding');
+  await tap(t, 'v2-check-saved');
+  await tap(t, 'v2-reconnect');
+  await tap(t, 'v2-workbench-open');
+  await t.ensureVisible(key('v2-workbench-session'));
+  await t.pumpAndSettle();
+  await t.runAsync(() async {
+    final b =
+        repaint.currentContext!.findRenderObject() as RenderRepaintBoundary;
+    final image = await b.toImage(pixelRatio: 1);
+    try {
+      final data = await image.toByteData(format: ui.ImageByteFormat.png);
+      final output = Directory(dir);
+      await output.create(recursive: true);
+      await File('${output.path}/v2-readonly-dark.png')
+          .writeAsBytes(data!.buffer.asUint8List());
+    } finally {
+      image.dispose();
+    }
+  });
+  expect(t.takeException(), isNull);
+}
+
 void main() {
+  final visualDir = Platform.environment['AXIS_V2_READ_VISUAL_QA_DIR'];
+  if (visualDir != null) {
+    testWidgets(
+      'synthetic actual theme screenshot of read-only workbench',
+      (t) async => visualCandidate(t, readonlyNative(), visualDir),
+    );
+  }
   testWidgets(
     'unsigned/default unavailable profile has no durable entry or extra secret action',
     (t) async {
@@ -466,6 +546,7 @@ void main() {
         'timeoutMs': 15000,
       });
       expect(find.textContaining('远程工作台 · 只读'), findsOneWidget);
+      expect(find.textContaining('绑定一次，按需安全续期'), findsNothing);
       expect(find.text('现有消息一'), findsOneWidget);
       expect(find.text('已有审批'), findsOneWidget);
       expect(find.text('等待处理'), findsOneWidget);

@@ -704,7 +704,28 @@ class _RemoteDeviceBindingPageState extends State<RemoteDeviceBindingPage>
     return PopScope(
       canPop: !_busy,
       child: Scaffold(
-        appBar: AppBar(title: Text(tr('设备授权', 'Device authorization'))),
+        appBar: AppBar(
+          title: Text(
+            _workbench == null
+                ? tr('设备授权', 'Device authorization')
+                : tr('远程工作台', 'Remote workbench'),
+            style: theme.textTheme.titleLarge,
+          ),
+          actions: [
+            if (_workbench != null)
+              IconButton(
+                key: const ValueKey('v2-workbench-disconnect'),
+                tooltip: tr('断开连接', 'Disconnect'),
+                onPressed: _canAct
+                    ? () {
+                        _reset();
+                        Navigator.of(context).pop();
+                      }
+                    : null,
+                icon: const Icon(Icons.link_off),
+              ),
+          ],
+        ),
         body: SafeArea(
           child: Center(
             child: ConstrainedBox(
@@ -712,17 +733,22 @@ class _RemoteDeviceBindingPageState extends State<RemoteDeviceBindingPage>
               child: ListView(
                 padding: const EdgeInsets.all(24),
                 children: [
-                  Text(
-                    tr('绑定一次，按需安全续期', 'Bind once, renew securely when needed'),
-                    style: theme.textTheme.titleLarge,
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    tr(
-                      '在可信局域网使用同一设备身份。短期会话授权仍会到期，Mac 可以随时停用续期或撤销设备。',
-                      'Keep the same device identity on a trusted local network. Session authorizations expire; Mac can disable renewal or revoke a device.',
+                  if (_workbench == null) ...[
+                    Text(
+                      tr(
+                        '绑定一次，按需安全续期',
+                        'Bind once, renew securely when needed',
+                      ),
+                      style: theme.textTheme.titleLarge,
                     ),
-                  ),
+                    const SizedBox(height: 8),
+                    Text(
+                      tr(
+                        '在可信局域网使用同一设备身份。短期会话授权仍会到期，Mac 可以随时停用续期或撤销设备。',
+                        'Keep the same device identity on a trusted local network. Session authorizations expire; Mac can disable renewal or revoke a device.',
+                      ),
+                    ),
+                  ],
                   if (_notice != null) ...[
                     const SizedBox(height: 12),
                     Semantics(
@@ -737,7 +763,7 @@ class _RemoteDeviceBindingPageState extends State<RemoteDeviceBindingPage>
                     const SizedBox(height: 12),
                     const LinearProgressIndicator(),
                   ],
-                  const SizedBox(height: 20),
+                  if (_workbench == null) const SizedBox(height: 20),
                   if (_phase == _BindingPhase.choose) ...[
                     _action(
                       'v2-check-saved',
@@ -850,36 +876,56 @@ class _RemoteDeviceBindingPageState extends State<RemoteDeviceBindingPage>
                     ),
                   ],
                   if (_phase == _BindingPhase.verified) ...[
-                    _device(_receipt!),
-                    const SizedBox(height: 12),
-                    Text(
-                      _workbench != null
-                          ? tr(
-                              '设备授权已验证并保存。',
-                              'Device authorization verified and saved.',
-                            )
-                          : tr(
-                              '设备授权已验证并保存。此入口尚未连接远程工作台。',
-                              'Device authorization verified and saved. This entry does not yet connect the remote workbench.',
-                            ),
-                      key: const ValueKey('v2-verified'),
-                    ),
-                    if (_handle != null && _workbench == null)
-                      _action(
-                        'v2-workbench-open',
-                        tr('查看远程工作台（只读）', 'View remote workbench (read only)'),
-                        _readWorkbench,
-                      ),
-                    if (_handle == null)
-                      TextButton(
-                        key: const ValueKey('v2-recheck-after-save'),
-                        onPressed: _canAct ? () => _reset() : null,
-                        child: Text(
-                          tr('重新验证并查看工作台', 'Recheck to view workbench'),
+                    if (_workbench == null) ...[
+                      _device(_receipt!),
+                      const SizedBox(height: 12),
+                      Text(
+                        tr(
+                          '设备授权已验证并保存。此入口尚未连接远程工作台。',
+                          'Device authorization verified and saved. This entry does not yet connect the remote workbench.',
                         ),
+                        key: const ValueKey('v2-verified'),
                       ),
-                    if (_workbench != null) ...[
-                      const SizedBox(height: 16),
+                      if (_handle != null)
+                        _action(
+                          'v2-workbench-open',
+                          tr(
+                            '查看远程工作台（只读）',
+                            'View remote workbench (read only)',
+                          ),
+                          _readWorkbench,
+                        ),
+                      if (_handle == null)
+                        TextButton(
+                          key: const ValueKey('v2-recheck-after-save'),
+                          onPressed: _canAct ? () => _reset() : null,
+                          child: Text(
+                            tr('重新验证并查看工作台', 'Recheck to view workbench'),
+                          ),
+                        ),
+                      _action('v2-check-again', tr('完成', 'Done'), () {
+                        _reset();
+                        Navigator.of(context).pop();
+                      }),
+                    ] else ...[
+                      Row(
+                        children: [
+                          Icon(
+                            Icons.verified_user_outlined,
+                            size: 16,
+                            color: theme.colorScheme.primary,
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              tr('设备已验证 · 只读授权', 'Device verified · read only'),
+                              key: const ValueKey('v2-verified'),
+                              style: theme.textTheme.labelMedium,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
                       RemoteReadonlyWorkbenchView(
                         english: widget.english,
                         state: _workbench!,
@@ -889,10 +935,6 @@ class _RemoteDeviceBindingPageState extends State<RemoteDeviceBindingPage>
                         onOlder: _olderWorkbench,
                       ),
                     ],
-                    _action('v2-check-again', tr('完成', 'Done'), () {
-                      _reset();
-                      Navigator.of(context).pop();
-                    }),
                   ],
                   if (_phase != _BindingPhase.choose &&
                       _phase != _BindingPhase.verified)
