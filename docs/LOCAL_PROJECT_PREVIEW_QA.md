@@ -4,7 +4,7 @@
 
 ## 准备 unsigned
 
-执行 `scripts/prepare-local-project-preview-qa-unsigned.sh <exact 40-hex source commit>`。脚本只在新的 /private/tmp 私有 staging 目录复制源码，生成独立离线 Ed25519 keypair（私钥 0600 不入 app/source/Git），把公钥编入隔离副本，签入 source revision 和 exact QA identity 配置，专用 Dart entrypoint、QA-only Swift compile gate，QA entitlements 仅 sandbox + user-selected read-only + network client。Xcode 明确 CODE_SIGNING_ALLOWED/REQUIRED=NO，不签名，不启动 App、不启动 host。arm64 链接器可能自带 ad-hoc Mach-O 标记，不等于已取得 Apple 签名；一旦实际产品有 Apple Authority/Team 即拒绝。输出 QA_STAGE 和 QA_UNSIGNED_APP。
+执行 `scripts/prepare-local-project-preview-qa-unsigned.sh <exact 40-hex source commit>`。脚本只在新的 /private/tmp 私有 staging 目录复制源码，生成独立离线 Ed25519 keypair（私钥 0600 不入 app/source/Git），把公钥编入隔离副本，签入 source revision 和 exact QA identity 配置，专用 Dart entrypoint、QA-only Swift compile gate，QA entitlements 仅 sandbox + user-selected read-only + network client。Xcode 明确 CODE_SIGNING_ALLOWED/REQUIRED=NO，ARCHS=arm64 ONLY_ACTIVE_ARCH=YES 且实际 lipo 验证主 executable 仅 arm64（独立本机 QA，不宣称公开兼容性），不签名，不启动 App、不启动 host。arm64 链接器可能自带 ad-hoc Mach-O 标记，不等于已取得 Apple 签名；一旦实际产品有 Apple Authority/Team 即拒绝。输出 QA_STAGE 和 QA_UNSIGNED_APP。
 
 ## 后续需要单独批准的实际签封与验收（本轮不执行）
 

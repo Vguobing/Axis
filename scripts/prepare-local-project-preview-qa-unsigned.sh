@@ -9,7 +9,7 @@ revision="${1:-}"
 stage="$(mktemp -d /private/tmp/axis-local-preview-unsigned.XXXXXX)"
 echo "QA_STAGE=$stage"
 mkdir "$stage/source"
-git archive "$revision:apps/axis_client" | tar -x -C "$stage/source"
+git archive "$revision" apps/axis_client services/host/native | tar -x -C "$stage/source"
 openssl_bin=/opt/homebrew/opt/openssl@3/bin/openssl
 [[ -x "$openssl_bin" ]] || { echo "OpenSSL required" >&2; exit 77; }
 "$openssl_bin" genpkey -algorithm ED25519 -out "$stage/publisher-private.pem"
@@ -17,7 +17,7 @@ chmod 600 "$stage/publisher-private.pem"
 "$openssl_bin" pkey -in "$stage/publisher-private.pem" -pubout -outform DER -out "$stage/publisher-public.der"
 python3 - "$stage" "$revision" <<'PY'
 import pathlib,sys,plistlib
-stage=pathlib.Path(sys.argv[1]);rev=sys.argv[2];source=stage/'source'
+stage=pathlib.Path(sys.argv[1]);rev=sys.argv[2];source=stage/'source'/'apps'/'axis_client'
 der=(stage/'publisher-public.der').read_bytes()
 assert der[:12].hex()=='302a300506032b6570032100' and len(der)==44
 pub=der[12:].hex();assert pub!='0'*64
@@ -35,14 +35,15 @@ info.write_bytes(plistlib.dumps(p))
 ent=source/'macos/Runner/LocalProjectPreviewQA.entitlements'
 ent.write_bytes(plistlib.dumps({'com.apple.security.app-sandbox':True,'com.apple.security.files.user-selected.read-only':True,'com.apple.security.network.client':True}))
 PY
-cd "$stage/source"
+cd "$stage/source/apps/axis_client"
 # Only the isolated source/build paths are modified. Use installed packages.
 flutter pub get --offline > "$stage/pub.log" 2>&1
 flutter build macos --config-only --release --no-pub --target=lib/local_project_preview_qa_main.dart > "$stage/config.log" 2>&1
 cd macos
-xcodebuild -workspace Runner.xcworkspace -scheme Runner -configuration Release -derivedDataPath "$stage/derived" -disableAutomaticPackageResolution CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= DEVELOPMENT_TEAM= 'SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) AXIS_LOCAL_PROJECT_PREVIEW_QA' CODE_SIGN_ENTITLEMENTS=Runner/LocalProjectPreviewQA.entitlements build > "$stage/build.log" 2>&1
+xcodebuild -workspace Runner.xcworkspace -scheme Runner -configuration Release -derivedDataPath "$stage/derived" -disableAutomaticPackageResolution CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= DEVELOPMENT_TEAM= ARCHS=arm64 ONLY_ACTIVE_ARCH=YES 'SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) AXIS_LOCAL_PROJECT_PREVIEW_QA' CODE_SIGN_ENTITLEMENTS=Runner/LocalProjectPreviewQA.entitlements build > "$stage/build.log" 2>&1
 app="$stage/derived/Build/Products/Release/AxisLocalPreviewQA.app"
 [[ -d "$app" ]]
+[[ "$(xcrun lipo -archs "$app/Contents/MacOS/AxisLocalPreviewQA")" == arm64 ]] || { echo "QA must be arm64-only" >&2; exit 77; }
 /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist" | grep -Fx 'com.axis.qa.localProjectPreview.20270101.v1'
 /usr/libexec/PlistBuddy -c 'Print :AxisSourceRevision' "$app/Contents/Info.plist" | grep -Fx "$revision"
 # An arm64 linker may emit ad-hoc Mach-O metadata; never Apple-sign this bundle.
