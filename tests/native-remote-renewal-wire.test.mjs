@@ -1,0 +1,50 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {execFileSync,spawn} from 'node:child_process';
+import {mkdtempSync,readFileSync,writeFileSync,openSync,closeSync,fsyncSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join,resolve} from 'node:path';
+import {once} from 'node:events';
+import {generateKeyPairSync,randomBytes,sign} from 'node:crypto';
+import {AxisStore} from '../services/host/store.mjs';
+import {migrateRemoteDeviceIdentityV2,migrateRemoteCredentialRenewalFixture} from '../services/host/remote_device_identity_registry.mjs';
+import {enrollmentTranscript,installationFingerprint} from '../services/host/remote_device_identity_contract.mjs';
+import {createRemoteStoreBridgeV2} from '../services/host/remote_store_bridge_v2.mjs';
+import {certificateFingerprint,closeRemoteTransport,pinnedRemoteRequest} from '../services/host/remote_transport.mjs';
+
+test('actual Swift transcript, P256 signature and pinned Apple HTTPS renew live Node fixture after 24h', {timeout:60000,skip:process.platform!=='darwin'?'Apple Security/URLSession required':false},async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'axis-native-renewal-wire-'));let store,bridge;
+  t.after(async()=>{try{if(bridge){bridge.closeEnrollment();await closeRemoteTransport(bridge.server);}store?.close();}finally{rmSync(dir,{recursive:true,force:true});}});
+  const src=['AxisPinnedRemoteTransport','AxisRemoteInstallationProof','AxisNativeEnrollmentTransport','AxisSecureInstallationKeyStorage','AxisRemoteCredentialsV2','AxisRemoteCredentialRenewal','AxisNativeVerifiedActorState'];
+  const probe=join(dir,'probe');
+  execFileSync('xcrun',['swiftc','-parse-as-library','-module-cache-path',join(dir,'cache'),...src.map(n=>resolve('apps/axis_client/ios/Runner/'+n+'.swift')),resolve('tests/native-remote-renewal-wire-probe.swift'),'-o',probe],{stdio:'inherit'});
+  const keyPath=join(dir,'key.pem'),certPath=join(dir,'cert.pem');
+  execFileSync('openssl',['req','-x509','-newkey','rsa:2048','-sha256','-nodes','-days','1','-subj','/CN=Axis synthetic Swift renewal','-addext','subjectAltName=IP:127.0.0.1','-addext','basicConstraints=critical,CA:FALSE','-addext','extendedKeyUsage=serverAuth','-keyout',keyPath,'-out',certPath],{stdio:'ignore'});
+  const key=readFileSync(keyPath),certificate=readFileSync(certPath),admin=randomBytes(32).toString('base64url');
+  let at=1_800_000_000_000,scope;
+  store=new AxisStore(join(dir,'fixture.sqlite'),admin,{clock:()=>at,allowRemoteCredentialRenewalFixture:true});
+  let backups=0;const backupBeforeMigration=s=>{
+    const path=join(dir,`backup-${++backups}.sqlite`);closeSync(openSync(path,'wx',0o600));s.db.prepare('VACUUM INTO ?').run(path);const fd=openSync(path,'r+');try{fsyncSync(fd);}finally{closeSync(fd);}return true;
+  };
+  migrateRemoteDeviceIdentityV2(store,{backupBeforeMigration});migrateRemoteCredentialRenewalFixture(store,{backupBeforeMigration});
+  bridge=createRemoteStoreBridgeV2({store,key,certificate,getScope:()=>scope,allowTestLoopback:true,enableRenewalFixture:true});
+  bridge.server.listen(0,'127.0.0.1');await once(bridge.server,'listening');
+  scope=Object.freeze({endpoint:'https://127.0.0.1:'+bridge.server.address().port,tlsFingerprint:certificateFingerprint(certificate),runtimeId:store.runtimeId,journalId:store.journalId});
+  const request=(method,path,options={})=>pinnedRemoteRequest(scope,{certificate,method,path,allowTestLoopback:true,historyEnabled:true,pairingVersion:2,renewalEnabled:true,...options});
+  const kp=generateKeyPairSync('ec',{namedCurve:'prime256v1'}),jwk=kp.privateKey.export({format:'jwk'});
+  const publicKey=Buffer.concat([Buffer.from([4]),Buffer.from(jwk.x,'base64url'),Buffer.from(jwk.y,'base64url')]).toString('base64url'),name='Synthetic Swift phone';
+  const invitation=bridge.issueInvitation(admin,{mode:'enroll',target:null});
+  const signature=sign('sha256',enrollmentTranscript(invitation,publicKey,name),{key:kp.privateKey,dsaEncoding:'ieee-p1363'}).toString('base64url');
+  const enrollment=await request('POST','/api/remote/pair-v2',{body:{invitation,publicKey,name,signature}});assert.equal(enrollment.status,201);
+  const actor=enrollment.body.device.id,keyFingerprint=installationFingerprint(publicKey);
+  bridge.grantRenewal(admin,{actor,keyFingerprint,expiresAt:at+90*86_400_000});
+  at+=86_400_001;assert.equal((await request('GET','/api/remote/credential-v1',{token:enrollment.body.token})).status,401);
+  const fixture=join(dir,'swift-fixture.json');writeFileSync(fixture,JSON.stringify({...scope,actor,keyFingerprint,now:at,scalar:jwk.d}),{mode:0o600});
+  const child=spawn(probe,[fixture],{stdio:['ignore','pipe','pipe']});let out='',err='';
+  child.stdout.on('data',d=>{out+=d}); child.stderr.on('data',d=>{err+=d});
+  const timer=setTimeout(()=>child.kill('SIGKILL'),30000);
+  try{const [code]=await once(child,'close');assert.equal(code,0,err.match(/FAIL native renewal wire fixture at [a-zA-Z0-9 +_-]+/)?.[0]??'Swift renewal probe unsuccessful');assert.match(out,/PASS actual Swift P256/);}finally{clearTimeout(timer);}
+  assert.deepEqual({...store.db.prepare('SELECT actor_id,generation FROM axis_remote_device_identity_v2').get()},{actor_id:actor,generation:2});
+  assert.equal(store.db.prepare('SELECT count(*) AS n FROM devices').get().n,1);
+  assert.equal((await request('GET','/api/remote/credential-v1',{token:enrollment.body.token})).status,401);
+});
