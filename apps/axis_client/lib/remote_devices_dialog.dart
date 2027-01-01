@@ -1001,6 +1001,13 @@ class _AxisRemoteDevicesDialogState extends State<AxisRemoteDevicesDialog>
     );
   }
 
+  // Read-only presentation: do not suggest restoring a V1 bearer when the
+  // freshly observed records contain no unexpired, non-revoked grant.
+  bool get _onlyExpiredAuthorizations =>
+      _fresh &&
+      _devices.any((row) => !row.revoked && row.expiresAt <= _now) &&
+      !_devices.any((row) => !row.revoked && row.expiresAt > _now);
+
   Widget _invites() {
     final invitation = _invitation;
     final qr =
@@ -1020,10 +1027,15 @@ class _AxisRemoteDevicesDialogState extends State<AxisRemoteDevicesDialog>
         _section(tr('配对邀请', 'Pairing invitation')),
         const SizedBox(height: 5),
         _small(
-          tr(
-            '已配对的手机，先尝试使用已保存授权重连。仅在新增设备或需要重新授权时生成邀请。',
-            'Already paired? Try reconnecting with saved authorization first. Generate an invite only for a new device or renewed authorization.',
-          ),
+          _onlyExpiredAuthorizations
+              ? tr(
+                  '旧授权已过期，无法直接重连。仅在确需连接时，为信任的手机生成一次新的配对邀请。',
+                  'Saved authorizations have expired. Generate one new pairing invitation for a trusted phone only if you need to connect.',
+                )
+              : tr(
+                  '已配对的手机，先尝试使用已保存授权重连。仅在新增设备或需要重新授权时生成邀请。',
+                  'Already paired? Try reconnecting with saved authorization first. Generate an invite only for a new device or renewed authorization.',
+                ),
         ),
         const SizedBox(height: 4),
         _small(
@@ -1275,6 +1287,18 @@ class _AxisRemoteDevicesDialogState extends State<AxisRemoteDevicesDialog>
               'Record count is not phone count. Matching names do not establish device identity; unexpired does not mean online.',
             ),
           ),
+          if (_onlyExpiredAuthorizations)
+            _small(
+              _status?.state == 'closed'
+                  ? tr(
+                      '没有未过期的授权。若需连接，请先开启可信网络连接，再为手机生成新邀请。',
+                      'No unexpired authorization. To connect, enable the trusted network connection and then generate a new invitation.',
+                    )
+                  : tr(
+                      '没有未过期的授权。旧记录仅供核对，不会自动恢复或被清除。',
+                      'No unexpired authorization. Old records remain for reference; they are not restored or removed automatically.',
+                    ),
+            ),
           if (suffixCounts.values.any((count) => count > 1))
             _small(
               tr(

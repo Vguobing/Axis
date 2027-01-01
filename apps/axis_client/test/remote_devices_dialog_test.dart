@@ -734,6 +734,45 @@ void main() {
   );
 
   testWidgets(
+    'expired authorizations and closed listener have actionable guidance',
+    (tester) async {
+      final api = _FakeRemoteApi();
+      api.records = [
+        {
+          ...api.device,
+          'name': 'iPhone 15 Pro Max',
+          'createdAt': api.now - 86400000,
+          'expiresAt': api.now,
+        },
+        {
+          ...api.device,
+          'id': 'remote-11234567-89ab-4cde-8fab-0123456789ab',
+          'name': 'iPhone 15 Pro Max',
+          'createdAt': api.now - 86400000,
+          'expiresAt': api.now,
+        },
+      ];
+      await _open(tester, api);
+      expect(find.text('已过期 2'), findsOneWidget);
+      expect(find.textContaining('请先开启可信网络连接'), findsOneWidget);
+      expect(_key('remote-invite'), findsNothing);
+      expect(api.starts, 0);
+      expect(api.invites, 0);
+      expect(api.revokes, 0);
+      // Simulate a fresh host status, not an actual connection mutation.
+      api.active = true;
+      await _tap(tester, 'remote-refresh');
+      expect(find.textContaining('旧授权已过期，无法直接重连'), findsOneWidget);
+      expect(find.textContaining('使用已保存授权重连'), findsNothing);
+      expect(find.textContaining('旧记录仅供核对'), findsOneWidget);
+      expect(api.starts, 0);
+      expect(api.invites, 0);
+      expect(api.revokes, 0);
+      await _tap(tester, 'remote-done');
+    },
+  );
+
+  testWidgets(
     'same display names remain distinct, truthful records; revoke exact selected ID only',
     (tester) async {
       const second = 'remote-11234567-89ab-4cde-8fab-0123456789ab';
