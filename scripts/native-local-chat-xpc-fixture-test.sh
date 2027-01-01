@@ -6,11 +6,17 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 qa=$(bash scripts/build-native-local-chat-xpc-fixture.sh)
 [[ "$qa" =~ ^/tmp/axis-native-signed-xpc-build\.[A-Za-z0-9]{6}$ ]]
-trap 'rm -rf "$qa"' EXIT
+unit=$(mktemp -d /tmp/axis-native-manifest-store.XXXXXX)
+[[ "$unit" =~ ^/tmp/axis-native-manifest-store\.[A-Za-z0-9]{6}$ ]]
+trap 'rm -rf "$qa" "$unit"' EXIT
+xcrun --sdk macosx clang -std=c11 -Wall -Wextra -Werror -mmacosx-version-min=12.0 tests/native-local-chat-xpc-manifest-store-test.c -o "$unit/test"
+"$unit/test" "$unit"
 app="$qa/AxisLocalChatXPCQA.app"
 for executable in "$app/Contents/MacOS/AxisLocalChatXPCQA" "$app/Contents/XPCServices/com.axis.local.chatXPCQA.receiver.xpc/Contents/MacOS/receiver"; do
   code=0; result=$("$executable") || code=$?
   [[ $code == 77 && "$result" == 'QA signed XPC authority unavailable; no ledger or peer dispatch' ]]
+  code=0; result=$("$executable" --provision-public-manifest-hex "$(printf '%0130d' 0)") || code=$?
+  [[ $code == 77 && "$result" == 'QA own manifest provisioning refused; communication not started' ]]
 done
 printf '%s\n' 'PASS: actual two linked endpoints default deny before XPC peer activation and ledger'
 mkdir -m 700 "$qa/storage"

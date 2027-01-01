@@ -8,6 +8,7 @@
 #include <unistd.h>
 #include <limits.h>
 #include "local_chat_xpc_transport.h"
+#include "local_chat_xpc_manifest_store.h"
 
 #define FIX_HELPER "com.axis.local.chatXPCQA"
 #define FIX_RECEIVER "com.axis.local.chatXPCQA.receiver"
@@ -37,8 +38,9 @@ static bool public_key(unsigned char key[32]){
 // Each separately sandboxed endpoint receives its own copy of the detached
 // publisher-authenticated manifest in the exact OS-managed QA container. The
 // flow then requires matching manifest digest. No arbitrary sibling path,
-// directory access entitlement, argv or environment configuration is needed.
-static bool fixture_manifest_path(char path[PATH_MAX]){
+// directory access entitlement or environment configuration is needed. A
+// dedicated provisioning entry may accept public signed bytes, never a path.
+static bool fixture_container_path(char path[PATH_MAX]){
     const char *home=[NSHomeDirectory() fileSystemRepresentation];
     char canonical[PATH_MAX];if(!home||!realpath(home,canonical)||strcmp(home,canonical))return false;
 #if AXIS_XPC_FIXTURE_RECEIVER
@@ -47,19 +49,13 @@ static bool fixture_manifest_path(char path[PATH_MAX]){
     const char *suffix="/Library/Containers/" FIX_HELPER "/Data";
 #endif
     size_t len=strlen(canonical),tail=strlen(suffix);if(len<=tail||strcmp(canonical+len-tail,suffix))return false;
-    int written=snprintf(path,PATH_MAX,"%s/axis-sealed-manifest",canonical);
+    int written=snprintf(path,PATH_MAX,"%s",canonical);
     return written>0&&written<PATH_MAX;
 }
 static bool same_file(const struct stat *a,const struct stat *b){return a->st_dev==b->st_dev&&a->st_ino==b->st_ino&&a->st_size==b->st_size&&a->st_mtimespec.tv_sec==b->st_mtimespec.tv_sec&&a->st_mtimespec.tv_nsec==b->st_mtimespec.tv_nsec&&a->st_mode==b->st_mode&&a->st_uid==b->st_uid&&a->st_nlink==b->st_nlink;}
-static bool load_fixture_manifest(struct axis_xpc_manifest *m){
-    memset(m,0,sizeof(*m));unsigned char key[32];if(!public_key(key))return false;
-    char path[PATH_MAX];if(!fixture_manifest_path(path))return false;
-    int fd=open(path,O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC);if(fd<0)return false;
-    struct stat before,after;unsigned char bytes[1089]={0};bool ok=false;
-    if(fstat(fd,&before)||!S_ISREG(before.st_mode)||before.st_uid!=getuid()||before.st_nlink!=1||(before.st_mode&0777)!=0600||before.st_size<=64||before.st_size>1088)goto done;
-    size_t len=(size_t)before.st_size,at=0;while(at<len){ssize_t got=read(fd,bytes+at,len-at);if(got<0&&errno==EINTR)continue;if(got<=0)goto done;at+=(size_t)got;}
-    if(fstat(fd,&after)||!same_file(&before,&after)||lstat(path,&after)||!same_file(&before,&after))goto done;
-    size_t payload=len-64;char text[1025];memcpy(text,bytes,payload);text[payload]=0;
+static bool parse_signed_manifest(const unsigned char *bytes,size_t len,struct axis_xpc_manifest *m){
+    memset(m,0,sizeof(*m));unsigned char key[32];if(!bytes||len<=64||len>AXIS_FIXTURE_MANIFEST_MAX||!public_key(key))return false;
+    bool ok=false;size_t payload=len-64;char text[1025];memcpy(text,bytes,payload);text[payload]=0;
     if(memchr(text,0,payload))goto done;
     char helper[161]={0},receiver[161]={0},team[11]={0},h[41]={0},r[41]={0};
     // Rebuilding the exact serialization also rejects duplicate/raw control
@@ -70,7 +66,19 @@ static bool load_fixture_manifest(struct axis_xpc_manifest *m){
     memcpy(m->helper.team,team,11);memcpy(m->receiver.team,team,11);memcpy(m->helper.identifier,helper,sizeof(helper));memcpy(m->receiver.identifier,receiver,sizeof(receiver));memcpy(m->helper.cdhash,h,41);memcpy(m->receiver.cdhash,r,41);
     if(axis_fixture_manifest_verify(bytes,(intptr_t)payload,bytes+payload,key,m->digest)!=1||!axis_xpc_manifest_valid(m))goto done;
     ok=true;
-done:close(fd);axis_chat_zero(bytes,sizeof(bytes));if(!ok)memset(m,0,sizeof(*m));return ok;
+done:if(!ok)memset(m,0,sizeof(*m));return ok;
+}
+static bool load_fixture_manifest(struct axis_xpc_manifest *m){
+    memset(m,0,sizeof(*m));unsigned char key[32],bytes[AXIS_FIXTURE_MANIFEST_MAX]={0};bool ok=false;if(!public_key(key))return false;
+    char root[PATH_MAX],path[PATH_MAX];if(!fixture_container_path(root))return false;
+    int size=snprintf(path,sizeof(path),"%s/" AXIS_FIXTURE_MANIFEST_NAME,root);if(size<=0||size>=(int)sizeof(path))return false;
+    int fd=open(path,O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC);if(fd<0)return false;
+    struct stat before,after;
+    if(fstat(fd,&before)||before.st_size<=64||before.st_size>AXIS_FIXTURE_MANIFEST_MAX||!axis_manifest_stat_valid(&before,(size_t)before.st_size))goto done;
+    size_t len=(size_t)before.st_size,at=0;while(at<len){ssize_t got=read(fd,bytes+at,len-at);if(got<0&&errno==EINTR)continue;if(got<=0)goto done;at+=(size_t)got;}
+    if(fstat(fd,&after)||!same_file(&before,&after)||lstat(path,&after)||!same_file(&before,&after))goto done;
+    ok=parse_signed_manifest(bytes,len,m);
+done:close(fd);axis_chat_zero(bytes,sizeof(bytes));return ok;
 }
 // Strict sandbox claims in addition to exact Apple anchor, full identifier,
 // Team and CDHash. No general mach exception, network, user file, debugger,
@@ -97,6 +105,22 @@ done:if(info)CFRelease(info);if(code)CFRelease(code);if(current)CFRelease(curren
 static bool verify_self(const struct axis_xpc_manifest *m,bool receiver){
     const struct axis_xpc_pin *pin=receiver?&m->receiver:&m->helper;char own[512];
     return axis_xpc_manifest_valid(m)&&axis_xpc_requirement(pin,own)&&axis_xpc_check_self(own)&&self_entitlements(pin);
+}
+// Distinct native self-provisioning mode. The public hex-encoded signed
+// manifest is only data, never trust/policy/path. Do not access the container
+// or open its directory until the pinned publisher AND actual own OS code
+// identity have both been verified. No XPC, ledger or model is opened here.
+static enum axis_manifest_store_result provision_own_manifest(const char *hex){
+    unsigned char bytes[AXIS_FIXTURE_MANIFEST_MAX]={0};size_t length=0;struct axis_xpc_manifest m;
+    enum axis_manifest_store_result result=AXIS_MANIFEST_REFUSED;
+    if(!axis_manifest_hex_decode(hex,bytes,&length)||!parse_signed_manifest(bytes,length,&m)||!verify_self(&m,AXIS_XPC_FIXTURE_RECEIVER))goto done;
+    char path[PATH_MAX];if(!fixture_container_path(path))goto done;
+    int dir=open(path,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);if(dir<0)goto done;
+    struct stat opened,actual;
+    if(!fstat(dir,&opened)&&!lstat(path,&actual)&&S_ISDIR(actual.st_mode)&&opened.st_dev==actual.st_dev&&opened.st_ino==actual.st_ino&&opened.st_uid==getuid())
+        result=axis_manifest_store_exclusive(dir,bytes,length);
+    close(dir);
+done:axis_chat_zero(bytes,sizeof(bytes));return result;
 }
 static bool arm_fixture(xpc_connection_t connection,const struct axis_xpc_manifest *m,bool receiver){
     char peer[512];return connection&&verify_self(m,receiver)&&axis_xpc_requirement(receiver?&m->helper:&m->receiver,peer)&&xpc_connection_set_peer_code_signing_requirement(connection,peer)==0;
@@ -209,8 +233,13 @@ static int run_helper(const struct axis_xpc_manifest m){
 }
 #endif
 int main(int argc,char **argv){
-    (void)argv;if(argc!=1)return 77;
     @autoreleasepool {
+        if(argc!=1){
+            if(argc!=3||strcmp(argv[1],"--provision-public-manifest-hex"))return 77;
+            enum axis_manifest_store_result result=provision_own_manifest(argv[2]);
+            puts(result==AXIS_MANIFEST_COMMITTED?"QA own signed manifest committed; communication not started":result==AXIS_MANIFEST_UNCERTAIN?"QA own manifest durability uncertain; no retry or communication":"QA own manifest provisioning refused; communication not started");
+            return result==AXIS_MANIFEST_COMMITTED?0:result==AXIS_MANIFEST_UNCERTAIN?78:77;
+        }
         struct axis_xpc_manifest manifest;
         if(!load_fixture_manifest(&manifest)||!verify_self(&manifest,AXIS_XPC_FIXTURE_RECEIVER)){
             puts("QA signed XPC authority unavailable; no ledger or peer dispatch");return 77;
