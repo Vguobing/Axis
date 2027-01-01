@@ -95,6 +95,9 @@ final class AxisLocalPreviewLease: @unchecked Sendable {
         Darwin.close(fd)
         if scoped { url.stopAccessingSecurityScopedResource() }
     }
+    #if AXIS_LOCAL_PROJECT_PREVIEW_QA
+    func matchesQA(_ m: AxisLocalPreviewQA.Manifest) -> Bool { m.matchesRoot(displayPath,root) }
+    #endif
     func revoke() { lock.lock(); revoked = true; lock.unlock() }
     var isActive: Bool { current() }
     private func current() -> Bool {
@@ -270,7 +273,7 @@ enum AxisLocalPreviewAvailability {
     }
     // Fail closed on *all* unreviewed entitlements including broad file access,
     // automation and temporary exceptions, even when required bits also match.
-    static func allowedEntitlements(_ signed: [String:Any], team: String,
+    static func allowedEntitlements(_ signed: [String:Any], team: String, bundle: String = identifier,
                                     task: (String) -> Any?) -> Bool {
         for key in [sandbox,readOnly] {
             guard exactBoolean(signed[key]) == true, exactBoolean(task(key)) == true else { return false }
@@ -299,7 +302,7 @@ enum AxisLocalPreviewAvailability {
             case "com.apple.developer.team-identifier":
                 guard value as? String == team, task(key) as? String == team else { return false }
             case "application-identifier","com.apple.application-identifier":
-                guard value as? String == "\(team).\(identifier)", task(key) as? String == "\(team).\(identifier)" else { return false }
+                guard value as? String == "\(team).\(bundle)", task(key) as? String == "\(team).\(bundle)" else { return false }
             default:
                 guard optionalBooleanKeys.contains(key) || falseOnlyKeys.contains(key) else { return false }
             }
@@ -315,6 +318,9 @@ final class AxisLocalProjectPreviewChannel: NSObject, NSTableViewDataSource, NST
     private let channel: FlutterMethodChannel
     private var picker: NSOpenPanel?, sheet: NSPanel?, lease: AxisLocalPreviewLease?
     private var handle: String?, generation: UInt64 = 0
+    #if AXIS_LOCAL_PROJECT_PREVIEW_QA
+    private var qaManifestDigest: String?
+    #endif
     private var english = false
     private var rows: [AxisLocalPreviewRow] = []
     private var table: NSTableView?, output: NSTextView?, status: NSTextField?, openButton: NSButton?
@@ -348,6 +354,9 @@ final class AxisLocalProjectPreviewChannel: NSObject, NSTableViewDataSource, NST
         channel.setMethodCallHandler(nil)
     }
     private static func available() -> Bool {
+        #if AXIS_LOCAL_PROJECT_PREVIEW_QA
+        return AxisLocalPreviewQA.current() != nil
+        #else
         guard let team = AxisLocalPreviewAvailability.approvedPublisherTeam,
               let task = SecTaskCreateFromSelf(nil),
               let check = AxisLocalPreviewAvailability.requirement(
@@ -369,9 +378,14 @@ final class AxisLocalProjectPreviewChannel: NSObject, NSTableViewDataSource, NST
         return AxisLocalPreviewAvailability.allowedEntitlements(entitlements, team:team) {
             SecTaskCopyValueForEntitlement(task, $0 as CFString, nil)
         }
+        #endif
     }
     private func current(_ stamp: UInt64) -> Bool {
-        generation == stamp && Self.available() && window?.isVisible == true &&
+        #if AXIS_LOCAL_PROJECT_PREVIEW_QA
+        guard let m=AxisLocalPreviewQA.current(),qaManifestDigest==m.digest,
+              lease.map({$0.matchesQA(m)}) ?? true else{return false}
+        #endif
+        return generation == stamp && Self.available() && window?.isVisible == true &&
             window?.isMiniaturized == false && NSApp.isActive && (lease?.isActive ?? true)
     }
     // A stale worker never touches a newer sheet. A failure for the current
@@ -385,6 +399,9 @@ final class AxisLocalProjectPreviewChannel: NSObject, NSTableViewDataSource, NST
     }
     private func finish(_ outcome: String) {
         generation &+= 1
+        #if AXIS_LOCAL_PROJECT_PREVIEW_QA
+        qaManifestDigest=nil
+        #endif
         expiry?.cancel(); expiry = nil
         lease?.revoke(); lease = nil; handle = nil; operation = false; rows = []
         if let picker { self.picker = nil; picker.cancel(nil) }
@@ -394,19 +411,47 @@ final class AxisLocalProjectPreviewChannel: NSObject, NSTableViewDataSource, NST
     }
     private func receive(_ call: FlutterMethodCall, _ reply: @escaping FlutterResult) {
         do {
-            switch try AxisLocalPreviewCommand.parse(call.method, call.arguments) {
+            #if AXIS_LOCAL_PROJECT_PREVIEW_QA
+            if call.method == "qaScope", call.arguments == nil {
+                reply(AxisLocalPreviewQA.current()?.scope.dto); return
+            }
+            let command: AxisLocalPreviewCommand
+            if call.method == "choose" {
+                guard let args=call.arguments as? [String:Any],Set(args.keys)==["english","qaScope"],
+                      let m=AxisLocalPreviewQA.current(),AxisLocalPreviewQA.Scope.parse(args["qaScope"])==m.scope
+                else { throw AxisLocalPreviewFailure.denied }
+                command=try AxisLocalPreviewCommand.parse("choose",["english":args["english"] ?? NSNull()])
+            } else { command=try AxisLocalPreviewCommand.parse(call.method,call.arguments) }
+            #else
+            let command=try AxisLocalPreviewCommand.parse(call.method,call.arguments)
+            #endif
+            switch command {
             case .availability: reply(["available": Self.available()])
             case .cancelAll: finish("changed"); reply(nil)
             case .choose(let english):
                 guard Self.available(), let window, window.isVisible, NSApp.isActive,
                       window.attachedSheet == nil, picker == nil, sheet == nil, lease == nil else { throw AxisLocalPreviewFailure.denied }
+                #if AXIS_LOCAL_PROJECT_PREVIEW_QA
+                guard let m=AxisLocalPreviewQA.current(),
+                      let args=call.arguments as? [String:Any],AxisLocalPreviewQA.Scope.parse(args["qaScope"])==m.scope else{throw AxisLocalPreviewFailure.denied}
+                qaManifestDigest=m.digest
+                #endif
                 self.english = english
                 generation &+= 1; let stamp = generation
                 let panel = NSOpenPanel(); picker = panel
                 panel.canChooseDirectories = true; panel.canChooseFiles = false
                 panel.allowsMultipleSelection = false; panel.resolvesAliases = false
+                #if AXIS_LOCAL_PROJECT_PREVIEW_QA
+                if let qa=AxisLocalPreviewQA.current() {
+                    panel.directoryURL=URL(fileURLWithPath:qa.root,isDirectory:true).deletingLastPathComponent()
+                }
+                #endif
                 panel.prompt = tr("仅本次选择", "Choose once")
+                #if AXIS_LOCAL_PROJECT_PREVIEW_QA
+                panel.message = tr("请选择独立验证目录中的 project 文件夹；只读取合成文件。", "Choose the project folder in the isolated QA directory; synthetic files only.")
+                #else
                 panel.message = tr("选择目录，仅在本机预览第一层文件。不会绑定项目、上传或记住授权。", "Choose a folder for a local, one-level preview. No project binding, upload or remembered access.")
+                #endif
                 panel.beginSheetModal(for: window) { [weak self] response in
                     guard let self else { reply(nil); return }
                     guard self.generation == stamp else { reply(nil); return }
@@ -414,7 +459,13 @@ final class AxisLocalProjectPreviewChannel: NSObject, NSTableViewDataSource, NST
                     guard self.requireCurrent(stamp) else { reply(nil); return }
                     guard response == .OK, panel.urls.count == 1, let url = panel.url else { reply(nil); return }
                     do {
+                        #if AXIS_LOCAL_PROJECT_PREVIEW_QA
+                        guard let qa=AxisLocalPreviewQA.current(),url.path==qa.root else { throw AxisLocalPreviewFailure.denied }
+                        #endif
                         let lease = try AxisLocalPreviewLease(selectedURL: url)
+                        #if AXIS_LOCAL_PROJECT_PREVIEW_QA
+                        guard lease.matchesQA(qa) else {lease.revoke();throw AxisLocalPreviewFailure.denied}
+                        #endif
                         let id = UUID().uuidString.lowercased()
                         self.lease = lease; self.handle = id
                         let expiry = DispatchWorkItem { [weak self] in self?.finish("changed") }

@@ -828,11 +828,21 @@ class MainFlutterWindow: NSWindow {
   }
 
   override func awakeFromNib() {
+    #if AXIS_LOCAL_PROJECT_PREVIEW_QA
+    if let code = AxisLocalPreviewQA.provisionIfRequested() {
+      print(code == 0 ? "QA public preview manifest committed; no GUI" : "QA public preview manifest refused")
+      Darwin.exit(code)
+    }
+    #endif
     let flutterViewController = FlutterViewController()
     let windowFrame = self.frame
     // Keep the native window, traffic lights, resizing and system menu;
     // make the Flutter toolbar the single visible titlebar surface.
+    #if AXIS_LOCAL_PROJECT_PREVIEW_QA
+    AxisWindowChrome.configure(self, theme: "dark")
+    #else
     AxisWindowChrome.configure(self, theme: (appearancePreferences.load()?["theme"] as? String) ?? "dark")
+    #endif
     self.contentViewController = flutterViewController
     // Prefer a roomy three-column workspace; adapt to the current display.
     let visible = (self.screen ?? NSScreen.main)?.visibleFrame ?? windowFrame
@@ -843,8 +853,16 @@ class MainFlutterWindow: NSWindow {
     // Permit true responsive resizing down to a readable single-column
     // viewport, instead of allowing unusable zero-sized native windows.
     self.contentMinSize = NSSize(width: 390, height: 500)
+    #if !AXIS_LOCAL_PROJECT_PREVIEW_QA
     RegisterGeneratedPlugins(registry: flutterViewController)
+    #endif
 
+    #if AXIS_LOCAL_PROJECT_PREVIEW_QA
+    localProjectPreviewChannel = AxisLocalProjectPreviewChannel(window: self, messenger: flutterViewController.engine.binaryMessenger)
+    self.title = "天枢 · 独立文件预览验证"
+    super.awakeFromNib()
+    return
+    #else
     // This native channel remains unavailable unless the running task has
     // explicit selected-directory write entitlement AND the signed product
     // configuration enables export. No panel or file read occurs here.
@@ -1092,6 +1110,7 @@ class MainFlutterWindow: NSWindow {
       }
     }
     super.awakeFromNib()
+    #endif
   }
 
   private func promptCredential(args: [String: Any], result: @escaping FlutterResult) {
