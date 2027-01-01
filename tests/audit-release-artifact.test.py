@@ -67,6 +67,52 @@ class Tests(unittest.TestCase):
         public=(SCRIPT.parents[1]/'LICENSE').read_bytes()
         self.write(name,public);self.assertNotIn('AXIS_LICENSE_MISSING_OR_MISMATCH',A.audit(self.app,self.e))
         self.assertIn('COMPLETE_LICENSE_SBOM_UNVERIFIED',A.audit(self.app,self.e))
+    def test_notice_and_orca_asset_require_exact_reviewed_bytes(self):
+        notice=(SCRIPT.parents[1]/'THIRD_PARTY_NOTICES.md').read_bytes()
+        orca=(SCRIPT.parents[1]/'apps/axis_client/assets/licenses/ORCA-MIT.txt').read_bytes()
+        paths={
+            'macos':('Contents/Resources/THIRD_PARTY_NOTICES.md',
+                'Contents/Frameworks/App.framework/Versions/A/Resources/flutter_assets/assets/licenses/ORCA-MIT.txt'),
+            'ios':('THIRD_PARTY_NOTICES.md','Frameworks/App.framework/flutter_assets/assets/licenses/ORCA-MIT.txt'),
+        }
+        for platform,(notice_path,orca_path) in paths.items():
+            with self.subTest(platform=platform):
+                self.e['platform']=platform
+                # Nonempty files with exactly the expected lengths cannot substitute
+                # for the reviewed notice and license bytes.
+                n=self.write(notice_path,b'x'*len(notice))
+                o=self.write(orca_path,b'x'*len(orca))
+                b=A.audit(self.app,self.e)
+                self.assertIn('THIRD_PARTY_NOTICE_MISSING_OR_MISMATCH',b)
+                self.assertIn('ORCA_LICENSE_ASSET_MISSING_OR_MISMATCH',b)
+                cli=subprocess.run([os.sys.executable,'-B',str(SCRIPT),'--app',str(self.app),
+                    '--platform',platform,'--version','0.0.129','--revision','a'*40,
+                    '--channel','preview'],capture_output=True,text=True)
+                self.assertEqual(cli.returncode,1)
+                report=json.loads(cli.stdout)
+                self.assertFalse(report['ready'])
+                self.assertIn('THIRD_PARTY_NOTICE_MISSING_OR_MISMATCH',report['blockers'])
+                self.assertIn('ORCA_LICENSE_ASSET_MISSING_OR_MISMATCH',report['blockers'])
+                self.assertNotIn(str(self.root),cli.stdout)
+                n.write_bytes(notice)
+                b=A.audit(self.app,self.e)
+                self.assertNotIn('THIRD_PARTY_NOTICE_MISSING_OR_MISMATCH',b)
+                self.assertIn('ORCA_LICENSE_ASSET_MISSING_OR_MISMATCH',b)
+                n.write_bytes(b'x'*len(notice));o.write_bytes(orca)
+                b=A.audit(self.app,self.e)
+                self.assertIn('THIRD_PARTY_NOTICE_MISSING_OR_MISMATCH',b)
+                self.assertNotIn('ORCA_LICENSE_ASSET_MISSING_OR_MISMATCH',b)
+                n.write_bytes(notice)
+                b=A.audit(self.app,self.e)
+                self.assertNotIn('THIRD_PARTY_NOTICE_MISSING_OR_MISMATCH',b)
+                self.assertNotIn('ORCA_LICENSE_ASSET_MISSING_OR_MISMATCH',b)
+                self.assertIn('COMPLETE_LICENSE_SBOM_UNVERIFIED',b)
+                self.assertIn('RELEASE_NOTICE_OR_SBOM_MISSING',b)  # no SBOM
+                n.unlink();o.unlink()
+                b=A.audit(self.app,self.e)
+                self.assertIn('THIRD_PARTY_NOTICE_MISSING_OR_MISMATCH',b)
+                self.assertIn('ORCA_LICENSE_ASSET_MISSING_OR_MISMATCH',b)
+
     def test_duplicate_plist_fields_denied(self):
         self.write('Contents/Info.plist',b'<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleVersion</key><string>129</string><key>CFBundleVersion</key><string>130</string></dict></plist>')
         with self.assertRaises(A.Invalid):A.plist(A.Bundle(self.app),'Contents/Info.plist')

@@ -28,6 +28,12 @@ LICENSE_SHA = '0d3371e921ea91519c5fb046f169eb2fb3ac3a9cee53d06a7e87604425dc491b'
 LICENSE_LENGTH = 157609
 AXIS_LICENSE_LENGTH = 1065
 AXIS_LICENSE_SHA = '1e78b209ee8d149dac6dab028eac4f5b0220bc42fbfefd5fb04c59fe239977e7'
+# Pinned reviewed public notice/asset bytes, not blanket license approval.
+# A source notice change requires explicit evidence review and a pin update.
+THIRD_PARTY_NOTICE_LENGTH = 1595
+THIRD_PARTY_NOTICE_SHA = '4890362367adf64b7fe1f8209aa99dc5fdf97c4d5b0f5f07eb6300ba2571fa3f'
+ORCA_LICENSE_LENGTH = 1070
+ORCA_LICENSE_SHA = 'ff1b611f80580d49f4b97e93a97b24eb050b0671b26b8afe16341fab699112f3'
 HEX64 = re.compile('[0-9a-f]{64}')
 MODULES = tuple(sorted(('host-manager.mjs','lifecycle.mjs','server.mjs','store.mjs','workbench.mjs',
     'directory_project_admin.mjs','directory_project_registry.mjs','local_model_inventory.mjs',
@@ -298,6 +304,16 @@ def audit(path,expected):
     trycheck('AXIS_LICENSE_MISSING_OR_MISMATCH',lambda:need(app.digest(resource+'LICENSE',AXIS_LICENSE_LENGTH)==(AXIS_LICENSE_LENGTH,AXIS_LICENSE_SHA)))
     for name in ('THIRD_PARTY_NOTICES.md','axis-sbom.json'):
         trycheck('RELEASE_NOTICE_OR_SBOM_MISSING',lambda name=name:app.digest(resource+name,16*1024**2))
+    trycheck('THIRD_PARTY_NOTICE_MISSING_OR_MISMATCH',
+        lambda:need(app.digest(resource+'THIRD_PARTY_NOTICES.md',THIRD_PARTY_NOTICE_LENGTH)
+            ==(THIRD_PARTY_NOTICE_LENGTH,THIRD_PARTY_NOTICE_SHA)))
+    # The physical Flutter asset path is fixed per platform; the macOS
+    # framework's symlink aliases must not be followed by Bundle.digest.
+    assets=('Contents/Frameworks/App.framework/Versions/A/Resources/flutter_assets/' if is_mac
+        else 'Frameworks/App.framework/flutter_assets/')
+    trycheck('ORCA_LICENSE_ASSET_MISSING_OR_MISMATCH',
+        lambda:need(app.digest(assets+'assets/licenses/ORCA-MIT.txt',ORCA_LICENSE_LENGTH)
+            ==(ORCA_LICENSE_LENGTH,ORCA_LICENSE_SHA)))
     if not is_mac:
         # Presence isn't a verified Apple-signed provisioning profile; do not
         # decode user device lists or entitlements in this preflight.
