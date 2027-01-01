@@ -287,15 +287,103 @@ void main() {
     },
   );
 
+  for (final (width, english) in [
+    (1250.0, false),
+    (975.0, true),
+    (320.0, false),
+  ]) {
+    testWidgets('unique Mac search Return action at $width', (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final semantics = tester.ensureSemantics();
+
+      final f = await _mount(tester, english: english, size: Size(width, 760));
+      // Compact layouts may start in chat; Cmd+F explicitly opens navigation.
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+      await tester.pumpAndSettle();
+      await _type(tester, english ? 'Roadmap' : '路线');
+      expect(_key('workspace-search-return-hint'), findsNothing);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(f.calls, isEmpty);
+      await _type(tester, english ? 'Unrelated draft' : '无关草稿');
+      expect(_key('workspace-search-return-hint'), findsOneWidget);
+      expect(
+        find.bySemanticsLabel(
+          english
+              ? 'Press Return to open the only matching conversation'
+              : '按回车打开唯一匹配会话',
+        ),
+        findsOneWidget,
+      );
+      await _capture(tester, f, 'search-return-${width.toInt()}');
+      final value = tester.widget<TextField>(_search).controller!.value;
+      tester.testTextInput.updateEditingValue(
+        value.copyWith(composing: TextRange(start: 0, end: value.text.length)),
+      );
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(f.calls, isEmpty);
+      tester.testTextInput.updateEditingValue(
+        value.copyWith(composing: TextRange.empty),
+      );
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(f.calls, ['s3']);
+      expect(f.selected.value, 's3');
+      semantics.dispose();
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets('uncertain create locks unique Return navigation', (
+    tester,
+  ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final f = await _mount(tester, english: false);
+    await tester.tap(_key('create-demo-project'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.byType(TextField),
+      ),
+      '合成新项目',
+    );
+    await tester.tap(find.widgetWithText(FilledButton, '创建'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('请求结果未知'), findsWidgets);
+    await _type(tester, '无关草稿');
+    expect(_key('workspace-search-return-hint'), findsNothing);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(f.calls, isEmpty);
+  });
+
   testWidgets('read-only stale/busy snapshots still filter, cannot navigate', (
     tester,
   ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
     final f = await _mount(tester, fresh: false, busy: true);
     // Busy renders an indeterminate spinner: drive bounded frames instead
     // of waiting for a continuous animation to settle.
     await tester.enterText(_search, 'review');
     await tester.pump(const Duration(milliseconds: 250));
     expect(_key('workspace-session-s4'), findsOneWidget);
+    await tester.enterText(_search, 'Unrelated');
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(_key('workspace-search-return-hint'), findsNothing);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(f.calls, isEmpty);
+    await tester.enterText(_search, 'review');
+    await tester.pump(const Duration(milliseconds: 250));
     await tester.tap(_key('workspace-session-s4'), warnIfMissed: false);
     await tester.pump(const Duration(milliseconds: 250));
     await tester.tap(_key('workspace-project-p2'), warnIfMissed: false);

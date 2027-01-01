@@ -595,6 +595,26 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
   bool matches(String value) =>
       query.isEmpty || value.toLowerCase().contains(query);
 
+  List<Json> _matchingSearchSessions() {
+    final byId = {for (final p in projects) p['id']: p};
+    return sessions.where((s) {
+      final p = byId[s['projectId']];
+      return p != null &&
+          (matches(projectTitle(p)) || matches(sessionTitle(s)));
+    }).toList();
+  }
+
+  Json? get _uniqueSearchSession {
+    if (defaultTargetPlatform != TargetPlatform.macOS ||
+        query.isEmpty ||
+        !can ||
+        locked) {
+      return null;
+    }
+    final results = _matchingSearchSessions();
+    return results.length == 1 ? results.single : null;
+  }
+
   void clearSearch({bool keepFocus = false}) {
     searchController.clear();
     if (keepFocus) searchFocus.requestFocus();
@@ -1706,11 +1726,7 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
     // Search only the already-authorized snapshot. Results are directly
     // selectable across projects, with the owning project shown in each row.
     final filteredSessions = searching
-        ? sessions.where((s) {
-            final p = byProjectId[s['projectId']];
-            return p != null &&
-                (matches(projectTitle(p)) || matches(sessionTitle(s)));
-          }).toList()
+        ? _matchingSearchSessions()
         : projectSessions;
     final matchingProjectIds = filteredSessions
         .map((s) => s['projectId'])
@@ -1919,6 +1935,45 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
               ),
             ),
           ),
+          if (_uniqueSearchSession != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(13, 5, 13, 0),
+              child: Semantics(
+                container: true,
+                label: tr(
+                  '按回车打开唯一匹配会话',
+                  'Press Return to open the only matching conversation',
+                ),
+                child: ExcludeSemantics(
+                  child: Tooltip(
+                    message: tr(
+                      '回车打开唯一匹配会话',
+                      'Return: open the only matching conversation',
+                    ),
+                    excludeFromSemantics: true,
+                    child: Row(
+                      key: const ValueKey('workspace-search-return-hint'),
+                      children: [
+                        Icon(
+                          Icons.keyboard_return,
+                          size: 13,
+                          color: colors.onSurfaceVariant,
+                        ),
+                        const SizedBox(width: 5),
+                        Flexible(
+                          child: Text(
+                            tr('打开匹配会话', 'Open matching chat'),
+                            style: type.labelSmall?.copyWith(
+                              color: colors.onSurfaceVariant,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
           const SizedBox(height: 7),
           Expanded(
             child: LayoutBuilder(
@@ -3906,6 +3961,23 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
         ).accepts(event, keyboard)) {
       clearSearch(keepFocus: true);
       return KeyEventResult.handled;
+    }
+    if (searchFocus.hasFocus &&
+        (const SingleActivator(
+              LogicalKeyboardKey.enter,
+              includeRepeats: false,
+            ).accepts(event, keyboard) ||
+            const SingleActivator(
+              LogicalKeyboardKey.numpadEnter,
+              includeRepeats: false,
+            ).accepts(event, keyboard))) {
+      final target = _uniqueSearchSession;
+      if (target != null) {
+        chooseSession(target);
+        clearSearch();
+        searchFocus.unfocus();
+        return KeyEventResult.handled;
+      }
     }
     if (const SingleActivator(
       LogicalKeyboardKey.keyF,
