@@ -1,15 +1,17 @@
 // Disposable ordinary-runtime child, not part of application/CLI.
 import fs from 'node:fs';
+import {spawnSync} from 'node:child_process';
 import {join} from 'node:path';
-import {AxisStore} from '../services/host/store.mjs';
 import {acquireRuntimeLock} from '../services/host/lifecycle.mjs';
-import {prepareWorkspaceMigrationV11,applyWorkspaceMigrationV11,verifyMigratedWorkspaceV11} from '../services/host/remote_workspace_migration_v11.mjs';
-const f=JSON.parse(fs.readFileSync(process.argv[2],'utf8')),lock=acquireRuntimeLock(f.root,{existingOnly:true});
-let store;
+import {resumeWorkspaceMigrationV11SourceTest} from '../services/host/remote_workspace_migration_v11.mjs';
+const f=JSON.parse(fs.readFileSync(process.argv[2],'utf8'));
+let harness,store;
 try{
-  if(f.mode==='apply-crash'){
-    store=new AxisStore(join(f.root,'axis.sqlite'),f.admin,{clock:()=>f.clock});
-    const plan=prepareWorkspaceMigrationV11({store,runtimeDir:f.root,lock,ownerBearer:f.admin,confirm:true});
+  harness=resumeWorkspaceMigrationV11SourceTest({descriptor:f.descriptor,ownerBearer:f.admin,
+    mode:f.mode==='verify'?'verify':'source',clock:()=>f.clock});
+  if(['apply-crash','close-fail'].includes(f.mode)){
+    store=harness.store;
+    const plan=harness.prepare();
     const confirmation={confirm:true,...Object.fromEntries(['migrationId','sourceVersion','targetVersion','runtimeId','journalId','sourceSchemaDigest','sourceDataDigest','backupSha256'].map(k=>[k,plan[k]]))};
     const exec=store.db.exec.bind(store.db);
     store.db.exec=sql=>{
@@ -21,10 +23,30 @@ try{
       }
       return result;
     };
-    applyWorkspaceMigrationV11({plan,ownerBearer:f.admin,confirmation});
+    if(f.mode==='close-fail'){
+      // Do not use the COMMIT-exit simulation; force the actual old store
+      // close to fail after commit, and verify the controlled facade will
+      // not continue or release its OS lock. The supervisor exits below.
+      store.db.exec=exec;
+      store.close=()=>{throw Error('injected close failure');};
+      try{harness.apply(plan,confirmation);throw Error('expected close failure');}catch(error){
+        let lockStillHeld=false,facadeDenied=false,closeDenied=false,otherProcessDenied=false;
+        try{const other=acquireRuntimeLock(harness.root,{existingOnly:true});other.release();}catch(e){lockStillHeld=e.code==='RUNTIME_IN_USE';}
+        const deniedInput=join(harness.outer,'poison-independent-verify.json');
+        fs.writeFileSync(deniedInput,JSON.stringify({...f,mode:'verify'}),{flag:'wx',mode:0o600});
+        const other=spawnSync(process.execPath,[process.argv[1],deniedInput],{encoding:'utf8',timeout:5000});
+        try{otherProcessDenied=other.status===1&&JSON.parse(other.stdout).error==='workspace_v11_migration_unavailable';}catch{}
+        facadeDenied=[()=>harness.prepare(),()=>harness.apply(plan,confirmation),()=>harness.verify(),()=>harness.store]
+          .every(fn=>{try{fn();return false;}catch(e){return e.code==='workspace_v11_source_test_scope_denied';}});
+        try{harness.close();}catch(e){closeDenied=e.code==='workspace_v11_source_retired_requires_process_exit';}
+        fs.writeSync(1,JSON.stringify({error:error.code,lockStillHeld,otherProcessDenied,facadeDenied,closeDenied}));
+        process.exit(78);
+      }
+    }
+    harness.apply(plan,confirmation);
     throw Error('expected process death was not triggered');
   }
-  const result=verifyMigratedWorkspaceV11({runtimeDir:f.root,lock,ownerBearer:f.admin,expectedJournalId:f.journal});
+  const result=harness.verify();
   fs.writeSync(1,JSON.stringify(result));
 }catch(e){fs.writeSync(1,JSON.stringify({error:e.code??'unavailable'}));process.exitCode=1;}
-finally{if(store?.db.isOpen)store.close();lock.release();}
+finally{harness?.close();}

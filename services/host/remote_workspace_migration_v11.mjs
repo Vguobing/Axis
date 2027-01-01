@@ -1,19 +1,19 @@
-// Explicit source-only schema migration contract. No call sites in the normal
-// host/CLI/listener, and no v11 AxisStore-open admission. The caller supplies
-// the already owned ordinary AxisStore, the actual held runtime lock, and an
-// explicit owner admin confirmation. Future signed product admission must
-// decide whether to expose this operation at all.
+// Explicit source-only schema migration contract. Actual product entry is
+// hard-denied: Node SQLite does not prove its actual open main-file FD. Only
+// this module's self-created disposable ordinary journal can exercise the
+// owner/backup/transaction mechanics. No CLI/listener/ordinary v11 open.
 import fs from 'node:fs';
 import path from 'node:path';
+import {tmpdir} from 'node:os';
 import { pathToFileURL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { createHash,randomBytes,timingSafeEqual } from 'node:crypto';
 import { AxisStore } from './store.mjs';
-import { isCurrentRuntimeLock,runtimeIdentity } from './lifecycle.mjs';
+import { acquireRuntimeLock,isCurrentRuntimeLock,runtimeIdentity } from './lifecycle.mjs';
 import { WORKSPACE_V11,makeWorkspaceV11Marker,validateOrdinaryWorkspaceMigrationSource,
-  validateWorkspaceSchema11,installWorkspaceSchema11InTransaction } from './remote_workspace_schema_v11.mjs';
+  validateWorkspaceSchema11,verifyWorkspaceSchema11Unwritten,installWorkspaceSchema11InTransaction } from './remote_workspace_schema_v11.mjs';
 
-const PLANS=new WeakMap(),TTL=5*60_000,MAX_BACKUP_BYTES=8n*1024n*1024n*1024n;
+const PLANS=new WeakMap(),TEST_SCOPES=new WeakMap(),TTL=5*60_000,MONOTONIC_TTL=BigInt(TTL)*1_000_000n,MAX_BACKUP_BYTES=8n*1024n*1024n*1024n;
 const hash=s=>createHash('sha256').update(s).digest('hex');
 const exact=(v,keys)=>v!==null&&typeof v==='object'&&[Object.prototype,null].includes(Object.getPrototypeOf(v))&&
   Reflect.ownKeys(v).length===keys.length&&keys.every(k=>{const d=Object.getOwnPropertyDescriptor(v,k);return d?.enumerable&&Object.hasOwn(d,'value');});
@@ -145,16 +145,34 @@ function confirmPlan(plan,input){
     input.confirm===true&&Object.keys(input).filter(k=>k!=='confirm').every(k=>input[k]===plan[k]);
 }
 
+// Node DatabaseSync exposes a pathname, not the SQLite main-file FD.
+// Pre/post lstat, location('main'), OS FD scans or a caller's lock cannot
+// attest which inode the same SQLite connection actually owns. Production
+// cannot enter these operations until a signed native authority controls the
+// exact main-file/VFS witness, quiescence and irrevocable host retirement.
+export function prepareWorkspaceMigrationV11(){fail('workspace_v11_native_db_identity_unavailable');}
+export function applyWorkspaceMigrationV11(){fail('workspace_v11_native_db_identity_unavailable');}
+export function verifyMigratedWorkspaceV11(){fail('workspace_v11_native_db_identity_unavailable');}
+function testState(scope,requireSource=false){
+  const state=TEST_SCOPES.get(scope);
+  check(state&&!state.closed&&!state.poisoned&&(!requireSource||(!state.retired&&state.store?.db.isOpen)),
+    'workspace_v11_source_test_scope_denied');
+  return state;
+}
 // Phase 1: explicit owner requests a private backup and exact proposed source
 // migration; never writes the source schema or grants. A real owner proof UI
 // is not currently registered. Backup verification is not a callback promise.
-export function prepareWorkspaceMigrationV11(input){
+function prepareSourceMigration(scope,input){
   try{
+    const state=testState(scope,true);
     check(exact(input,['store','runtimeDir','lock','ownerBearer','confirm'])&&input.confirm===true);
-    const {store,runtimeDir:root,lock,ownerBearer}=input,r=runtime(root,lock,ownerBearer,store);
+    const {store,runtimeDir:root,lock,ownerBearer}=input;
+    check(store===state.store&&root===state.root&&lock===state.lock,'workspace_v11_source_test_scope_denied');
+    const r=runtime(root,lock,ownerBearer,store);
+    check(equalData(r.witness,state.witness)&&r.runtimeId===state.runtimeId&&store.journalId===state.journalId,'workspace_v11_runtime_changed');
     check(!store.db.isTransaction,'workspace_v11_transaction_required');
     const lease={root,lock,store,witness:r.witness,runtimeId:r.runtimeId,journalId:store.journalId};
-    const before=store.transaction(()=>source(lease,ownerBearer)),preparedAt=store.clock();
+    const before=store.transaction(()=>source(lease,ownerBearer)),preparedAt=store.clock(),monotonicPreparedAt=process.hrtime.bigint();
     check(safeTime(preparedAt)&&preparedAt>=before.minimumClock,'workspace_v11_clock_denied');
     const migrationId=randomBytes(16).toString('hex'),backupName='axis.pre-workspace-v11-'+migrationId+'.sqlite',file=path.join(root,backupName);
     const fd=fs.openSync(file,fs.constants.O_CREAT|fs.constants.O_EXCL|fs.constants.O_WRONLY|fs.constants.O_NOFOLLOW,0o600);
@@ -174,20 +192,21 @@ export function prepareWorkspaceMigrationV11(input){
     const plan=Object.freeze({migrationId,sourceVersion:before.version,targetVersion:WORKSPACE_V11,runtimeId:lease.runtimeId,journalId:lease.journalId,
       sourceSchemaDigest:before.schema.sha,sourceDataDigest:before.data.sha,backupSha256:backup.sha,backupName,
       preparedAt,expiresAt:preparedAt+TTL,productionAllowed:false});
-    PLANS.set(plan,{...lease,before,backupIdentity:Object.freeze(backup.identity)});
+    PLANS.set(plan,{...lease,before,scope,monotonicPreparedAt,monotonicDeadline:monotonicPreparedAt+MONOTONIC_TTL,backupIdentity:Object.freeze(backup.identity)});
     return plan;
   }catch(error){redact(error);}
 }
 
 // Phase 2: one distinct exact owner confirmation of that specific verified
 // backup. It cannot be replayed, reconstructed or applied after source drift.
-export function applyWorkspaceMigrationV11(input){
-  let committed=false,attempted=false,activeLease=null;
+function applySourceMigration(scope,input){
+  let committed=false,attempted=false,activeLease=null,state=null;
   try{
+    state=testState(scope,true);
     check(exact(input,['plan','ownerBearer','confirmation']));
     const {plan,ownerBearer,confirmation}=input,lease=PLANS.get(plan);
-    if(lease)PLANS.delete(plan); // any attempted apply consumes this private plan
-    check(lease&&confirmPlan(plan,confirmation),'workspace_v11_confirmation_denied');
+    if(lease?.scope===scope)PLANS.delete(plan); // attempted apply consumes this test scope's private plan
+    check(lease&&lease.scope===scope&&confirmPlan(plan,confirmation),'workspace_v11_confirmation_denied');
     activeLease=lease;
     const r=ensureRuntime(lease,ownerBearer),store=lease.store;
     check(!store.db.isTransaction,'workspace_v11_transaction_required');
@@ -195,7 +214,7 @@ export function applyWorkspaceMigrationV11(input){
     backupEvidence(lease.root,r.r,plan.backupName,lease.journalId,expected);
     attempted=true;
     const result=store.transaction(()=>{
-      const at=store.clock();check(safeTime(at)&&at>=plan.preparedAt&&at<plan.expiresAt,'workspace_v11_plan_expired');
+      const at=store.clock(),elapsedNow=process.hrtime.bigint();check(safeTime(at)&&at>=plan.preparedAt&&at<plan.expiresAt&&elapsedNow>=lease.monotonicPreparedAt&&elapsedNow<lease.monotonicDeadline,'workspace_v11_plan_expired');
       const before=source(lease,ownerBearer);
       check(before.version===plan.sourceVersion&&before.schema.sha===plan.sourceSchemaDigest&&before.data.sha===plan.sourceDataDigest,
         'workspace_v11_source_changed');
@@ -208,19 +227,22 @@ export function applyWorkspaceMigrationV11(input){
       const migrated=installWorkspaceSchema11InTransaction(store.db,marker,before);
       ensureRuntime(lease,ownerBearer); // runtime lock and exact DB/token still current
       backupEvidence(lease.root,inside.r,plan.backupName,lease.journalId,expected);
+      // The transaction helper's next step is COMMIT. Source test methods
+      // cannot reopen or reuse this state after this irreversible boundary.
+      state.retired=true;
       return migrated;
     });
     committed=true;
     const after=ensureRuntime(lease,ownerBearer);
     backupEvidence(lease.root,after.r,plan.backupName,lease.journalId,expected);
-    const checked=validateWorkspaceSchema11(store.db,plan.journalId,plan.runtimeId);
+    const checked=verifyWorkspaceSchema11Unwritten(store.db,plan.journalId,plan.runtimeId);
     check(checked.marker.migrationId===result.marker.migrationId,'workspace_v11_commit_unconfirmed');
     // Never leave a legacy live AxisStore usable against a newly upgraded
     // database. Keep the caller's actual runtime lock, retire the store, and
     // verify the persisted source via the independent read-only entry.
     store.close();
     check(store.db.isOpen===false,'workspace_v11_commit_unconfirmed');
-    const reopened=verifyMigratedWorkspaceV11({runtimeDir:lease.root,lock:lease.lock,ownerBearer,expectedJournalId:lease.journalId});
+    const reopened=verifySourceMigrated(scope,{runtimeDir:lease.root,lock:lease.lock,ownerBearer,expectedJournalId:lease.journalId});
     check(reopened.migrationId===plan.migrationId&&reopened.backupSha256===plan.backupSha256,'workspace_v11_commit_unconfirmed');
     return Object.freeze({state:'schema11_migrated_source_only',schemaVersion:WORKSPACE_V11,migrationId:plan.migrationId,
       runtimeId:plan.runtimeId,journalId:plan.journalId,backupSha256:plan.backupSha256,
@@ -235,8 +257,13 @@ export function applyWorkspaceMigrationV11(input){
         d.prepare('PRAGMA user_version').get().user_version!==activeLease.before.version;}
       catch{uncertain=true;}
     }
-    if(uncertain){
-      try{if(activeLease?.store.db.isOpen)activeLease.store.close();}catch{}
+    if(uncertain||state?.retired){
+      if(state)state.retired=true;
+      try{if(activeLease?.store.db.isOpen)activeLease.store.close();}catch{if(state)state.poisoned=true;}
+      try{if(activeLease?.store.db.isOpen&&state)state.poisoned=true;}catch{if(state)state.poisoned=true;}
+      // A poisoned test scope never releases the runtime lock or allows any
+      // other operation in this process. The test supervisor must stop it.
+      if(state?.poisoned)fail('workspace_v11_source_retired_requires_process_exit');
       fail('workspace_v11_commit_unconfirmed');
     }
     redact(error);
@@ -247,12 +274,16 @@ export function applyWorkspaceMigrationV11(input){
 // prepared ordinary journal read-only, using the current owner token and
 // expected journal. No AxisStore v11 reopen, automatic restoration, write
 // listener or native/signed authorization is implied by this evidence.
-export function verifyMigratedWorkspaceV11(input){
+function verifySourceMigrated(scope,input){
   try{
+    const state=testState(scope);
     check(exact(input,['runtimeDir','lock','ownerBearer','expectedJournalId'])&&hex(input.expectedJournalId));
-    const {runtimeDir:root,lock,ownerBearer,expectedJournalId}=input,r=runtime(root,lock,ownerBearer);
-    const evidence=readonly(r.dbPath,db=>validateWorkspaceSchema11(db,expectedJournalId,r.runtimeId));
-    check(equalData(evidence.marker.runtimeWitness,r.witness),'workspace_v11_runtime_changed');
+    const {runtimeDir:root,lock,ownerBearer,expectedJournalId}=input;
+    check(root===state.root&&lock===state.lock&&expectedJournalId===state.journalId,'workspace_v11_source_test_scope_denied');
+    const r=runtime(root,lock,ownerBearer);
+    check(equalData(state.witness,r.witness)&&r.runtimeId===state.runtimeId,'workspace_v11_runtime_changed');
+    const evidence=readonly(r.dbPath,db=>verifyWorkspaceSchema11Unwritten(db,expectedJournalId,r.runtimeId));
+    check(equalData(state.witness,r.witness)&&equalData(evidence.marker.runtimeWitness,r.witness)&&r.runtimeId===state.runtimeId,'workspace_v11_runtime_changed');
     backupEvidence(root,r.r,evidence.marker.backupName,expectedJournalId,evidence.marker);
     const after=runtime(root,lock,ownerBearer);
     check(equalData(after.witness,r.witness)&&after.runtimeId===r.runtimeId,'workspace_v11_runtime_changed');
@@ -260,4 +291,122 @@ export function verifyMigratedWorkspaceV11(input){
       runtimeId:r.runtimeId,journalId:expectedJournalId,sourceVersion:evidence.marker.sourceVersion,backupSha256:evidence.marker.backupSha256,
       productionAllowed:false,listenerAllowed:false,writeAllowed:false});
   }catch(error){redact(error);}
+}
+
+// Source-test authority only. Neither mode accepts a user-supplied runtime
+// path, arbitrary AxisStore, production admission flag or native proof. A
+// disposable ordinary store is self-created in the local temporary directory;
+// the private descriptor permits an independent test process to resume ONLY
+// this source-test instance after acquiring its real OS lock. This is not a
+// native SQLite FD witness and cannot authorize product operations.
+const TEST_FORMAT='axis-v11-source-test-only-v1',TEST_MARK='.source-test-owner-v1.json';
+const TEST_DESCRIPTOR_KEYS=['format','outer','nonce','runtimeId','journalId','witness','markerIdentity'];
+const TEST_DESCRIPTOR_BASE=TEST_DESCRIPTOR_KEYS.filter(k=>k!=='markerIdentity');
+function testDescriptorBytes(d){
+  // The random test resume capability is given privately to the test parent,
+  // not written into the marker. Its hash is not a native attestation.
+  return Buffer.from(JSON.stringify(Object.fromEntries(TEST_DESCRIPTOR_BASE.map(k=>k==='nonce'?['nonceHash',hash(d.nonce)]:[k,d[k]])))+'\n','utf8');
+}
+function testOuter(dir){
+  const base=fs.realpathSync.native(tmpdir());
+  check(typeof dir==='string'&&path.dirname(dir)===base&&/^axis-v11-source-qa-[A-Za-z0-9]{6}$/.exec(path.basename(dir))?.[0]===path.basename(dir)&&
+    fs.realpathSync.native(dir)===dir,'workspace_v11_source_test_scope_denied');
+  const s=stat(dir);check(s.isDirectory()&&!s.isSymbolicLink()&&s.uid===BigInt(process.getuid())&&(s.mode&0o777n)===0o700n,
+    'workspace_v11_source_test_scope_denied');return s;
+}
+function testMarkerRead(outer,descriptor){
+  const parent=testOuter(outer),file=path.join(outer,TEST_MARK),before=privateRegular(file,parent.dev);
+  check(before.size>0n&&before.size<=4096n&&equalData(identity(before),descriptor.markerIdentity),'workspace_v11_source_test_scope_denied');
+  const fd=fs.openSync(file,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK);
+  try{
+    const start=fs.fstatSync(fd,{bigint:true});check(sameSnapshot(before,start),'workspace_v11_source_test_scope_denied');
+    const bytes=fs.readFileSync(fd);
+    check(bytes.equals(testDescriptorBytes(descriptor))&&sameSnapshot(start,fs.fstatSync(fd,{bigint:true}))&&
+      sameSnapshot(start,privateRegular(file,parent.dev)),'workspace_v11_source_test_scope_denied');
+  }finally{fs.closeSync(fd);}
+}
+function testFacade(state){
+  const scope=Object.freeze({}),base={store:state.store,runtimeDir:state.root,lock:state.lock,ownerBearer:state.admin,confirm:true};
+  TEST_SCOPES.set(scope,state);
+  return Object.freeze({
+    root:state.root,outer:state.outer,ownerBearer:state.admin,descriptor:state.descriptor,
+    get store(){return testState(scope,true).store;},
+    get lock(){return testState(scope).lock;},
+    prepare(overrides={}){return prepareSourceMigration(scope,{...base,...overrides});},
+    apply(plan,confirmation,overrides={}){return applySourceMigration(scope,{plan,confirmation,ownerBearer:state.admin,...overrides});},
+    verify(overrides={}){return verifySourceMigrated(scope,{runtimeDir:state.root,lock:state.lock,ownerBearer:state.admin,expectedJournalId:state.journalId,...overrides});},
+    close(){
+      if(state.closed)return;
+      if(state.poisoned)fail('workspace_v11_source_retired_requires_process_exit');
+      try{if(state.store?.db.isOpen)state.store.close();}
+      catch{state.poisoned=true;state.retired=true;fail('workspace_v11_source_retired_requires_process_exit');}
+      if(state.store?.db.isOpen){state.poisoned=true;state.retired=true;fail('workspace_v11_source_retired_requires_process_exit');}
+      state.closed=true;state.lock.release();TEST_SCOPES.delete(scope);
+    }
+  });
+}
+function closeFailedTestSetup(store,lock){
+  try{if(store?.db.isOpen)store.close();}
+  catch{fail('workspace_v11_source_retired_requires_process_exit');}
+  if(store?.db.isOpen)fail('workspace_v11_source_retired_requires_process_exit');
+  lock?.release();
+}
+export function createWorkspaceMigrationV11SourceTest(options={}){
+  let outer,createdOuterStat,lock,store;
+  try{
+    check(exact(options,[])||exact(options,['clock']),'workspace_v11_source_test_scope_denied');
+    const clock=Object.hasOwn(options,'clock')?options.clock:Date.now;check(typeof clock==='function','workspace_v11_source_test_scope_denied');
+    outer=fs.mkdtempSync(path.join(fs.realpathSync.native(tmpdir()),'axis-v11-source-qa-'));const parent=createdOuterStat=testOuter(outer);
+    const root=path.join(outer,'runtime');fs.mkdirSync(root,{mode:0o700});
+    const admin=randomBytes(32).toString('base64url'),dbPath=path.join(root,'axis.sqlite');
+    fs.writeFileSync(path.join(root,'admin-token'),admin+'\n',{flag:'wx',mode:0o600});
+    fs.closeSync(fs.openSync(dbPath,'wx',0o600));const dbBefore=stat(dbPath);
+    lock=acquireRuntimeLock(root);
+    store=new AxisStore(dbPath,admin,{clock}); // ordinary version 2; NO fixture flag
+    check(sameIdentity(dbBefore,stat(dbPath)),'workspace_v11_source_test_scope_denied');
+    const r=runtime(root,lock,admin,store),base={format:TEST_FORMAT,outer,nonce:randomBytes(32).toString('hex'),
+      runtimeId:store.runtimeId,journalId:store.journalId,witness:r.witness};
+    const marker=path.join(outer,TEST_MARK),fd=fs.openSync(marker,fs.constants.O_CREAT|fs.constants.O_EXCL|fs.constants.O_WRONLY|fs.constants.O_NOFOLLOW,0o600);
+    try{fs.writeFileSync(fd,testDescriptorBytes(base));fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
+    fsyncRoot(outer,parent);
+    const descriptor=Object.freeze({...base,markerIdentity:Object.freeze(identity(privateRegular(marker,parent.dev)))});
+    testMarkerRead(outer,descriptor);
+    return testFacade({root,outer,admin,store,lock,descriptor,runtimeId:store.runtimeId,journalId:store.journalId,witness:r.witness,
+      retired:false,poisoned:false,closed:false});
+  }catch(error){
+    closeFailedTestSetup(store,lock);
+    // Only our own just-created test root is eligible for cleanup, not a
+    // caller-supplied path. A failed identity check leaves it untouched.
+    if(outer&&createdOuterStat)try{if(sameIdentity(createdOuterStat,testOuter(outer)))fs.rmSync(outer,{recursive:true,force:true});}catch{}
+    redact(error);
+  }
+}
+export function resumeWorkspaceMigrationV11SourceTest(input){
+  let lock,store;
+  try{
+    check(exact(input,['descriptor','ownerBearer','mode','clock'])&&['source','verify'].includes(input.mode)&&
+      typeof input.clock==='function','workspace_v11_source_test_scope_denied');
+    const d=input.descriptor;check(exact(d,TEST_DESCRIPTOR_KEYS)&&d.format===TEST_FORMAT&&hex(d.nonce)&&hex(d.runtimeId)&&hex(d.journalId),
+      'workspace_v11_source_test_scope_denied');
+    testMarkerRead(d.outer,d);
+    // Clone the descriptor, then revalidate bytes after acquiring the new
+    // actual lock. No product root or arbitrary path argument is accepted.
+    const descriptor=Object.freeze(JSON.parse(JSON.stringify(d))),outer=descriptor.outer,root=path.join(outer,'runtime');
+    lock=acquireRuntimeLock(root,{existingOnly:true});testMarkerRead(outer,descriptor);
+    const r=runtime(root,lock,input.ownerBearer);
+    check(equalData(r.witness,descriptor.witness)&&r.runtimeId===descriptor.runtimeId,'workspace_v11_source_test_scope_denied');
+    if(input.mode==='source'){
+      readonly(r.dbPath,db=>validateOrdinaryWorkspaceMigrationSource(db,descriptor.journalId));
+      // Actual connection remains limited to this self-created source-test
+      // DB, with the before/after path identity checked as a test precaution.
+      store=new AxisStore(r.dbPath,input.ownerBearer,{clock:input.clock});
+      const after=runtime(root,lock,input.ownerBearer,store);
+      check(equalData(after.witness,descriptor.witness)&&store.journalId===descriptor.journalId,'workspace_v11_source_test_scope_denied');
+    }
+    return testFacade({root,outer,admin:input.ownerBearer,store,lock,descriptor,runtimeId:descriptor.runtimeId,journalId:descriptor.journalId,
+      witness:r.witness,retired:input.mode==='verify',poisoned:false,closed:false});
+  }catch(error){
+    closeFailedTestSetup(store,lock);
+    redact(error);
+  }
 }

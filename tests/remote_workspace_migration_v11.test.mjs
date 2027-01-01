@@ -4,7 +4,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {once} from 'node:events';
 import {spawn} from 'node:child_process';
@@ -13,9 +12,9 @@ import {DatabaseSync} from 'node:sqlite';
 import {AxisStore} from '../services/host/store.mjs';
 import {acquireRuntimeLock} from '../services/host/lifecycle.mjs';
 import {migrateRemoteDeviceIdentityV2,createDurableRemoteDeviceIdentityRegistry,assertRemoteIdentitySchemaVersion} from '../services/host/remote_device_identity_registry.mjs';
-import {enrollmentTranscript} from '../services/host/remote_device_identity_contract.mjs';
+import {enrollmentTranscript,installationFingerprint} from '../services/host/remote_device_identity_contract.mjs';
 import {validateOrdinaryWorkspaceMigrationSource,validateWorkspaceSchema11,ordinaryWorkspaceDataEvidence} from '../services/host/remote_workspace_schema_v11.mjs';
-import {prepareWorkspaceMigrationV11,applyWorkspaceMigrationV11,verifyMigratedWorkspaceV11} from '../services/host/remote_workspace_migration_v11.mjs';
+import {prepareWorkspaceMigrationV11,applyWorkspaceMigrationV11,verifyMigratedWorkspaceV11,createWorkspaceMigrationV11SourceTest,resumeWorkspaceMigrationV11SourceTest} from '../services/host/remote_workspace_migration_v11.mjs';
 import {REMOTE_WORKSPACE_GUARD_SCHEMA,REMOTE_WORKSPACE_PRODUCT_SCHEMA} from '../services/host/remote_workspace_guard_schema.mjs';
 const SHA=b=>createHash('sha256').update(b).digest('hex');
 const rejected=(fn,code)=>assert.throws(fn,e=>typeof e.code==='string'&&(code?e.code===code:e.code.startsWith('workspace_v11_')));
@@ -23,11 +22,12 @@ const backupFiles=root=>fs.readdirSync(root).filter(n=>n.startsWith('axis.pre-wo
 const table=(db,name)=>!!db.prepare('SELECT 1 AS n FROM sqlite_schema WHERE name=?').get(name);
 const confirm=plan=>({confirm:true,...Object.fromEntries(['migrationId','sourceVersion','targetVersion','runtimeId','journalId','sourceSchemaDigest','sourceDataDigest','backupSha256'].map(k=>[k,plan[k]]))});
 function fixture(t,{version=2}={}){
-  const outer=fs.mkdtempSync(join(fs.realpathSync.native(tmpdir()),'axis-v11-migration-')),root=join(outer,'runtime');
-  fs.mkdirSync(root,{mode:0o700});const admin=randomBytes(32).toString('base64url'),dbPath=join(root,'axis.sqlite');
-  fs.writeFileSync(join(root,'admin-token'),admin+'\n',{flag:'wx',mode:0o600});
-  fs.closeSync(fs.openSync(dbPath,'wx',0o600));
-  let lock=acquireRuntimeLock(root),clock=1_800_000_000_000,store=new AxisStore(dbPath,admin,{clock:()=>clock});
+  let clock=1_800_000_000_000;
+  const harness=createWorkspaceMigrationV11SourceTest({clock:()=>clock}),outer=harness.outer,root=harness.root,
+    admin=harness.ownerBearer,dbPath=join(root,'axis.sqlite'),descriptor=harness.descriptor;
+  // Cached DB reference exists only in this test for seeding/assertions. The
+  // production entry cannot accept it, and the private facade retires it.
+  let store=harness.store,lock=harness.lock;
   let journal=store.journalId,runtimeId=store.runtimeId;
   const owner=store.auth(admin),scope=Object.freeze({endpoint:'https://192.168.40.8:8789',tlsFingerprint:'a'.repeat(64),runtimeId,journalId:journal});
   const project=store.workbench.createProject(owner,{requestId:randomUUID(),name:'Synthetic project 😀'}).projectId;
@@ -49,14 +49,14 @@ function fixture(t,{version=2}={}){
     const first=enroll(null);clock+=5;actor=enroll(first.device.id);
     store.workbench.send(store.auth(actor.token,{remoteScope:scope}),session,{requestId:randomUUID(),body:'Existing protected actor receipt'});r.close();
   }
-  function close(){if(store?.db.isOpen)store.close();store=null;lock?.release();lock=null;}
+  function close(){harness.close();store=null;lock=null;}
   t.after(()=>{close();fs.rmSync(outer,{recursive:true,force:true});});
   return {root,outer,admin,dbPath,journal,runtimeId,project,session,actor,remote,scope,close,confirm,
     get store(){return store;},get lock(){return lock;},get now(){return clock;},advance(ms){clock+=ms;},
-    prepare(overrides={}){return prepareWorkspaceMigrationV11({store,runtimeDir:root,lock,ownerBearer:admin,confirm:true,...overrides});},
-    apply(plan,confirmation=confirm(plan),overrides={}){return applyWorkspaceMigrationV11({plan,confirmation,ownerBearer:admin,...overrides});},
-    check(){return verifyMigratedWorkspaceV11({runtimeDir:root,lock,ownerBearer:admin,expectedJournalId:journal});},
-    childInput(mode){const input=join(outer,'child-'+randomUUID()+'.json');fs.writeFileSync(input,JSON.stringify({mode,root,admin,journal,clock}),{mode:0o600,flag:'wx'});return input;}
+    prepare(overrides={}){return harness.prepare(overrides);},
+    apply(plan,confirmation=confirm(plan),overrides={}){return harness.apply(plan,confirmation,overrides);},
+    check(){return harness.verify();},
+    childInput(mode,overrides={}){const input=join(outer,'child-'+randomUUID()+'.json');fs.writeFileSync(input,JSON.stringify({mode,descriptor,admin,journal,clock,...overrides}),{mode:0o600,flag:'wx'});return input;}
   };
 }
 async function child(file){
@@ -88,7 +88,7 @@ for(const version of [2,3])test('ordinary schema '+version+' migrates atomically
   if(version===3)assert.equal(db.prepare('SELECT generation FROM axis_remote_device_identity_v2 WHERE actor_id=?').get(f.actor.device.id).generation,2);
   else assert.equal(db.prepare('SELECT count(*) AS n FROM axis_remote_device_identity_v2').get().n,0);
   assert.throws(()=>assertRemoteIdentitySchemaVersion(db),/workspace_product_schema_not_admitted/);db.close();
-  rejected(()=>f.apply(plan),'workspace_v11_confirmation_denied');
+  rejected(()=>f.apply(plan),'workspace_v11_source_test_scope_denied');
   assert.equal(f.check().state,'schema11_verified_readonly_source_only');
   const childFile=f.childInput('verify');f.close();
   // Existing ordinary host refuses before exposing any operation. Verify
@@ -102,12 +102,26 @@ for(const version of [2,3])test('ordinary schema '+version+' migrates atomically
 });
 test('wrong owner, no actual lock, forged plan, mismatched confirmation and expiration are denied before any source change',t=>{
   const f=fixture(t),orig=validateOrdinaryWorkspaceMigrationSource(f.store.db,f.journal);
+  for(const action of [
+    ()=>prepareWorkspaceMigrationV11({store:f.store,runtimeDir:f.root,lock:f.lock,ownerBearer:f.admin,confirm:true}),
+    ()=>applyWorkspaceMigrationV11({plan:null,ownerBearer:f.admin,confirmation:{confirm:true}}),
+    ()=>verifyMigratedWorkspaceV11({runtimeDir:f.root,lock:f.lock,ownerBearer:f.admin,expectedJournalId:f.journal})])
+    rejected(action,'workspace_v11_native_db_identity_unavailable');
+  rejected(()=>createWorkspaceMigrationV11SourceTest({runtimeDir:f.root}),'workspace_v11_source_test_scope_denied');
+  const descriptor=JSON.parse(fs.readFileSync(f.childInput('verify'),'utf8')).descriptor;
+  rejected(()=>resumeWorkspaceMigrationV11SourceTest({descriptor:{...descriptor,nonce:'0'.repeat(64)},
+    ownerBearer:f.admin,mode:'verify',clock:()=>f.now}),'workspace_v11_source_test_scope_denied');
+  rejected(()=>resumeWorkspaceMigrationV11SourceTest({descriptor:{...descriptor,outer:f.root},
+    ownerBearer:f.admin,mode:'verify',clock:()=>f.now}),'workspace_v11_source_test_scope_denied');
   rejected(()=>f.prepare({ownerBearer:randomBytes(32).toString('base64url')}));
   rejected(()=>f.prepare({lock:{}}));rejected(()=>f.prepare({confirm:false}));
   assert.equal(backupFiles(f.root).length,0);
   const p=f.prepare();rejected(()=>f.apply({...p}));rejected(()=>f.apply(p,{...confirm(p),backupSha256:'f'.repeat(64)}));
   rejected(()=>f.apply(p));
   const q=f.prepare();f.advance(300_001);rejected(()=>f.apply(q),'workspace_v11_plan_expired');
+  const monotonicPlan=f.prepare(),originalHrtime=process.hrtime.bigint,afterDeadline=originalHrtime()+301_000_000_000n;
+  try{process.hrtime.bigint=()=>afterDeadline;rejected(()=>f.apply(monotonicPlan),'workspace_v11_plan_expired');}
+  finally{process.hrtime.bigint=originalHrtime;}
   assert.deepEqual(validateOrdinaryWorkspaceMigrationSource(f.store.db,f.journal),orig);
 });
 test('backup replacement/tamper and ordinary source drift require a fresh explicit plan, never automatic rollback',t=>{
@@ -185,4 +199,51 @@ test('a released runtime lock cannot authorize a prepared plan, even if another 
   const other=acquireRuntimeLock(f.root,{existingOnly:true});
   try{rejected(()=>f.apply(plan),'workspace_v11_runtime_lock_denied');assert.equal(f.store.db.prepare('PRAGMA user_version').get().user_version,2);}
   finally{other.release();}
+});
+
+test('zero-write source verifier denies changed original rows and any grant, burn, or origin activity',t=>{
+  const f=fixture(t,{version:3}),plan=f.prepare();f.apply(plan);
+  const db=new DatabaseSync(f.dbPath),id=f.actor.device.id;
+  // Preserve valid schema/marker but mutate one ordinary row; source-only
+  // verification must not accept this as a zero-write migrated DB.
+  const message=db.prepare('SELECT id,body FROM workspace_messages ORDER BY seq LIMIT 1').get();
+  db.prepare('UPDATE workspace_messages SET body=? WHERE id=?').run(message.body+' modified',message.id);
+  rejected(()=>f.check(),'workspace_v11_source_rows_changed');
+  db.prepare('UPDATE workspace_messages SET body=? WHERE id=?').run(message.body,message.id);
+  assert.equal(f.check().schemaVersion,11);
+  db.prepare('UPDATE axis_metadata SET value=? WHERE key=?').run(String(f.now+1),REMOTE_WORKSPACE_PRODUCT_SCHEMA.clock);
+  rejected(()=>f.check(),'workspace_v11_source_rows_changed');
+  db.prepare('UPDATE axis_metadata SET value=? WHERE key=?').run(String(f.now),REMOTE_WORKSPACE_PRODUCT_SCHEMA.clock);
+  const gen=db.prepare('SELECT generation,fingerprint FROM axis_remote_device_identity_v2 WHERE actor_id=?').get(id);
+  const scopeDigest=db.prepare('SELECT value FROM axis_metadata WHERE key=?').get('remote_scope:'+id).value;
+  const grant='f'.repeat(48),key='e'.repeat(48),digest='d'.repeat(64),g=REMOTE_WORKSPACE_GUARD_SCHEMA;
+  db.prepare('INSERT INTO '+g.grant+' VALUES(1,?,?,?,?,?,?,?,?,NULL)').run(grant,id,gen.fingerprint,scopeDigest,f.project,f.session,gen.generation,f.now+1000);
+  rejected(()=>f.check(),'workspace_v11_implicit_authority_denied');db.prepare('DELETE FROM '+g.grant).run();
+  db.prepare('INSERT INTO '+g.burn+' VALUES(?,?,?,?,?,?,?,?,?)').run(key,grant,id,scopeDigest,f.project,f.session,gen.generation,digest,f.now);
+  rejected(()=>f.check(),'workspace_v11_implicit_authority_denied');db.prepare('DELETE FROM '+g.burn).run();
+  // Existing ordinary rows supply all foreign-key targets for a fake origin;
+  // the burn is deliberately reinserted. Any future business-open path must
+  // use a different verifier; this zero-write stage cannot bless an origin.
+  const request=db.prepare("SELECT id FROM workspace_requests WHERE actor=? AND kind='message' LIMIT 1").get(id).id;
+  const msgs=db.prepare('SELECT id FROM workspace_messages WHERE session_id=? ORDER BY seq LIMIT 2').all(f.session);
+  const event=db.prepare('SELECT seq FROM events ORDER BY seq LIMIT 1').get().seq;
+  db.prepare('INSERT INTO '+g.burn+' VALUES(?,?,?,?,?,?,?,?,?)').run(request,grant,id,scopeDigest,f.project,f.session,gen.generation,digest,f.now);
+  db.prepare('INSERT INTO '+g.receipt+' VALUES(?,?,?,?,?,?,?,?,?,?,?,?)').run(request,grant,id,scopeDigest,f.project,f.session,gen.generation,digest,msgs[0].id,msgs[1].id,event,f.now);
+  rejected(()=>f.check(),'workspace_v11_implicit_authority_denied');db.close();
+});
+test('close failure poisons the private test facade, retains actual runtime lock until process exit',async t=>{
+  const f=fixture(t,{version:3}),input=f.childInput('close-fail');f.close();
+  const stopped=await child(input);
+  assert.equal(stopped.code,78);assert.equal(stopped.result.error,'workspace_v11_source_retired_requires_process_exit');
+  assert.equal(stopped.result.lockStillHeld,true);assert.equal(stopped.result.otherProcessDenied,true);assert.equal(stopped.result.facadeDenied,true);assert.equal(stopped.result.closeDenied,true);
+  const verified=await child(f.childInput('verify'));
+  assert.equal(verified.code,0);assert.equal(verified.result.schemaVersion,11);
+});
+
+test('v2 source-only verifier denies a later installation bind even without ordinary-row or business-table changes',t=>{
+  const f=fixture(t),plan=f.prepare();f.apply(plan);
+  const db=new DatabaseSync(f.dbPath),jwk=generateKeyPairSync('ec',{namedCurve:'prime256v1'}).publicKey.export({format:'jwk'});
+  const key=Buffer.concat([Buffer.from([4]),Buffer.from(jwk.x,'base64url'),Buffer.from(jwk.y,'base64url')]).toString('base64url');
+  db.prepare('INSERT INTO axis_remote_device_identity_v2 VALUES(?,?,?,?,1)').run(f.remote.device.id,installationFingerprint(key),key,f.remote.device.createdAt);
+  rejected(()=>f.check(),'workspace_v11_implicit_authority_denied');db.close();
 });

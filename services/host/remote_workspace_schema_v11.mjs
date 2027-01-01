@@ -141,6 +141,19 @@ export function validateWorkspaceSchema11(db,expectedJournal,expectedRuntime){
   check(typeof clock==='string'&&String(at)===clock&&safeTime(at)&&at>=marker.migratedAt&&at>=maxAuthTime(db,WORKSPACE_V11),'workspace_v11_clock_denied');
   return Object.freeze({version:WORKSPACE_V11,schema,marker,clock:at,productionAllowed:false});
 }
+// Source migration verification is not a generic product-open path. The
+// ordinary pre-migration typed rows must still be identical and all new
+// authority/effect tables empty. A future live-business verifier must be a
+// separate admitted capability, never a relaxation of this zero-write gate.
+export function verifyWorkspaceSchema11Unwritten(db,expectedJournal,expectedRuntime){
+  const evidence=validateWorkspaceSchema11(db,expectedJournal,expectedRuntime);
+  const current=ordinaryWorkspaceDataEvidence(db,evidence.marker.sourceVersion,{afterMigration:true});
+  check(current.sha===evidence.marker.sourceDataDigest&&evidence.clock===evidence.marker.migratedAt,'workspace_v11_source_rows_changed');
+  if(evidence.marker.sourceVersion===2)check(db.prepare('SELECT count(*) AS n FROM axis_remote_device_identity_v2').get().n===0,'workspace_v11_implicit_authority_denied');
+  for(const table of [REMOTE_WORKSPACE_GUARD_SCHEMA.grant,REMOTE_WORKSPACE_GUARD_SCHEMA.burn,REMOTE_WORKSPACE_GUARD_SCHEMA.receipt])
+    check(db.prepare(`SELECT count(*) AS n FROM ${quote(table)}`).get().n===0,'workspace_v11_implicit_authority_denied');
+  return evidence;
+}
 // Internal schema primitive; caller alone owns the real migration lease,
 // verified backup and encompassing BEGIN IMMEDIATE. It does not activate the
 // store, any permissions or listener. A failure rolls back version and DDL.
