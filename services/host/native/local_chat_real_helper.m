@@ -16,6 +16,7 @@
 #include "local_chat_inference.h"
 #include "local_model_inference.h"
 #include "no_network_proxy_env.h"
+#include "local_chat_real_runtime_verify.h"
 #define main axis_unused_real_probe_main
 #include "no_network_helper_probe.c"
 #undef main
@@ -32,27 +33,30 @@ static bool budget(void){struct rlimit cap;if(getrlimit(RLIMIT_CPU,&cap))return 
 // The exact same-Team signed nested library has only vetted local dependency
 // names and is loaded after hard sandbox probe, never a user/argv path.
 static void *runtime_handle;
+static struct axis_runtime_graph_identity runtime_identity;
 static bool (*runtime_memory)(uint64_t *,uint64_t *);
 static bool (*runtime_hash)(int,const struct stat *);
-static bool (*runtime_chat)(int,const struct stat *,const struct axis_chat_request *,bool (*)(void *),void *,struct axis_chat_result *);
-static bool load_fixed_runtime(const struct axis_xpc_manifest *m){
-    if(runtime_handle||!verify_self(m,false)||!no_dyld_environment()||!axis_proxy_environment_empty())return false;
-    NSString *root=NSBundle.mainBundle.privateFrameworksPath;NSString *library=[root stringByAppendingPathComponent:@"libAxisLocalLightInference.dylib"];
-    const char *path=library.fileSystemRepresentation;char canonical[PATH_MAX];struct stat before,after;
-    const char suffix[]="/AxisLocalChatRealPreview.app/Contents/Frameworks/libAxisLocalLightInference.dylib";
-    if(!path||strlen(path)<=strlen(suffix)||strcmp(path+strlen(path)-strlen(suffix),suffix)||!realpath(path,canonical)||strcmp(path,canonical)||lstat(path,&before)||!S_ISREG(before.st_mode)||before.st_uid!=getuid()||before.st_nlink!=1)return false;
-    SecStaticCodeRef code=NULL;SecRequirementRef req=NULL;char requirement[256];int n=snprintf(requirement,sizeof(requirement),"anchor apple generic and certificate leaf[subject.OU] = \"%s\" and entitlement[\"com.apple.security.get-task-allow\"] absent",m->helper.team);
-    if(n<=0||n>=(int)sizeof(requirement))return false;
-    CFStringRef requirementString=CFStringCreateWithCString(NULL,requirement,kCFStringEncodingASCII);
-    if(!requirementString)return false;OSStatus parsed=SecRequirementCreateWithString(requirementString,kSecCSDefaultFlags,&req);CFRelease(requirementString);
-    bool valid=parsed==errSecSuccess&&req&&SecStaticCodeCreateWithPath((__bridge CFURLRef)[NSURL fileURLWithPath:library],kSecCSDefaultFlags,&code)==errSecSuccess&&code&&SecStaticCodeCheckValidity(code,(SecCSFlags)(kSecCSStrictValidate|kSecCSCheckAllArchitectures),req)==errSecSuccess;
-    if(req)CFRelease(req);if(code)CFRelease(code);if(!valid||!verify_self(m,false)||lstat(path,&after)||!same_file(&before,&after))return false;
+static bool (*runtime_chat)(int,const struct stat *,const struct axis_chat_request *,bool (*)(void *),void *,axis_chat_runtime_verifier,void *,struct axis_chat_result *);
+static bool symbol_from_runtime(const void *symbol,const char *path){
+    Dl_info info;char canonical[PATH_MAX];return symbol&&dladdr(symbol,&info)&&info.dli_fname&&realpath(info.dli_fname,canonical)&&!strcmp(canonical,path);
+}
+static bool load_fixed_runtime(const struct axis_real_manifest *m){
+    if(runtime_handle||!verify_runtime_graph(m,NULL,&runtime_identity))return false;
+    const char *root=NSBundle.mainBundle.bundlePath.fileSystemRepresentation;char path[PATH_MAX];struct stat before,after;
+    if(!runtime_path(root,axis_runtime_relative[0],path,&before))return false;
     void *handle=dlopen(path,RTLD_NOW|RTLD_LOCAL);if(!handle)return false;
     runtime_memory=(bool(*)(uint64_t *,uint64_t *))dlsym(handle,"axis_available_memory");
     runtime_hash=(bool(*)(int,const struct stat *))dlsym(handle,"axis_hash_model_fd");
-    runtime_chat=(bool(*)(int,const struct stat *,const struct axis_chat_request *,bool(*)(void *),void *,struct axis_chat_result *))dlsym(handle,"axis_run_local_chat_fd");
-    if(!runtime_memory||!runtime_hash||!runtime_chat||lstat(path,&after)||!same_file(&before,&after)||!verify_self(m,false)){runtime_memory=NULL;runtime_hash=NULL;runtime_chat=NULL;dlclose(handle);return false;}
+    runtime_chat=(bool(*)(int,const struct stat *,const struct axis_chat_request *,bool(*)(void *),void *,axis_chat_runtime_verifier,void *,struct axis_chat_result *))dlsym(handle,"axis_run_local_chat_fd_verified");
+    if(!symbol_from_runtime((const void*)runtime_memory,path)||!symbol_from_runtime((const void*)runtime_hash,path)||!symbol_from_runtime((const void*)runtime_chat,path)||lstat(path,&after)||!runtime_stat_same(&before,&after)||!verify_runtime_graph(m,NULL,&runtime_identity)){
+        runtime_memory=NULL;runtime_hash=NULL;runtime_chat=NULL;dlclose(handle);return false;
+    }
     runtime_handle=handle;return true;
+}
+struct real_runtime_gate {const struct axis_real_manifest *manifest;struct real_run_gate *lease;unsigned nextStage;};
+static bool live_resource_graph(void *opaque,const char *plugin,enum axis_chat_runtime_stage stage){
+    struct real_runtime_gate *g=opaque;if(!g||!plugin||(unsigned)stage!=g->nextStage||!live_run(g->lease)||!verify_runtime_graph(g->manifest,plugin,&runtime_identity)||!live_run(g->lease))return false;
+    g->nextStage++;return true;
 }
 static bool memory_ok(void){uint64_t total=0,freeBytes=0;return runtime_memory&&runtime_memory(&total,&freeBytes)&&axis_memory_gate(total,freeBytes);}
 static NSData *review_prompt(NSString *s){
@@ -62,9 +66,10 @@ static NSData *review_prompt(NSString *s){
     memcpy(r.model_digest,AXIS_CHAT_MODEL_SHA256,65);if(!sha(bytes.bytes,bytes.length,r.input_digest)||!axis_chat_validate_request(&r))return nil;return bytes;
 }
 @interface AxisRealChatPreview : NSObject<NSApplicationDelegate, NSTextViewDelegate> {
-    struct axis_xpc_manifest _manifest;struct axis_xpc_flow _flow;struct real_run_gate _gate;
+    struct axis_real_manifest _manifest;struct axis_xpc_flow _flow;struct real_run_gate _gate;
     int _modelFD;struct stat _modelStat;unsigned char _prompt[AXIS_CHAT_PROMPT_BYTES];size_t _promptBytes;
-    struct axis_chat_result _result;char _inputDigest[65];
+    struct axis_chat_result _result;char _inputDigest[65],_reviewedDigest[65];
+    unsigned char _reviewedPrompt[AXIS_CHAT_PROMPT_BYTES];size_t _reviewedBytes;
     bool _trust,_probed,_selected,_choosing,_hashing,_attempted,_terminal; // main queue UI only
     bool _wireTerminal; // event queue only
     uint64_t _wireDeadline;
@@ -79,7 +84,8 @@ static NSData *review_prompt(NSString *s){
 @end
 @implementation AxisRealChatPreview
 - (void)lockUI {self.probeButton.enabled=NO;self.chooseButton.enabled=NO;self.confirmButton.enabled=NO;self.runButton.enabled=NO;self.editor.editable=NO;}
-- (void)updateRun {self.runButton.enabled=_trust&&_probed&&_selected&&!_attempted&&!_terminal&&!_hashing&&self.confirmButton.state==NSControlStateValueOn&&review_prompt(self.editor.string)!=nil;}
+- (void)clearReview {self.confirmButton.state=NSControlStateValueOff;axis_chat_zero(_reviewedPrompt,sizeof(_reviewedPrompt));axis_chat_zero(_reviewedDigest,sizeof(_reviewedDigest));_reviewedBytes=0;}
+- (void)updateRun {NSData *actual=review_prompt(self.editor.string);self.runButton.enabled=_trust&&_probed&&_selected&&!_attempted&&!_terminal&&!_hashing&&self.confirmButton.state==NSControlStateValueOn&&![self.editor hasMarkedText]&&axis_real_review_match(_reviewedPrompt,_reviewedBytes,_reviewedDigest,actual.bytes,actual.length);}
 - (void)failed:(NSString*)reason {if(_terminal)return;_terminal=true;atomic_store(&_gate.revoked,true);atomic_store(&_gate.current,false);[self lockUI];self.status.stringValue=reason;}
 - (void)closeSelection {
     if(_modelFD>=0){close(_modelFD);_modelFD=-1;}
@@ -136,8 +142,12 @@ static NSData *review_prompt(NSString *s){
             self->_selected=true;self.confirmButton.enabled=YES;self.status.stringValue=@"固定模型文件身份与全量 SHA-256 已核对。请填入短文本，检查完整原文，勾选并明确运行一次。";[self updateRun];});});
     }];
 }
-- (void)reviewChanged:(id)sender {(void)sender;[self updateRun];}
-- (void)textDidChange:(NSNotification*)note {(void)note;if(!_attempted){self.confirmButton.state=NSControlStateValueOff;[self updateRun];}}
+- (void)reviewChanged:(id)sender {
+    (void)sender;if(self.confirmButton.state!=NSControlStateValueOn||[self.editor hasMarkedText]||!_selected||_attempted||_terminal){[self clearReview];[self updateRun];return;}
+    NSData *bytes=review_prompt(self.editor.string);if(!bytes||!sha(bytes.bytes,bytes.length,_reviewedDigest)){[self clearReview];[self updateRun];return;}
+    axis_chat_zero(_reviewedPrompt,sizeof(_reviewedPrompt));_reviewedBytes=bytes.length;memcpy(_reviewedPrompt,bytes.bytes,_reviewedBytes);[self updateRun];
+}
+- (void)textDidChange:(NSNotification*)note {(void)note;if(!_attempted){[self clearReview];[self updateRun];}}
 - (void)wireFinish:(BOOL)success {
     // Only the event queue owns _wireTerminal, result and flow. No model
     // answer is displayed before exact same-connection committed receipt.
@@ -152,17 +162,17 @@ static NSData *review_prompt(NSString *s){
 - (void)runOnce:(id)sender {
     (void)sender;if(!_trust||!_probed||!_selected||_hashing||_terminal||_attempted||_modelFD<0||self.confirmButton.state!=NSControlStateValueOn)return;
     _attempted=true;[self lockUI];NSData *bytes=review_prompt(self.editor.string);
-    if(!bytes||!memory_ok()||!verify_self(&_manifest,false)||!axis_proxy_environment_empty()||!sha(bytes.bytes,bytes.length,_inputDigest)){
+    if([self.editor hasMarkedText]||!axis_real_review_match(_reviewedPrompt,_reviewedBytes,_reviewedDigest,bytes.bytes,bytes.length)||!memory_ok()||!verify_runtime_graph(&_manifest,NULL,&runtime_identity)||!axis_proxy_environment_empty()){
         [self closeSelection];[self failed:@"完整原文、资源或签名未确认，未派发。"];return;}
-    _promptBytes=bytes.length;memcpy(_prompt,bytes.bytes,_promptBytes);_wireQueue=dispatch_queue_create("com.axis.local.chatRealPreview.helper.once",DISPATCH_QUEUE_SERIAL);
+    _promptBytes=_reviewedBytes;memcpy(_prompt,_reviewedPrompt,_promptBytes);memcpy(_inputDigest,_reviewedDigest,65);[self clearReview];_wireQueue=dispatch_queue_create("com.axis.local.chatRealPreview.helper.once",DISPATCH_QUEUE_SERIAL);
     _connection=xpc_connection_create(REAL_RECEIVER,_wireQueue);if(!_connection||!arm_fixture(_connection,&_manifest,false)){[self closeSelection];[self failed:@"真实 receiver 未认证，不派发。"];if(_connection)xpc_connection_cancel(_connection);return;}
     uint64_t now=axis_real_monotonic_ns();if(!now||now>UINT64_MAX-145*NSEC_PER_SEC){[self failed:@"单调时钟未确认。"];xpc_connection_cancel(_connection);[self closeSelection];return;}
     _wireDeadline=now+145*NSEC_PER_SEC;self.status.stringValue=@"已确认原文，等待受信 receiver 持久派发。只有完整确认后才显示结果。";
     xpc_connection_set_event_handler(_connection,^(xpc_object_t event){
         if(self->_wireTerminal)return;if(!axis_real_before_deadline(axis_real_monotonic_ns(),self->_wireDeadline)||xpc_get_type(event)!=XPC_TYPE_DICTIONARY){[self wireFinish:NO];return;}
         if(self->_flow.step==0){
-            const char *nonce=axis_xpc_string(event,"nonce"),*binding=axis_xpc_string(event,"binding");if(!nonce||!binding||!axis_xpc_str_eq(event,"manifest",self->_manifest.digest)||!axis_xpc_str_eq(event,"input",self->_inputDigest)){[self wireFinish:NO];return;}
-            memcpy(self->_flow.scope.nonce,nonce,65);memcpy(self->_flow.scope.binding,binding,65);memcpy(self->_flow.scope.manifest,self->_manifest.digest,65);memcpy(self->_flow.scope.input,self->_inputDigest,65);
+            const char *nonce=axis_xpc_string(event,"nonce"),*binding=axis_xpc_string(event,"binding");if(!nonce||!binding||!axis_xpc_str_eq(event,"manifest",self->_manifest.peer.digest)||!axis_xpc_str_eq(event,"input",self->_inputDigest)){[self wireFinish:NO];return;}
+            memcpy(self->_flow.scope.nonce,nonce,65);memcpy(self->_flow.scope.binding,binding,65);memcpy(self->_flow.scope.manifest,self->_manifest.peer.digest,65);memcpy(self->_flow.scope.input,self->_inputDigest,65);
             if(!axis_xpc_flow_step(&self->_flow,event,true)){[self wireFinish:NO];return;}
             xpc_object_t ack=axis_real_base(&self->_flow.scope,AXIS_XPC_ACK),ready=axis_real_base(&self->_flow.scope,AXIS_XPC_READY);
             if(!axis_xpc_flow_step(&self->_flow,ack,false)||!axis_xpc_flow_step(&self->_flow,ready,false)){[self wireFinish:NO];return;}xpc_connection_send_message(self->_connection,ack);xpc_connection_send_message(self->_connection,ready);return;
@@ -177,7 +187,11 @@ static NSData *review_prompt(NSString *s){
             dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0),^{
                 struct axis_chat_request request={.profile=AXIS_CHAT_PROFILE_LIGHT,.model_bytes=AXIS_CHAT_MODEL_BYTES,.prompt=self->_prompt,.prompt_bytes=self->_promptBytes};
                 memcpy(request.model_digest,AXIS_CHAT_MODEL_SHA256,65);memcpy(request.input_digest,self->_inputDigest,65);struct axis_chat_result out={0};
-                bool ok=runtime_chat&&runtime_chat(fd,&selected,&request,live_run,&self->_gate,&out)&&live_run(&self->_gate);alarm(0);
+                struct real_runtime_gate graph={.manifest=&self->_manifest,.lease=&self->_gate,.nextStage=AXIS_CHAT_BEFORE_PLUGIN};
+                // Revalidate entire sealed bundle and each signed resource at
+                // actual worker entry; C repeats at every backend load/init
+                // boundary and before final result, never relying on old UI time.
+                bool ok=runtime_chat&&live_run(&self->_gate)&&verify_runtime_graph(&self->_manifest,NULL,&runtime_identity)&&live_run(&self->_gate)&&runtime_chat(fd,&selected,&request,live_run,&self->_gate,live_resource_graph,&graph,&out)&&graph.nextStage==AXIS_CHAT_BEFORE_RESULT+1&&live_run(&self->_gate);alarm(0);
                 dispatch_async(self->_wireQueue,^{
                     if(self->_wireTerminal)return;
                     if(!ok||!live_run(&self->_gate)||!axis_real_before_deadline(axis_real_monotonic_ns(),self->_wireDeadline)){[self wireFinish:NO];return;}
@@ -189,7 +203,7 @@ static NSData *review_prompt(NSString *s){
         }
         if(self->_flow.step==5&&axis_real_commit_valid(event,&self->_flow.scope,self->_result.output_digest)){[self wireFinish:YES];return;}[self wireFinish:NO];
     });
-    xpc_connection_activate(_connection);xpc_connection_send_message(_connection,axis_real_begin(&_manifest,_prompt,_promptBytes,_inputDigest));
+    xpc_connection_activate(_connection);xpc_connection_send_message(_connection,axis_real_begin(&_manifest.peer,_prompt,_promptBytes,_inputDigest));
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,145*NSEC_PER_SEC),_wireQueue,^{[self wireFinish:NO];});
 }
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication*)app {(void)app;atomic_store(&_gate.revoked,true);atomic_store(&_gate.current,false);if(_connection)xpc_connection_cancel(_connection);return YES;}
@@ -198,7 +212,7 @@ static NSData *review_prompt(NSString *s){
 int main(int argc,char **argv){
     @autoreleasepool {
         if(argc==3&&!strcmp(argv[1],"--provision-public-manifest-hex"))return provision_real_manifest(argv[2]);
-        struct axis_xpc_manifest m;if(argc!=6||!axis_proxy_scrub()||!load_fixture_manifest(&m)||!verify_self(&m,false)){puts("Real preview helper authority unavailable; no UI, model or dispatch");return 77;}
+        struct axis_real_manifest m;if(argc!=6||!axis_proxy_scrub()||!load_fixture_manifest(&m)||!verify_self(&m,false)){puts("Real preview helper authority unavailable; no UI, model or dispatch");return 77;}
         NSApplication *app=NSApplication.sharedApplication;app.activationPolicy=NSApplicationActivationPolicyRegular;__attribute__((objc_precise_lifetime)) AxisRealChatPreview *delegate=[AxisRealChatPreview new];app.delegate=delegate;[app run];return 0;
     }
 }

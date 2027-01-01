@@ -12,6 +12,7 @@
 #include "local_chat_xpc_manifest_store.h"
 #define REAL_HELPER "com.axis.local.chatRealPreview"
 #define REAL_RECEIVER "com.axis.local.chatRealPreview.receiver"
+struct axis_real_manifest {struct axis_xpc_manifest peer;char runtimeSealDigest[65];};
 #ifndef AXIS_REAL_PREVIEW_PUBLIC_KEY_HEX
 #define AXIS_REAL_PREVIEW_PUBLIC_KEY_HEX "0000000000000000000000000000000000000000000000000000000000000000"
 #endif
@@ -44,22 +45,23 @@ static bool fixture_container_path(char path[PATH_MAX]){
     return written>0&&written<PATH_MAX;
 }
 static bool same_file(const struct stat *a,const struct stat *b){return a->st_dev==b->st_dev&&a->st_ino==b->st_ino&&a->st_size==b->st_size&&a->st_mtimespec.tv_sec==b->st_mtimespec.tv_sec&&a->st_mtimespec.tv_nsec==b->st_mtimespec.tv_nsec&&a->st_mode==b->st_mode&&a->st_uid==b->st_uid&&a->st_nlink==b->st_nlink;}
-static bool parse_signed_manifest(const unsigned char *bytes,size_t len,struct axis_xpc_manifest *m){
+static bool parse_signed_manifest(const unsigned char *bytes,size_t len,struct axis_real_manifest *m){
     memset(m,0,sizeof(*m));unsigned char key[32];if(!bytes||len<=64||len>AXIS_FIXTURE_MANIFEST_MAX||!public_key(key))return false;
     bool ok=false;size_t payload=len-64;char text[1025];memcpy(text,bytes,payload);text[payload]=0;
     if(memchr(text,0,payload))goto done;
-    char helper[161]={0},receiver[161]={0},team[11]={0},h[41]={0},r[41]={0};
+    char helper[161]={0},receiver[161]={0},team[11]={0},h[41]={0},r[41]={0},seal[65]={0};
     // Rebuilding the exact serialization also rejects duplicate/raw control
     // fields, CRLF, trailing junk and ambiguous alternate spellings.
-    if(sscanf(text,"axis/native-local-chat-real-preview/v1\n%10[A-Z0-9]\n%160[a-zA-Z0-9.-]\n%40[0-9a-f]\n%160[a-zA-Z0-9.-]\n%40[0-9a-f]",team,helper,h,receiver,r)!=5)goto done;
-    char canonical[1025];int count=snprintf(canonical,sizeof(canonical),"axis/native-local-chat-real-preview/v1\n%s\n%s\n%s\n%s\n%s\n",team,helper,h,receiver,r);
-    if(count<0||(size_t)count!=payload||memcmp(canonical,text,payload)||strcmp(helper,REAL_HELPER)||strcmp(receiver,REAL_RECEIVER))goto done;
-    memcpy(m->helper.team,team,11);memcpy(m->receiver.team,team,11);memcpy(m->helper.identifier,helper,sizeof(helper));memcpy(m->receiver.identifier,receiver,sizeof(receiver));memcpy(m->helper.cdhash,h,41);memcpy(m->receiver.cdhash,r,41);
-    if(axis_fixture_manifest_verify(bytes,(intptr_t)payload,bytes+payload,key,m->digest)!=1||!axis_xpc_manifest_valid(m))goto done;
+    if(sscanf(text,"axis/native-local-chat-real-preview/v2\n%10[A-Z0-9]\n%160[a-zA-Z0-9.-]\n%40[0-9a-f]\n%160[a-zA-Z0-9.-]\n%40[0-9a-f]\n%64[0-9a-f]",team,helper,h,receiver,r,seal)!=6)goto done;
+    char canonical[1025];int count=snprintf(canonical,sizeof(canonical),"axis/native-local-chat-real-preview/v2\n%s\n%s\n%s\n%s\n%s\n%s\n",team,helper,h,receiver,r,seal);
+    if(count<0||(size_t)count!=payload||memcmp(canonical,text,payload)||strcmp(helper,REAL_HELPER)||strcmp(receiver,REAL_RECEIVER)||!axis_xpc_hex(seal,64))goto done;
+    memcpy(m->peer.helper.team,team,11);memcpy(m->peer.receiver.team,team,11);memcpy(m->peer.helper.identifier,helper,sizeof(helper));memcpy(m->peer.receiver.identifier,receiver,sizeof(receiver));memcpy(m->peer.helper.cdhash,h,41);memcpy(m->peer.receiver.cdhash,r,41);
+    memcpy(m->runtimeSealDigest,seal,65);
+    if(axis_fixture_manifest_verify(bytes,(intptr_t)payload,bytes+payload,key,m->peer.digest)!=1||!axis_xpc_manifest_valid(&m->peer))goto done;
     ok=true;
 done:if(!ok)memset(m,0,sizeof(*m));return ok;
 }
-static bool load_fixture_manifest(struct axis_xpc_manifest *m){
+static bool load_fixture_manifest(struct axis_real_manifest *m){
     memset(m,0,sizeof(*m));unsigned char key[32],bytes[AXIS_FIXTURE_MANIFEST_MAX]={0};bool ok=false;if(!public_key(key))return false;
     char root[PATH_MAX],path[PATH_MAX];if(!fixture_container_path(root))return false;
     int size=snprintf(path,sizeof(path),"%s/" AXIS_FIXTURE_MANIFEST_NAME,root);if(size<=0||size>=(int)sizeof(path))return false;
@@ -76,7 +78,7 @@ done:close(fd);axis_chat_zero(bytes,sizeof(bytes));return ok;
 // app group, inherited access or unknown entitlement can enter this fixture.
 static bool no_dyld_environment(void){
     char **env=*_NSGetEnviron();if(!env)return false;
-    for(char **p=env;*p;p++)if(!strncmp(*p,"DYLD_",5))return false;
+    for(char **p=env;*p;p++)if(!strncmp(*p,"DYLD_",5)||!strncmp(*p,"GGML_",5)||!strncmp(*p,"LLAMA_",6))return false;
     return true;
 }
 static bool self_entitlements(const struct axis_xpc_pin *own){
@@ -104,16 +106,16 @@ static bool self_entitlements(const struct axis_xpc_pin *own){
     ok=true;
 done:if(info)CFRelease(info);if(code)CFRelease(code);return ok;
 }
-static bool verify_self(const struct axis_xpc_manifest *m,bool receiver){
-    const struct axis_xpc_pin *pin=receiver?&m->receiver:&m->helper;char own[512];
-    return axis_xpc_manifest_valid(m)&&axis_xpc_requirement(pin,own)&&axis_xpc_check_self(own)&&self_entitlements(pin);
+static bool verify_self(const struct axis_real_manifest *m,bool receiver){
+    if(!m)return false;const struct axis_xpc_pin *pin=receiver?&m->peer.receiver:&m->peer.helper;char own[512];
+    return m&&axis_xpc_manifest_valid(&m->peer)&&axis_xpc_hex(m->runtimeSealDigest,64)&&axis_xpc_requirement(pin,own)&&axis_xpc_check_self(own)&&self_entitlements(pin);
 }
 // Distinct native self-provisioning mode. The public hex-encoded signed
 // manifest is only data, never trust/policy/path. Do not access the container
 // or open its directory until the pinned publisher AND actual own OS code
 // identity have both been verified. No XPC, ledger or model is opened here.
 static enum axis_manifest_store_result provision_own_manifest(const char *hex){
-    unsigned char bytes[AXIS_FIXTURE_MANIFEST_MAX]={0};size_t length=0;struct axis_xpc_manifest m;
+    unsigned char bytes[AXIS_FIXTURE_MANIFEST_MAX]={0};size_t length=0;struct axis_real_manifest m;
     enum axis_manifest_store_result result=AXIS_MANIFEST_REFUSED;
     if(!axis_manifest_hex_decode(hex,bytes,&length)||!parse_signed_manifest(bytes,length,&m)||!verify_self(&m,AXIS_REAL_PREVIEW_RECEIVER))goto done;
     char path[PATH_MAX];if(!fixture_container_path(path))goto done;
@@ -124,8 +126,8 @@ static enum axis_manifest_store_result provision_own_manifest(const char *hex){
     close(dir);
 done:axis_chat_zero(bytes,sizeof(bytes));return result;
 }
-static bool arm_fixture(xpc_connection_t connection,const struct axis_xpc_manifest *m,bool receiver){
-    char peer[512];return connection&&verify_self(m,receiver)&&axis_xpc_requirement(receiver?&m->helper:&m->receiver,peer)&&xpc_connection_set_peer_code_signing_requirement(connection,peer)==0;
+static bool arm_fixture(xpc_connection_t connection,const struct axis_real_manifest *m,bool receiver){
+    char peer[512];return connection&&verify_self(m,receiver)&&axis_xpc_requirement(receiver?&m->peer.helper:&m->peer.receiver,peer)&&xpc_connection_set_peer_code_signing_requirement(connection,peer)==0;
 }
 static int provision_real_manifest(const char *hex){
     enum axis_manifest_store_result result=provision_own_manifest(hex);

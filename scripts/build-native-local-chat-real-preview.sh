@@ -65,7 +65,9 @@ version=lambda x:tuple((list(map(int,x.split('.')))+[0,0,0])[:3])
 if not sys.argv[1] or any(version(x)>version(sys.argv[2]) for x in sys.argv[1].splitlines()): raise SystemExit('Staged dependency target exceeds explicit independent preview minimum OS')
 PYCODE
 done
-# Next separately authorized milestone signs every staged dylib/plugin, nested
-# service then outer helper with exact intended entitlements; only after that
-# generate publisher-authenticated real-preview/v1 manifest from actual hashes.
+# Next separately authorized milestone signs every staged dylib/plugin with
+# exact IDs in seal-native-local-chat-real-runtime.py; run that generator BEFORE
+# outer signing so the exact resource bytes are also sealed by Apple. Then sign
+# nested service + outer helper; publisher v2 manifest pins actual two CDHashes
+# AND SHA256 of Resources/axis-real-runtime-seal-v1.txt as its final field.
 printf '%s\n' "$qa"

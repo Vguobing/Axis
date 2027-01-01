@@ -10,6 +10,15 @@
 // Fixed CPU resource derived from this helper's own authenticated bundle;
 // input/model/backend paths are not caller-selectable. One call per process.
 // On failure result contains zero bytes and UNKNOWN; no auto retry.
+// Runtime verifier is the signed native helper's exact sealed resource graph
+// gate. It must independently check the fixed plugin path and live lease;
+// it is called around every CPU backend load/init window and final result.
+enum axis_chat_runtime_stage { AXIS_CHAT_BEFORE_PLUGIN=1,AXIS_CHAT_AFTER_PLUGIN,AXIS_CHAT_BEFORE_BACKEND,AXIS_CHAT_AFTER_BACKEND,AXIS_CHAT_BEFORE_RESULT };
+typedef bool (*axis_chat_runtime_verifier)(void *,const char *,enum axis_chat_runtime_stage);
+bool axis_run_local_chat_fd_verified(int fd,const struct stat *expected,const struct axis_chat_request *request,
+    bool (*current_authority)(void *),void *authority_context,axis_chat_runtime_verifier verify_runtime,void *runtime_context,struct axis_chat_result *result);
+// Legacy candidate symbol is retained only for source/binary compatibility;
+// it has no signed runtime graph verifier and is deliberately unavailable.
 bool axis_run_local_chat_fd(int fd,const struct stat *expected,const struct axis_chat_request *request,
     bool (*current_authority)(void *),void *authority_context,struct axis_chat_result *result);
 #endif

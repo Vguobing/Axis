@@ -91,9 +91,9 @@ static bool reserved(void *v,int32_t token){
     const enum llama_token_attr attr=llama_vocab_get_attr(v,token);
     return llama_vocab_is_eog(v,token)||llama_vocab_is_control(v,token)||(attr&(LLAMA_TOKEN_ATTR_CONTROL|LLAMA_TOKEN_ATTR_USER_DEFINED|LLAMA_TOKEN_ATTR_UNKNOWN|LLAMA_TOKEN_ATTR_UNUSED))!=0;
 }
-bool axis_run_local_chat_fd(int fd,const struct stat *expected,const struct axis_chat_request *request,bool (*authority)(void *),void *context,struct axis_chat_result *result){
+bool axis_run_local_chat_fd_verified(int fd,const struct stat *expected,const struct axis_chat_request *request,bool (*authority)(void *),void *context,axis_chat_runtime_verifier verify_runtime,void *runtime_context,struct axis_chat_result *result){
     if(!result)return false;axis_chat_result_reset(result);
-    if(!expected||!request||!authority)return false;
+    if(!expected||!request||!authority||!verify_runtime||!runtime_context)return false;
     // Freeze prompt bytes and metadata before authorization/checks; no caller
     // mutation of a request during asynchronous dispatch may change intent.
     unsigned char prompt[AXIS_CHAT_PROMPT_BYTES]={0};struct axis_chat_request r=*request;
@@ -108,8 +108,12 @@ bool axis_run_local_chat_fd(int fd,const struct stat *expected,const struct axis
     if(!axis_available_memory(&ram,&available)||!axis_memory_gate(ram,available)||flock(fd,LOCK_SH|LOCK_NB)!=0||!current(&g)||!axis_hash_model_fd(fd,&g.expected))goto cleanup;
     if(!current(&g)||!axis_available_memory(&ram,&available)||!axis_memory_gate(ram,available))goto cleanup;
     llama_log_set(silent,NULL);ggml_log_set(silent,NULL);
+    if(!verify_runtime(runtime_context,plugin,AXIS_CHAT_BEFORE_PLUGIN)||!current(&g))goto cleanup;
     backend=ggml_backend_load(plugin);if(!backend)goto cleanup;
+    if(!verify_runtime(runtime_context,plugin,AXIS_CHAT_AFTER_PLUGIN)||!current(&g))goto cleanup;
+    if(!verify_runtime(runtime_context,plugin,AXIS_CHAT_BEFORE_BACKEND)||!current(&g))goto cleanup;
     llama_backend_init();backend_initialized=true;
+    if(!verify_runtime(runtime_context,plugin,AXIS_CHAT_AFTER_BACKEND)||!current(&g))goto cleanup;
     ggml_backend_dev_t cpu=ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
     if(!cpu||ggml_backend_dev_count()!=1||ggml_backend_dev_type(cpu)!=GGML_BACKEND_DEVICE_TYPE_CPU)goto cleanup;
     ggml_backend_dev_t devices[]={cpu,NULL};struct llama_model_params mp=llama_model_default_params();
@@ -141,10 +145,16 @@ bool axis_run_local_chat_fd(int fd,const struct stat *expected,const struct axis
       axis_chat_zero(piece,sizeof(piece));
       if(llama_decode(ctx,llama_batch_get_one(&token,1))!=0)goto cleanup;
     }
-    if(!current(&g)||!memory_safe()||!axis_chat_result_finish(result,eog)||!digest(result->output,result->output_bytes,result->output_digest))goto cleanup;
+    if(!current(&g)||!verify_runtime(runtime_context,plugin,AXIS_CHAT_BEFORE_RESULT)||!current(&g)||!memory_safe()||!axis_chat_result_finish(result,eog)||!digest(result->output,result->output_bytes,result->output_digest))goto cleanup;
     ok=true;
 cleanup:
     if(sampler)llama_sampler_free(sampler);if(ctx)llama_free(ctx);if(model)llama_model_free(model);if(file)fclose(file);if(backend_initialized)llama_backend_free();if(backend)ggml_backend_unload(backend);
     axis_chat_zero(prompt,sizeof(prompt));axis_chat_zero(&tokens,sizeof(tokens));axis_chat_zero(input_digest,sizeof(input_digest));
     if(!ok)axis_chat_result_reset(result);return ok;
+}
+
+// The old file-receipt preview lacks the authenticated runtime graph callback.
+// Never run a model through that compatibility entry point.
+bool axis_run_local_chat_fd(int fd,const struct stat *expected,const struct axis_chat_request *request,bool (*authority)(void *),void *context,struct axis_chat_result *result){
+    (void)fd;(void)expected;(void)request;(void)authority;(void)context;if(result)axis_chat_result_reset(result);return false;
 }

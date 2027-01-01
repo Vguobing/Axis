@@ -4,6 +4,7 @@
 // a real admission. No test implementation of the actual C guard is provided.
 #include <assert.h>
 #include "../services/host/native/local_chat_real_wire.h"
+#include "../services/host/native/local_chat_real_runtime_seal.h"
 extern int32_t axis_real_receiver_guard(const void *,const char *,int32_t);
 extern void *axis_real_ledger_begin(const void *,const char *,const unsigned char *,intptr_t,char *,char *,char *);
 extern intptr_t axis_real_ledger_burn(const void *,const char *,void *,unsigned char *,intptr_t);
@@ -15,6 +16,15 @@ int main(void){
     struct axis_xpc_manifest m={0};memset(m.digest,'a',64);
     const unsigned char prompt[]="Isolated wire check";char digest[65]={0};unsigned char d[32];assert(CC_SHA256(prompt,sizeof(prompt)-1,d));
     for(size_t i=0;i<32;i++)snprintf(digest+i*2,3,"%02x",d[i]);
+    // Runtime seal parser is pure; valid-looking fake bytes are data only.
+    char seal[AXIS_RUNTIME_SEAL_MAX]={0},artifactHash[65]={0},cdhash[41]={0};memset(artifactHash,'b',64);memset(cdhash,'a',40);
+    size_t used=(size_t)snprintf(seal,sizeof(seal),"axis/native-local-chat-real-runtime-seal/v1\n");
+    for(size_t i=0;i<AXIS_RUNTIME_ARTIFACTS;i++){int appended=snprintf(seal+used,sizeof(seal)-used,"%s %s %s %s\n",axis_runtime_relative[i],axis_runtime_identity[i],cdhash,artifactHash);assert(appended>0&&(size_t)appended<sizeof(seal)-used);used+=(size_t)appended;}
+    struct axis_runtime_seal_entry entries[AXIS_RUNTIME_ARTIFACTS];assert(axis_runtime_manifest_parse((const unsigned char*)seal,used,entries));assert(!strcmp(entries[5].sha256,artifactHash));
+    assert(!axis_runtime_manifest_parse((const unsigned char*)seal,used-1,entries));seal[used]='x';assert(!axis_runtime_manifest_parse((const unsigned char*)seal,used+1,entries));seal[used]=0;seal[0]='X';assert(!axis_runtime_manifest_parse((const unsigned char*)seal,used,entries));seal[0]='a';
+    char *artifact=strstr(seal,axis_runtime_identity[4]);assert(artifact);artifact[0]='X';assert(!axis_runtime_manifest_parse((const unsigned char*)seal,used,entries));
+    assert(axis_real_review_match(prompt,sizeof(prompt)-1,digest,prompt,sizeof(prompt)-1));unsigned char changed[sizeof(prompt)];memcpy(changed,prompt,sizeof(prompt));changed[0]^=1;
+    assert(!axis_real_review_match(prompt,sizeof(prompt)-1,digest,changed,sizeof(changed)-1));assert(!axis_real_review_match(prompt,sizeof(prompt)-1,digest,prompt,sizeof(prompt)-2));assert(!axis_real_review_match(prompt,sizeof(prompt)-1,m.digest,prompt,sizeof(prompt)-1));
     xpc_object_t message=axis_real_begin(&m,prompt,sizeof(prompt)-1,digest);const unsigned char *p=NULL;size_t n=0;const char *input=NULL;
     assert(axis_real_begin_valid(message,&m,&p,&n,&input)&&n==sizeof(prompt)-1&&!memcmp(p,prompt,n)&&!strcmp(input,digest));
     char nonce[65],binding[65],out[65];unsigned char forged=0,buffer[1024];
@@ -25,5 +35,5 @@ int main(void){
     axis_real_ledger_close(&forged,m.digest,&forged);
     xpc_dictionary_set_string(message,"model",m.digest);assert(!axis_real_begin_valid(message,&m,&p,&n,&input));
     message=axis_real_begin(&m,prompt,sizeof(prompt)-1,digest);xpc_dictionary_set_string(message,"extra","fake");assert(!axis_real_begin_valid(message,&m,&p,&n,&input));
-    puts("PASS real linked receiver rejects absent/forged admission before ledger; exact typed wire is not authority; strict monotonic deadline equality/late/zero rejected");
+    puts("PASS real linked receiver rejects absent/forged admission before ledger; exact typed wire is not authority; strict monotonic deadline equality/late/zero rejected; fixed seal parsing and exact reviewed UTF8 equality/refusal passed");
 }
