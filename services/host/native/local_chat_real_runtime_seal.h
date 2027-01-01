@@ -10,7 +10,7 @@
 static const char *const axis_runtime_relative[AXIS_RUNTIME_ARTIFACTS]={
  "Frameworks/libAxisLocalLightInference.dylib","Frameworks/libllama.1.dylib","Frameworks/libggml.1.dylib","Frameworks/libggml-base.1.dylib","Frameworks/libomp.dylib","Resources/CPU/libggml-cpu-apple_m1.so"};
 static const char *const axis_runtime_identity[AXIS_RUNTIME_ARTIFACTS]={
- "com.axis.local.chatRealPreview.runtime.inference","com.axis.local.chatRealPreview.runtime.llama","com.axis.local.chatRealPreview.runtime.ggml","com.axis.local.chatRealPreview.runtime.ggml-base","com.axis.local.chatRealPreview.runtime.omp","com.axis.local.chatRealPreview.runtime.cpu"};
+ "com.axis.local.chatRealPreview.guided.runtime.inference","com.axis.local.chatRealPreview.guided.runtime.llama","com.axis.local.chatRealPreview.guided.runtime.ggml","com.axis.local.chatRealPreview.guided.runtime.ggml-base","com.axis.local.chatRealPreview.guided.runtime.omp","com.axis.local.chatRealPreview.guided.runtime.cpu"};
 struct axis_runtime_seal_entry {char cdhash[41],sha256[65];};
 static inline bool axis_runtime_manifest_parse(const unsigned char *data,size_t n,struct axis_runtime_seal_entry out[AXIS_RUNTIME_ARTIFACTS]){
     if(!data||!out||n>AXIS_RUNTIME_SEAL_MAX)return false;

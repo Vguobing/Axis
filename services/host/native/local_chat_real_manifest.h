@@ -10,8 +10,8 @@
 #include <crt_externs.h>
 #include "local_chat_xpc_transport.h"
 #include "local_chat_xpc_manifest_store.h"
-#define REAL_HELPER "com.axis.local.chatRealPreview"
-#define REAL_RECEIVER "com.axis.local.chatRealPreview.receiver"
+#define REAL_HELPER "com.axis.local.chatRealPreview.guided"
+#define REAL_RECEIVER "com.axis.local.chatRealPreview.guided.receiver"
 struct axis_real_manifest {struct axis_xpc_manifest peer;char runtimeSealDigest[65];};
 #ifndef AXIS_REAL_PREVIEW_PUBLIC_KEY_HEX
 #define AXIS_REAL_PREVIEW_PUBLIC_KEY_HEX "0000000000000000000000000000000000000000000000000000000000000000"
@@ -52,8 +52,8 @@ static bool parse_signed_manifest(const unsigned char *bytes,size_t len,struct a
     char helper[161]={0},receiver[161]={0},team[11]={0},h[41]={0},r[41]={0},seal[65]={0};
     // Rebuilding the exact serialization also rejects duplicate/raw control
     // fields, CRLF, trailing junk and ambiguous alternate spellings.
-    if(sscanf(text,"axis/native-local-chat-real-preview/v2\n%10[A-Z0-9]\n%160[a-zA-Z0-9.-]\n%40[0-9a-f]\n%160[a-zA-Z0-9.-]\n%40[0-9a-f]\n%64[0-9a-f]",team,helper,h,receiver,r,seal)!=6)goto done;
-    char canonical[1025];int count=snprintf(canonical,sizeof(canonical),"axis/native-local-chat-real-preview/v2\n%s\n%s\n%s\n%s\n%s\n%s\n",team,helper,h,receiver,r,seal);
+    if(sscanf(text,"axis/native-local-chat-real-guided-preview/v2\n%10[A-Z0-9]\n%160[a-zA-Z0-9.-]\n%40[0-9a-f]\n%160[a-zA-Z0-9.-]\n%40[0-9a-f]\n%64[0-9a-f]",team,helper,h,receiver,r,seal)!=6)goto done;
+    char canonical[1025];int count=snprintf(canonical,sizeof(canonical),"axis/native-local-chat-real-guided-preview/v2\n%s\n%s\n%s\n%s\n%s\n%s\n",team,helper,h,receiver,r,seal);
     if(count<0||(size_t)count!=payload||memcmp(canonical,text,payload)||strcmp(helper,REAL_HELPER)||strcmp(receiver,REAL_RECEIVER)||!axis_xpc_hex(seal,64))goto done;
     memcpy(m->peer.helper.team,team,11);memcpy(m->peer.receiver.team,team,11);memcpy(m->peer.helper.identifier,helper,sizeof(helper));memcpy(m->peer.receiver.identifier,receiver,sizeof(receiver));memcpy(m->peer.helper.cdhash,h,41);memcpy(m->peer.receiver.cdhash,r,41);
     memcpy(m->runtimeSealDigest,seal,65);

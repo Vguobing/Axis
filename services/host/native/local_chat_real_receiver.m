@@ -70,7 +70,7 @@ int main(int argc,char **argv){
     @autoreleasepool {
         if(argc!=1){if(argc==3&&!strcmp(argv[1],"--provision-public-manifest-hex"))return provision_real_manifest(argv[2]);return 77;}
         struct axis_real_manifest m;if(!load_fixture_manifest(&m)||!verify_self(&m,true)){puts("Real preview receiver authority unavailable; no ledger or dispatch");return 77;}
-        receiver_manifest=m;receiver_queue=dispatch_queue_create("com.axis.local.chatRealPreview.receiver.once",DISPATCH_QUEUE_SERIAL);dispatch_queue_set_specific(receiver_queue,&receiver_queue_key,&receiver_queue_key,NULL);xpc_main(accept_receiver);return 78;
+        receiver_manifest=m;receiver_queue=dispatch_queue_create("com.axis.local.chatRealPreview.guided.receiver.once",DISPATCH_QUEUE_SERIAL);dispatch_queue_set_specific(receiver_queue,&receiver_queue_key,&receiver_queue_key,NULL);xpc_main(accept_receiver);return 78;
     }
 }
 #endif

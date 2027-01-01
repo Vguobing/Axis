@@ -5,16 +5,27 @@
 #include <assert.h>
 #include "../services/host/native/local_chat_real_wire.h"
 #include "../services/host/native/local_chat_real_runtime_seal.h"
+#include "../services/host/native/local_chat_guided_state.h"
 extern int32_t axis_real_receiver_guard(const void *,const char *,int32_t);
 extern void *axis_real_ledger_begin(const void *,const char *,const unsigned char *,intptr_t,char *,char *,char *);
 extern intptr_t axis_real_ledger_burn(const void *,const char *,void *,unsigned char *,intptr_t);
 extern void axis_real_ledger_close(const void *,const char *,void *);
 extern int32_t axis_real_ledger_settle(const void *,const char *,void *,const unsigned char *,intptr_t,const char *,intptr_t,intptr_t,int32_t);
 int main(void){
+    // Presentation-only wizard: no skipped screen, restart, or multiple
+    // primary action controls; review is a separate state from execution.
+    enum axis_guided_stage sequence[]={AXIS_GUIDE_SECURITY,AXIS_GUIDE_SECURITY_CHECK,AXIS_GUIDE_CHOOSE,AXIS_GUIDE_PICKER,AXIS_GUIDE_FILE_CHECK,AXIS_GUIDE_REVIEW,AXIS_GUIDE_RUNNING,AXIS_GUIDE_TERMINAL};
+    for(size_t i=0;i<sizeof(sequence)/sizeof(sequence[0]);i++){
+        struct axis_guided_controls controls=axis_guided_controls_for(sequence[i]);assert((int)controls.probe+(int)controls.choose+(int)controls.run<=1);
+        assert(controls.run==(sequence[i]==AXIS_GUIDE_REVIEW)&&controls.confirm==controls.run&&controls.question==controls.run);
+        for(size_t j=0;j<sizeof(sequence)/sizeof(sequence[0]);j++){
+            bool expected=i<7&&(j==i+1||j==7);assert(axis_guided_transition(sequence[i],sequence[j])==expected);
+        }
+    }
     assert(!axis_real_before_deadline(0,100)&&!axis_real_before_deadline(100,100)&&!axis_real_before_deadline(101,100)&&axis_real_before_deadline(99,100));
     assert(axis_real_monotonic_ns()>0);
     struct axis_xpc_manifest m={0};memset(m.digest,'a',64);
-    const unsigned char prompt[]="Isolated wire check";char digest[65]={0};unsigned char d[32];assert(CC_SHA256(prompt,sizeof(prompt)-1,d));
+    const unsigned char prompt[]=AXIS_GUIDED_APPROVED_QUESTION;assert(axis_guided_prompt_in_scope(prompt,sizeof(prompt)-1)&&!axis_guided_prompt_in_scope("another question",16));char digest[65]={0};unsigned char d[32];assert(CC_SHA256(prompt,sizeof(prompt)-1,d));
     for(size_t i=0;i<32;i++)snprintf(digest+i*2,3,"%02x",d[i]);
     // Runtime seal parser is pure; valid-looking fake bytes are data only.
     char seal[AXIS_RUNTIME_SEAL_MAX]={0},artifactHash[65]={0},cdhash[41]={0};memset(artifactHash,'b',64);memset(cdhash,'a',40);
@@ -33,7 +44,9 @@ int main(void){
     assert(!axis_real_ledger_burn(&forged,m.digest,&forged,buffer,sizeof(buffer)));
     assert(!axis_real_ledger_settle(&forged,m.digest,&forged,prompt,sizeof(prompt)-1,digest,1,1,1));
     axis_real_ledger_close(&forged,m.digest,&forged);
+    const unsigned char outside[]="another question";char outsideDigest[65];assert(CC_SHA256(outside,sizeof(outside)-1,d));for(size_t i=0;i<32;i++)snprintf(outsideDigest+i*2,3,"%02x",d[i]);
+    xpc_object_t outsideMessage=axis_real_begin(&m,outside,sizeof(outside)-1,outsideDigest);assert(!axis_real_begin_valid(outsideMessage,&m,&p,&n,&input));
     xpc_dictionary_set_string(message,"model",m.digest);assert(!axis_real_begin_valid(message,&m,&p,&n,&input));
     message=axis_real_begin(&m,prompt,sizeof(prompt)-1,digest);xpc_dictionary_set_string(message,"extra","fake");assert(!axis_real_begin_valid(message,&m,&p,&n,&input));
-    puts("PASS real linked receiver rejects absent/forged admission before ledger; exact typed wire is not authority; strict monotonic deadline equality/late/zero rejected; fixed seal parsing and exact reviewed UTF8 equality/refusal passed");
+    puts("PASS real linked receiver rejects absent/forged admission before ledger; exact typed wire is not authority; strict monotonic deadline equality/late/zero rejected; fixed seal parsing, exact reviewed UTF8 and guided legal transition/one-primary/refusal passed");
 }

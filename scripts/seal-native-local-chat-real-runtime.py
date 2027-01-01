@@ -7,12 +7,12 @@ The final publisher manifest pins the *subsequently signed* outer CDHash.
 import hashlib, os, pathlib, plistlib, re, stat, subprocess, sys
 
 ITEMS=(
- ("Frameworks/libAxisLocalLightInference.dylib","com.axis.local.chatRealPreview.runtime.inference"),
- ("Frameworks/libllama.1.dylib","com.axis.local.chatRealPreview.runtime.llama"),
- ("Frameworks/libggml.1.dylib","com.axis.local.chatRealPreview.runtime.ggml"),
- ("Frameworks/libggml-base.1.dylib","com.axis.local.chatRealPreview.runtime.ggml-base"),
- ("Frameworks/libomp.dylib","com.axis.local.chatRealPreview.runtime.omp"),
- ("Resources/CPU/libggml-cpu-apple_m1.so","com.axis.local.chatRealPreview.runtime.cpu"),
+ ("Frameworks/libAxisLocalLightInference.dylib","com.axis.local.chatRealPreview.guided.runtime.inference"),
+ ("Frameworks/libllama.1.dylib","com.axis.local.chatRealPreview.guided.runtime.llama"),
+ ("Frameworks/libggml.1.dylib","com.axis.local.chatRealPreview.guided.runtime.ggml"),
+ ("Frameworks/libggml-base.1.dylib","com.axis.local.chatRealPreview.guided.runtime.ggml-base"),
+ ("Frameworks/libomp.dylib","com.axis.local.chatRealPreview.guided.runtime.omp"),
+ ("Resources/CPU/libggml-cpu-apple_m1.so","com.axis.local.chatRealPreview.guided.runtime.cpu"),
 )
 def require(condition):
     if not condition: raise RuntimeError("runtime seal gate refused; no identity or signature data printed")
@@ -24,7 +24,7 @@ def same(a,b):
     return (a.st_dev,a.st_ino,a.st_size,a.st_uid,a.st_nlink,a.st_mode,a.st_mtime_ns,a.st_ctime_ns)==(b.st_dev,b.st_ino,b.st_size,b.st_uid,b.st_nlink,b.st_mode,b.st_mtime_ns,b.st_ctime_ns)
 def main():
     require(len(sys.argv)==2)
-    root=pathlib.Path(os.path.realpath(sys.argv[1]));require(re.fullmatch(r"/private/tmp/axis-native-real-chat-build\.[A-Za-z0-9]{6}/AxisLocalChatRealPreview\.app",str(root)) is not None)
+    root=pathlib.Path(os.path.realpath(sys.argv[1]));require(re.fullmatch(r"/private/tmp/axis-native-real-chat-build\.[A-Za-z0-9]{6}/AxisLocalChatGuidedPreview\.app",str(root)) is not None)
     require(root.is_dir() and root.stat().st_uid==os.getuid())
     result=["axis/native-local-chat-real-runtime-seal/v1\n"];team=None
     for relative,expected in ITEMS:

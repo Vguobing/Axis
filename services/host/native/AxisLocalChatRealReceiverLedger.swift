@@ -10,8 +10,8 @@ enum AxisRealChatLedgerError: Error, Equatable {
     case unavailable, invalid, scope, storage, capacity, state, duplicate, stale
 }
 
-private let chatLedgerSource = "real_native_light_preview_receiver"
-private let chatScopeKind = "axis/native-local-chat-receiver/real-preview/v1"
+private let chatLedgerSource = "real_native_light_guided_preview_receiver"
+private let chatScopeKind = "axis/native-local-chat-receiver/real-guided-preview/v1"
 private let chatProfile = "light-fixed-chat-v1"
 private let chatModel = "qwen2.5-coder:0.5b-instruct-q4_k_m"
 private let chatModelDigest = "1d9614638d18024d0fbb36575a15f1302a3adf044df10345688ec4f6e1c4ff32"
@@ -131,7 +131,7 @@ private final class ChatDirectory {
     init(_ supplied:String, create:Bool) throws {
         // Fixed exact real-preview receiver container only; never a fixture,
         // temp parent or caller-selected user path.
-        guard supplied.hasSuffix("/Library/Containers/com.axis.local.chatRealPreview.receiver/Data/axis-real-chat-single-v1"),
+        guard supplied.hasSuffix("/Library/Containers/com.axis.local.chatRealPreview.guided.receiver/Data/axis-real-guided-chat-single-v1"),
               let canonical=realpath(supplied,nil) else{throw AxisRealChatLedgerError.scope}
         defer { free(canonical) }
         guard String(cString:canonical)==supplied else { throw AxisRealChatLedgerError.scope }
@@ -236,14 +236,14 @@ private final class AxisLocalChatRealReceiverLedger {
     static func openTrusted(_ admission:UnsafeRawPointer,manifest:String)throws->AxisLocalChatRealReceiverLedger {
         guard chatHex(manifest),admitted(admission,manifest,1) else{throw AxisRealChatLedgerError.unavailable}
         let home=NSHomeDirectory()
-        guard home.hasSuffix("/Library/Containers/com.axis.local.chatRealPreview.receiver/Data"),let actual=realpath(home,nil) else{throw AxisRealChatLedgerError.scope}
+        guard home.hasSuffix("/Library/Containers/com.axis.local.chatRealPreview.guided.receiver/Data"),let actual=realpath(home,nil) else{throw AxisRealChatLedgerError.scope}
         defer{free(actual)};guard String(cString:actual)==home else{throw AxisRealChatLedgerError.scope}
         let parent=open(home,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC)
         guard parent>=0 else{throw AxisRealChatLedgerError.storage};defer{Darwin.close(parent)}
         var opened=stat(),onPath=stat()
         guard fstat(parent,&opened)==0,lstat(home,&onPath)==0,opened.st_dev==onPath.st_dev,opened.st_ino==onPath.st_ino,opened.st_uid==getuid() else{throw AxisRealChatLedgerError.scope}
-        let folder=home+"/axis-real-chat-single-v1"
-        let created=mkdirat(parent,"axis-real-chat-single-v1",0o700)==0
+        let folder=home+"/axis-real-guided-chat-single-v1"
+        let created=mkdirat(parent,"axis-real-guided-chat-single-v1",0o700)==0
         if !created && errno != EEXIST {throw AxisRealChatLedgerError.storage}
         if created && fsync(parent) != 0 {throw AxisRealChatLedgerError.storage}
         let ledger=try AxisLocalChatRealReceiverLedger(directory:folder,create:created,manifest:manifest)

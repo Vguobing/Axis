@@ -54,7 +54,7 @@ static bool verify_runtime_graph(const struct axis_real_manifest *m,const char *
     // manifest. Its strict sealed resources and direct publisher-pinned SHA
     // both authenticate these exact runtime seal bytes.
     if(!m||!verify_self(m,false)||!no_dyld_environment()||!axis_proxy_environment_empty())return false;
-    const char *root=NSBundle.mainBundle.bundlePath.fileSystemRepresentation;char canonical[PATH_MAX];const char suffix[]="/AxisLocalChatRealPreview.app";
+    const char *root=NSBundle.mainBundle.bundlePath.fileSystemRepresentation;char canonical[PATH_MAX];const char suffix[]="/AxisLocalChatGuidedPreview.app";
     if(!root||strlen(root)<=strlen(suffix)||strcmp(root+strlen(root)-strlen(suffix),suffix)||!realpath(root,canonical)||strcmp(root,canonical))return false;
     struct axis_runtime_graph_identity current={0};struct axis_runtime_seal_entry entries[AXIS_RUNTIME_ARTIFACTS];
     if(!identity||!runtime_read_seal(root,m->runtimeSealDigest,entries,&current.seal))return false;
