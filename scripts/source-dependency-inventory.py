@@ -77,6 +77,11 @@ def validate_direct_manifest(text, packages):
     # Recognize only the direct hosted ^x.y.z and Flutter SDK forms in the
     # current manifest. This does not establish full dependency graph reachability.
     lines = text.splitlines()
+    # These declarations can change the effective lock independently of the
+    # direct dependency blocks we understand; do not claim a match for them.
+    for line in lines:
+        if re.match(r"^(?:['\"])?(?:dependency_overrides|workspace|resolution|<<)(?:['\"])?\s*:", line):
+            fail()
     declarations = {}
     for section, role in [('dependencies', 'direct main'), ('dev_dependencies', 'direct dev')]:
         indexes = [i for i, line in enumerate(lines) if line == section + ':']
@@ -156,6 +161,11 @@ def inventory(root=ROOT):
              'apps/axis_client/pubspec.yaml')
     files = {}
     root = root.resolve(strict=True)
+    # Dart supports a separate override file beside pubspec.yaml; refuse if
+    # present (even ignored), without reading its potentially local contents.
+    overrides = root / 'apps/axis_client/pubspec_overrides.yaml'
+    if overrides.exists() or overrides.is_symlink():
+        fail()
     for p in paths:
         fixed = root / p
         if fixed.resolve(strict=True) != fixed or not fixed.is_file() or fixed.stat().st_size > 1024 * 1024:

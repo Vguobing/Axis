@@ -6,6 +6,7 @@ export DART_BIN="${DART_BIN:-dart}"
 (cd apps/axis_client && flutter --no-version-check pub get --offline)
 node --test tests/*.test.mjs
 python3 -B tests/audit-release-artifact.test.py
+python3 -B tests/source-dependency-inventory.test.py; python3 -B scripts/source-dependency-inventory.py | cmp - docs/SOURCE-DEPENDENCY-INVENTORY.json || { echo "Dependency inventory stale or refused; review evidence, regenerate with scripts/source-dependency-inventory.py, then commit the JSON." >&2; exit 1; }
 (cd apps/axis_client && flutter --no-version-check analyze --no-pub && flutter --no-version-check test --no-pub --reporter expanded)
 
 # Native Apple platform tests are isolated; QR fixtures never open the camera or real app.

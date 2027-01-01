@@ -2,6 +2,7 @@ import importlib.util
 import json
 from pathlib import Path
 import unittest
+import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location('inventory', ROOT/'scripts/source-dependency-inventory.py')
@@ -48,9 +49,22 @@ class InventoryTests(unittest.TestCase):
                     text.replace('  crypto: ^3.0.8','  crypto: ^4.0.0'),
                     text.replace('  crypto: ^3.0.8','  crypto: ^3.0.8\n  crypto: ^3.0.8'),
                     text.replace('  crypto: ^3.0.8','  crypto: any'),
-                    text.replace('  crypto: ^3.0.8','  crypto: ^3.0.9')):
+                    text.replace('  crypto: ^3.0.8','  crypto: ^3.0.9'),
+                    text + '\ndependency_overrides:\n  crypto: ^4.0.0\n',
+                    text + '\n"dependency_overrides": {}\n',
+                    text + '\nworkspace: []\n',
+                    text + '\nresolution: workspace\n',
+                    text + '\n<<: *unknown\n'):
             with self.assertRaises(ValueError):
                 module.validate_direct_manifest(bad, packages)
+
+    def test_separate_local_override_refused_without_reading(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root/'apps/axis_client').mkdir(parents=True)
+            (root/'apps/axis_client/pubspec_overrides.yaml').write_text('unread local content')
+            with self.assertRaises(ValueError):
+                module.inventory(root)
 
     def test_host_new_dependency_needs_review(self):
         data = json.loads((ROOT/'services/host/package.json').read_text())
