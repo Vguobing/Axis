@@ -14,6 +14,7 @@ import 'axis_theme.dart';
 import 'conversation_export.dart';
 import 'conversation_export_flow.dart';
 import 'local_model_status.dart';
+import 'local_project_preview_flow.dart';
 import 'mutation_recovery.dart';
 import 'outbox.dart';
 import 'outbox_session.dart';
@@ -230,6 +231,13 @@ typedef _LocalExportScope = ({
   String session,
 });
 
+typedef _LocalProjectPreviewScope = ({
+  AxisApi target,
+  ({String runtimeId, String instanceId, String journalId, int port}) identity,
+  String project,
+  String session,
+});
+
 class _OpenPreferencesIntent extends Intent {
   const _OpenPreferencesIntent();
 }
@@ -260,6 +268,10 @@ class _AxisHomeState extends State<AxisHome> {
   int syncGeneration = 0;
   final localModels = LocalModelStatusController();
   final workspaceSettings = WorkspaceSettingsController();
+  static const _nativeProjectPreview = NativeLocalProjectPreview();
+  _LocalProjectPreviewScope? _nativeProjectPreviewScope;
+  int _nativeProjectPreviewEpoch = 0;
+  bool _nativeProjectPreviewAllowed = false, _nativeProjectPreviewOpen = false;
   static const _nativeExport = NativeConversationSavePlatform();
   _LocalExportScope? _nativeExportScope;
   int _nativeExportEpoch = 0;
@@ -1058,6 +1070,7 @@ class _AxisHomeState extends State<AxisHome> {
           widget.conversationSavePlatform,
         )) {
       _resolveNativeExport();
+      _resolveNativeProjectPreview();
     }
   }
 
@@ -1068,6 +1081,7 @@ class _AxisHomeState extends State<AxisHome> {
     candidateModelSettings.dispose();
     workspaceSettings.dispose();
     _invalidateNativeExport();
+    _invalidateNativeProjectPreview();
     if (Platform.isMacOS) preferencesChannel.setMethodCallHandler(null);
     api?.close();
     address.dispose();
@@ -1087,6 +1101,7 @@ class _AxisHomeState extends State<AxisHome> {
       if (mounted) {
         localModels.clear();
         _invalidateNativeExport();
+        _invalidateNativeProjectPreview();
         setState(() {
           fresh = false;
           message = e is AxisApiError
@@ -1153,6 +1168,7 @@ class _AxisHomeState extends State<AxisHome> {
           !remoteDevicesOpen) {
         localModels.clear();
         _invalidateNativeExport();
+        _invalidateNativeProjectPreview();
         setState(() {
           fresh = false;
           message = tr(
@@ -1307,6 +1323,7 @@ class _AxisHomeState extends State<AxisHome> {
       if (clearNotice) message = '';
     });
     _resolveNativeExport();
+    _resolveNativeProjectPreview();
     _bindLocalModels();
     _publishCandidateModelSettings();
   }
@@ -1483,6 +1500,7 @@ class _AxisHomeState extends State<AxisHome> {
         if (api == target) {
           localModels.clear();
           _invalidateNativeExport();
+          _invalidateNativeProjectPreview();
           api = null;
           snapshot = null;
           devices = [];
@@ -1505,6 +1523,7 @@ class _AxisHomeState extends State<AxisHome> {
   void disconnect() {
     localModels.clear();
     _invalidateNativeExport();
+    _invalidateNativeProjectPreview();
     syncGeneration++;
     api?.close();
     setState(() {
@@ -1757,6 +1776,122 @@ class _AxisHomeState extends State<AxisHome> {
     );
   }
 
+  _LocalProjectPreviewScope? get localProjectPreviewScope {
+    final target = api, session = selectedSessionId;
+    final identity = target?.localProjectPreviewIdentity;
+    if (!Platform.isMacOS ||
+        !widget.integratedMacChrome ||
+        !widget.requireManagedHostProof ||
+        !admin ||
+        !fresh ||
+        snapshot?['device']?['id'] != 'host-admin' ||
+        candidateConnection ||
+        target == null ||
+        identity == null ||
+        session == null ||
+        workbench?['selectedSessionId'] != session) {
+      return null;
+    }
+    final project = exportProject(workbench, session);
+    if (project == null ||
+        !validLocalProjectUuid(project) ||
+        !validLocalProjectUuid(session)) {
+      return null;
+    }
+    return (
+      target: target,
+      identity: identity,
+      project: project,
+      session: session,
+    );
+  }
+
+  void _invalidateNativeProjectPreview() {
+    final hadScope = _nativeProjectPreviewScope != null;
+    _nativeProjectPreviewEpoch++;
+    _nativeProjectPreviewScope = null;
+    _nativeProjectPreviewAllowed = false;
+    if (hadScope || _nativeProjectPreviewOpen) {
+      unawaited(_nativeProjectPreview.cancelAll());
+    }
+  }
+
+  void _resolveNativeProjectPreview() {
+    final scope = localProjectPreviewScope;
+    if (scope == _nativeProjectPreviewScope) return;
+    _invalidateNativeProjectPreview();
+    if (scope == null) return;
+    _nativeProjectPreviewScope = scope;
+    final epoch = _nativeProjectPreviewEpoch;
+    unawaited(() async {
+      final allowed = await _nativeProjectPreview.availability();
+      if (mounted &&
+          epoch == _nativeProjectPreviewEpoch &&
+          localProjectPreviewScope == scope &&
+          allowed) {
+        setState(() => _nativeProjectPreviewAllowed = true);
+      }
+    }());
+  }
+
+  bool get localProjectPreviewAvailable =>
+      _nativeProjectPreviewAllowed &&
+      _nativeProjectPreviewScope != null &&
+      _nativeProjectPreviewScope == localProjectPreviewScope;
+
+  Future<void> openLocalProjectPreview() async {
+    final scope = localProjectPreviewScope;
+    if (!localProjectPreviewAvailable ||
+        scope == null ||
+        _nativeProjectPreviewOpen ||
+        busy ||
+        remoteDevicesOpen ||
+        ModalRoute.of(context)?.isCurrent != true) {
+      return;
+    }
+    _nativeProjectPreviewOpen = true;
+    final epoch = _nativeProjectPreviewEpoch;
+    bool current() =>
+        mounted &&
+        epoch == _nativeProjectPreviewEpoch &&
+        localProjectPreviewAvailable &&
+        localProjectPreviewScope == scope;
+    try {
+      final outcome = await _nativeProjectPreview.open(
+        english: widget.english,
+        isCurrent: current,
+        verifyCurrent: () async {
+          if (!current()) return false;
+          final next = await scope.target.stateFor(scope.session);
+          return current() &&
+              next['device']?['id'] == 'host-admin' &&
+              next['device']?['role'] == 'admin' &&
+              next['workbench'] is Json &&
+              next['workbench']['selectedSessionId'] == scope.session &&
+              exportProject(next['workbench'] as Json, scope.session) ==
+                  scope.project;
+        },
+      );
+      if (mounted &&
+          current() &&
+          (outcome == LocalProjectPreviewOutcome.failed ||
+              outcome == LocalProjectPreviewOutcome.changed)) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              tr(
+                '本机文件预览未完成，未保存授权。请核实后重新选择。',
+                'Local preview not completed; no authorization retained. Verify and choose again.',
+              ),
+            ),
+          ),
+        );
+      }
+    } finally {
+      _nativeProjectPreviewOpen = false;
+    }
+  }
+
   bool get _nativeExportEligible =>
       Platform.isMacOS &&
       widget.integratedMacChrome &&
@@ -1979,7 +2114,10 @@ class _AxisHomeState extends State<AxisHome> {
 
   void selectSession(String id) {
     if (!fresh || busy || api == null) return;
-    if (selectedSessionId != id) _invalidateNativeExport();
+    if (selectedSessionId != id) {
+      _invalidateNativeExport();
+      _invalidateNativeProjectPreview();
+    }
     selectedSessionId = id;
     unawaited(refresh());
   }
@@ -2089,7 +2227,10 @@ class _AxisHomeState extends State<AxisHome> {
     submit: (a) => a.createSession(project, title, key),
     confirmed: (r) {
       final value = receiptId(r['sessionId']);
-      if (selectedSessionId != value) _invalidateNativeExport();
+      if (selectedSessionId != value) {
+        _invalidateNativeExport();
+        _invalidateNativeProjectPreview();
+      }
       selectedSessionId = value;
       return value;
     },
@@ -2113,7 +2254,10 @@ class _AxisHomeState extends State<AxisHome> {
             }
             receiptId(r['messageId']);
             receiptId(r['replyId']);
-            if (selectedSessionId != session) _invalidateNativeExport();
+            if (selectedSessionId != session) {
+              _invalidateNativeExport();
+              _invalidateNativeProjectPreview();
+            }
             selectedSessionId = session;
             return true;
           },
@@ -2198,7 +2342,10 @@ class _AxisHomeState extends State<AxisHome> {
         throw const FormatException('Invalid approval receipt');
       }
       receiptId(r['actionId']);
-      if (selectedSessionId != session) _invalidateNativeExport();
+      if (selectedSessionId != session) {
+        _invalidateNativeExport();
+        _invalidateNativeProjectPreview();
+      }
       selectedSessionId = session;
       return true;
     },
@@ -2951,6 +3098,9 @@ class _AxisHomeState extends State<AxisHome> {
                                   (widget.integratedMacChrome &&
                                       !candidateConnection)
                               ? localModels
+                              : null,
+                          onLocalProjectPreview: localProjectPreviewAvailable
+                              ? openLocalProjectPreview
                               : null,
                           onModelPreferences:
                               widget.integratedMacChrome && !candidateConnection

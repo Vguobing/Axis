@@ -162,6 +162,30 @@ class AxisApi {
   bool _remoteBusy = false;
   String? get verifiedRuntimeId => _verifiedRuntimeId;
   String? get verifiedJournalId => _verifiedJournalId;
+  // Presentation admission only. Native PowerBox still supplies the actual
+  // folder authority; this tuple merely binds the current local UI context.
+  ({String runtimeId, String instanceId, String journalId, int port})?
+  get localProjectPreviewIdentity {
+    final runtime = _verifiedRuntimeId,
+        instance = _verifiedInstanceId,
+        journal = _verifiedJournalId;
+    if (!_managedProofRequired ||
+        _token == null ||
+        base.scheme != 'http' ||
+        base.host != '127.0.0.1' ||
+        runtime == null ||
+        instance == null ||
+        journal == null) {
+      return null;
+    }
+    return (
+      runtimeId: runtime,
+      instanceId: instance,
+      journalId: journal,
+      port: base.port,
+    );
+  }
+
   final bool renewalFixtureEnabled;
   AxisApi(
     String address, {

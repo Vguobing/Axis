@@ -761,6 +761,7 @@ struct AxisAppearancePreferences {
 class MainFlutterWindow: NSWindow {
   private var buildInfoChannel: AxisBuildInfoChannel?
   private var pairingQRChannel: FlutterMethodChannel?
+  private var localProjectPreviewChannel: AxisLocalProjectPreviewChannel?
   private var conversationExportChannel: AxisConversationExportChannel?
   private var nativeModelQAChannel: AxisNativeModelQAChannel?
   private var nativeLocalProviderBridge: AxisNativeLocalProviderFlutterBridge?
@@ -848,6 +849,8 @@ class MainFlutterWindow: NSWindow {
     // explicit selected-directory write entitlement AND the signed product
     // configuration enables export. No panel or file read occurs here.
     conversationExportChannel = AxisConversationExportChannel(
+      window: self, messenger: flutterViewController.engine.binaryMessenger)
+    localProjectPreviewChannel = AxisLocalProjectPreviewChannel(
       window: self, messenger: flutterViewController.engine.binaryMessenger)
     // Ordinary signed product has no dedicated QA profile; no token is selected/read.
     nativeModelQAChannel = AxisNativeModelQAChannel(window: self, messenger: flutterViewController.engine.binaryMessenger)

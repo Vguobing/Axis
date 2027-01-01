@@ -35,6 +35,7 @@
 		A0E960020000000000000001 /* AxisConversationExportSave.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0E960020000000000000011 /* AxisConversationExportSave.swift */; };
 		A0E960020000000000000002 /* AxisConversationExportDirectorySave.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0E960020000000000000012 /* AxisConversationExportDirectorySave.swift */; };
 		A0E960020000000000000003 /* AxisConversationExportChannel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0E960020000000000000013 /* AxisConversationExportChannel.swift */; };
+		A0E960030000000000000001 /* AxisLocalProjectPreview.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0E960030000000000000011 /* AxisLocalProjectPreview.swift */; };
 		A0E960040000000000000001 /* AxisDeepSeekPrivateBalance.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0E960040000000000000101 /* AxisDeepSeekPrivateBalance.swift */; };
 		A0E960040000000000000002 /* AxisDeepSeekCredentialVault.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0E960040000000000000102 /* AxisDeepSeekCredentialVault.swift */; };
 		A0E960040000000000000003 /* AxisDeepSeekSecureEntry.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0E960040000000000000103 /* AxisDeepSeekSecureEntry.swift */; };
@@ -104,6 +105,7 @@
 		A0E960020000000000000011 /* AxisConversationExportSave.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AxisConversationExportSave.swift; sourceTree = "<group>"; };
 		A0E960020000000000000012 /* AxisConversationExportDirectorySave.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AxisConversationExportDirectorySave.swift; sourceTree = "<group>"; };
 		A0E960020000000000000013 /* AxisConversationExportChannel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AxisConversationExportChannel.swift; sourceTree = "<group>"; };
+		A0E960030000000000000011 /* AxisLocalProjectPreview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AxisLocalProjectPreview.swift; sourceTree = "<group>"; };
 		A0E960040000000000000101 /* AxisDeepSeekPrivateBalance.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../../../../services/host/native/AxisDeepSeekPrivateBalance.swift"; sourceTree = "<group>"; };
 		A0E960040000000000000102 /* AxisDeepSeekCredentialVault.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../../../../services/host/native/AxisDeepSeekCredentialVault.swift"; sourceTree = "<group>"; };
 		A0E960040000000000000103 /* AxisDeepSeekSecureEntry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../../../../services/host/native/AxisDeepSeekSecureEntry.swift"; sourceTree = "<group>"; };
@@ -206,6 +208,7 @@
 				A0E960020000000000000011 /* AxisConversationExportSave.swift */,
 				A0E960020000000000000012 /* AxisConversationExportDirectorySave.swift */,
 				A0E960020000000000000013 /* AxisConversationExportChannel.swift */,
+				A0E960030000000000000011 /* AxisLocalProjectPreview.swift */,
 				A0E960030000000000000011 /* AxisNativeModelQALauncher.swift */,
 				A0E960030000000000000012 /* AxisNativeModelQAChannel.swift */,
 				A0E960040000000000000101 /* AxisDeepSeekPrivateBalance.swift */,
@@ -410,6 +413,7 @@
 				A0E960020000000000000001 /* AxisConversationExportSave.swift in Sources */,
 				A0E960020000000000000002 /* AxisConversationExportDirectorySave.swift in Sources */,
 				A0E960020000000000000003 /* AxisConversationExportChannel.swift in Sources */,
+				A0E960030000000000000001 /* AxisLocalProjectPreview.swift in Sources */,
 				A0E960030000000000000001 /* AxisNativeModelQALauncher.swift in Sources */,
 				A0E960030000000000000002 /* AxisNativeModelQAChannel.swift in Sources */,
 				A0E960040000000000000001 /* AxisDeepSeekPrivateBalance.swift in Sources */,

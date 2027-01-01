@@ -89,6 +89,7 @@ class AxisWorkbench extends StatefulWidget {
     this.workspaceSettings,
     this.localModelStatus,
     this.onModelPreferences,
+    this.onLocalProjectPreview,
     required this.approvalTile,
   });
   final Json data;
@@ -121,6 +122,7 @@ class AxisWorkbench extends StatefulWidget {
   final WorkspaceSettingsController? workspaceSettings;
   final LocalModelStatusController? localModelStatus;
   final VoidCallback? onModelPreferences;
+  final VoidCallback? onLocalProjectPreview;
   final Widget Function(Json) approvalTile;
   @override
   State<AxisWorkbench> createState() => _AxisWorkbenchState();
@@ -3788,6 +3790,25 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
                 if (showModel)
                   Container(width: 1, height: 16, color: colors.outlineVariant),
               ],
+              if (widget.integratedMacChrome &&
+                  showConversation &&
+                  sessionBindingMatches &&
+                  widget.onLocalProjectPreview != null)
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 5),
+                  child: compactIcon(
+                    key: const ValueKey('axis-local-project-preview'),
+                    tooltip: tr(
+                      '本机文件预览（只读，仅本次，不绑定项目）',
+                      'Local file preview (read-only, this visit, no project binding)',
+                    ),
+                    action: widget.onLocalProjectPreview,
+                    icon: Icons.folder_open_outlined,
+                    desktop: true,
+                    color: colors.onSurfaceVariant,
+                    iconSize: 16,
+                  ),
+                ),
               if (showModel)
                 Expanded(
                   child: LocalModelStatusBar(
