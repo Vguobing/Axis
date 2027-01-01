@@ -1,7 +1,7 @@
 name: axis_client
 description: "Axis 天枢 — local approval protocol client"
 publish_to: none
-version: 0.0.129+129
+version: 0.0.130+130
 environment:
   sdk: ^3.14.0
 dependencies:
