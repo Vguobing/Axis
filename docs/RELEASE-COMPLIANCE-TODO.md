@@ -38,3 +38,9 @@
 20:15 所有者明确同意在专业工程验收通过时直接公开安装包，并要求完善GitHub项目信息。公开仓库中英简介与10个技术主题已填写；正式官网未上线故 homepage 留空，旧开发预览 v0.0.0001 无安装包资产。当前0129双端候选/官方Node实证仍缺正式可移植封包/签名、AX验收、干净设备安装更新回滚及iOS签名，不公开上传现有候选。MIT已选、其他协议/SBOM按实际产品继续。
 
 20:34 已在本地Git忽略的 `.axis-private/PRIVACY-TERMS-DRAFT.md` 准备隐私说明/使用条款内部草案（未生效、未获法律审核、不得公开），按实际数据类别、模型提供商、Apple/GitHub规则及Owner八项决策整理，22个官方来源/11内部链接。未填法定主体/联系人/地区/实际计费等未知内容，不承诺未实现的跨网/删除/授权。后续由工程拿真实最终包及数据流和运营者确认后审核、公开正式版本；根MIT只覆盖代码，不是服务协议。
+
+## 2027-01-01：可复现源码依赖清单（部分完成）
+
+`python3 -B scripts/source-dependency-inventory.py` 使用 Python 标准库仅从固定仓内源码清单和通知文件读取，输出确定性 JSON；不读取 pub cache、绝对路径、用户数据、不联网、不安装或执行 App。当前固定快照见 [SOURCE-DEPENDENCY-INVENTORY.json](SOURCE-DEPENDENCY-INVENTORY.json)：41 条 pub 锁记录（34 hosted、7 Flutter SDK；直接运行3、直接开发3、间接35）。SDK 锁记录的 `0.0.0` 不是实际 SDK 版本；记录的 SDK 约束亦非实际版本。host `package.json` 未声明 npm 第三方依赖，仅 Node 版本约束；固定 Node 官方原件及完整许可验签证据沿用 [RELEASE-PROCESS](RELEASE-PROCESS.md)，非当前包已嵌入证明。Orca/自有 MIT 为现有仓内声明；Gravitas/PCAK/Tabula UI 仅当确有实际分发证据才进入实际包清单。
+
+清单包含相对证据文件 SHA-256、锁定来源/版本/内容 SHA、依赖角色及未知项。所有 pub 条目的实际授权许可证与包内包含情况均明确 `unverified` / `null`。间接依赖尚不能区分仅测试与运行分发；必须在最终固定平台产物中进一步验证 SDK 实际版本、资产/原生库、实际包含组件、许可证全文、版权和分发义务，并把未确认组件隔离/替换、完成正式签名/安装验收。脚本 `release_ready:false` 恒定，不代替最终 SBOM、发行预检或法律审核。遇新的锁文件来源/字段或新增 npm 依赖先拒绝生成并扩展证据语法，不阻断日常开发流程。快照为本次固定源证据，依赖或通知文件变化后重新运行脚本并核对差异；正式发行时必须生成最新快照，不把本快照当持续自动审核。离线验证：`python3 -B tests/source-dependency-inventory.test.py`。

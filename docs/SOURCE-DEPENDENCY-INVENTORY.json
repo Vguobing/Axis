@@ -1,0 +1,452 @@
+{
+  "additional_review_required": [
+    "actual bundled Flutter/Dart SDK and notices",
+    "actual runtime/dev package reachability and dependency licenses",
+    "actual Node runtime and its bundled dependency notices",
+    "native frameworks and model weights",
+    "fonts, icons and other assets",
+    "final signed platform artifact contents, licensing and distribution obligations"
+  ],
+  "dart": {
+    "packages": [
+      {
+        "artifact_inclusion": "unverified",
+        "declared_role": "transitive",
+        "license_spdx": null,
+        "license_status": "unverified",
+        "lock_sha256": "e2eb0491ba5ddb6177742d2da23904574082139b07c1e33b8503b9f46f3e1a37",
+        "locked_version": "2.13.1",
+        "name": "async",
+        "source": "pub.dev"
+      },
+      {
+        "artifact_inclusion": "unverified",
+        "declared_role": "transitive",
+        "license_spdx": null,
+        "license_status": "unverified",
+        "lock_sha256": "8aab1771e1243a5063b8b0ff68042d67334e3feab9e95b9490f9a6ebf73b42ea",
+        "locked_version": "2.1.2",
+        "name": "boolean_selector",
+        "source": "pub.dev"
+      },
+      {
+        "artifact_inclusion": "unverified",
+        "declared_role": "transitive",
+        "license_spdx": null,
+        "license_status": "unverified",
+        "lock_sha256": "faf38497bda5ead2a8c7615f4f7939df04333478bf32e4173fcb06d428b5716b",
+        "locked_version": "1.4.1",
+        "name": "characters",
+        "source": "pub.dev"
+      },
+      {
+        "artifact_inclusion": "unverified",
+        "declared_role": "transitive",
+        "license_spdx": null,
+        "license_status": "unverified",
+        "lock_sha256": "e51d50bca3217c9a9fa2b41a30e4a38971133f5f9ec7a3d57bae095007f1d28e",
+        "locked_version": "1.1.3",
+        "name": "clock",
+        "source": "pub.dev"
+      },
+      {
+        "artifact_inclusion": "unverified",
+        "declared_role": "transitive",
+        "license_spdx": null,
+        "license_status": "unverified",
+        "lock_sha256": "2f5709ae4d3d59dd8f7cd309b4e023046b57d8a6c82130785d2b0e5868084e76",
+        "locked_version": "1.19.1",
+        "name": "collection",
+        "source": "pub.dev"
+      },
+      {
+        "artifact_inclusion": "unverified",
+        "declared_role": "direct main",
+        "license_spdx": null,
+        "license_status": "unverified",
+        "lock_sha256": "e3626ae6270383c9e3a549f34c9e4cd26c09ae6a9adaab2bf4737a00340efdc4",
+        "locked_version": "3.0.8",
+        "name": "crypto",
+        "source": "pub.dev"
+      },
+      {
+        "artifact_inclusion": "unverified",
+        "declared_role": "transitive",
+        "license_spdx": null,
+        "license_status": "unverified",
+        "lock_sha256": "97e193a476a8aae209594f9378dfffe4912ab9a4fe9616a8caacdcb788a8133f",
+        "locked_version": "1.1.8",
+        "name": "cupertino_ui",
+        "source": "pub.dev"
+      },
+      {
+        "artifact_inclusion": "unverified",
+        "declared_role": "transitive",
+        "license_spdx": null,
+        "license_status": "unverified",
+        "lock_sha256": "5368f224a74523e8d2e7399ea1638b37aecfca824a3cc4dfdf77bf1fa905ac44",
+        "locked_version": "1.3.3",
+        "name": "fake_async",
+        "source": "pub.dev"
+      },
+      {
+        "artifact_inclusion": "unverified",
+        "declared_role": "transitive",
+        "license_spdx": null,
+        "license_status": "unverified",
+        "lock_sha256": "a3b4f84adafef897088c160faf7dfffb7696046cb13ae90b508c2cbc95d3b8d4",
+        "locked_version": "7.0.1",
+        "name": "file",
+        "source": "pub.dev"
+      },
+      {
+        "artifact_inclusion": "unverified",
+        "declared_role": "direct main",
+        "license_spdx": null,
+        "license_status": "unverified",
+        "lock_sha256": null,
+        "locked_version": "0.0.0",
+        "name": "flutter",
+        "source": "flutter_sdk"
+      },
+      {
+        "artifact_inclusion": "unverified",
+        "declared_role": "transitive",
+        "license_spdx": null,
+        "license_status": "unverified",
+        "lock_sha256": null,
+        "locked_version": "0.0.0",
+        "name": "flutter_driver",
+        "source": "flutter_sdk"
+      },
+      {
+        "artifact_inclusion": "unverified",
+        "declared_role": "direct dev",
+        "license_spdx": null,
+        "license_status": "unverified",
+        "lock_sha256": "3105dc8492f6183fb076ccf1f351ac3d60564bff92e20bfc4af9cc1651f4e7e1",
+        "locked_version": "6.0.0",
+        "name": "flutter_lints",
+        "source": "pub.dev"
+      },
+      {
+        "artifact_inclusion": "unverified",
+        "declared_role": "transitive",
+        "license_spdx": null,
+        "license_status": "unverified",
+        "lock_sha256": null,
+        "locked_version": "0.0.0",
+        "name": "flutter_localizations",
+        "source": "flutter_sdk"
+      },
+      {
+        "artifact_inclusion": "unverified",
+        "declared_role": "direct dev",
+        "license_spdx": null,
+        "license_status": "unverified",
+        "lock_sha256": null,
+        "locked_version": "0.0.0",
+        "name": "flutter_test",
+        "source": "flutter_sdk"
+      },
+      {
+        "artifact_inclusion": "unverified",
+        "declared_role": "transitive",
+        "license_spdx": null,
+        "license_status": "unverified",
+        "lock_sha256": null,
+        "locked_version": "0.0.0",
+        "name": "fuchsia_remote_debug_protocol",
+        "source": "flutter_sdk"
+      },
+      {
+        "artifact_inclusion": "unverified",
+        "declared_role": "direct dev",
+        "license_spdx": null,
+        "license_status": "unverified",
+        "lock_sha256": null,
+        "locked_version": "0.0.0",
+        "name": "integration_test",
+        "source": "flutter_sdk"
+      },
+      {
+        "artifact_inclusion": "unverified",
+        "declared_role": "transitive",
+        "license_spdx": null,
+        "license_status": "unverified",
+        "lock_sha256": "1ca20c894b1717686a2319b8548763d812bc0aabdac580420a44c5178c57a867",
+        "locked_version": "0.20.3",
+        "name": "intl",
+        "source": "pub.dev"
+      },
+      {
+        "artifact_inclusion": "unverified",
+        "declared_role": "transitive",
+        "license_spdx": null,
+        "license_status": "unverified",
+        "lock_sha256": "33e2e26bdd85a0112ec15400c8cbffea70d0f9c3407491f672a2fad47915e2de",
+        "locked_version": "11.0.2",
+        "name": "leak_tracker",
+        "source": "pub.dev"
+      },
+      {
+        "artifact_inclusion": "unverified",
+        "declared_role": "transitive",
+        "license_spdx": null,
+        "license_status": "unverified",
+        "lock_sha256": "1dbc140bb5a23c75ea9c4811222756104fbcd1a27173f0c34ca01e16bea473c1",
+        "locked_version": "3.0.10",
+        "name": "leak_tracker_flutter_testing",
+        "source": "pub.dev"
+      },
+      {
+        "artifact_inclusion": "unverified",
+        "declared_role": "transitive",
+        "license_spdx": null,
+        "license_status": "unverified",
+        "lock_sha256": "8d5a2d49f4a66b49744b23b018848400d23e54caf9463f4eb20df3eb8acb2eb1",
+        "locked_version": "3.0.2",
+        "name": "leak_tracker_testing",
+        "source": "pub.dev"
+      },
+      {
+        "artifact_inclusion": "unverified",
+        "declared_role": "transitive",
+        "license_spdx": null,
+        "license_status": "unverified",
+        "lock_sha256": "12f842a479589fea194fe5c5a3095abc7be0c1f2ddfa9a0e76aed1dbd26a87df",
+        "locked_version": "6.1.0",
+        "name": "lints",
+        "source": "pub.dev"
+      },
+      {
+        "artifact_inclusion": "unverified",
+        "declared_role": "transitive",
+        "license_spdx": null,
+        "license_status": "unverified",
+        "lock_sha256": "47501a08016a43fcad79252439d723f50f14f88fa7bfd8a177e0a417e5c9e1f2",
+        "locked_version": "1.0.1",
+        "name": "listen",
+        "source": "pub.dev"
+      },
+      {
+        "artifact_inclusion": "unverified",
+        "declared_role": "transitive",
+        "license_spdx": null,
+        "license_status": "unverified",
+        "lock_sha256": "31bd099b47c10cd1aeb55146a2d46ce0277630ecef3f7dae54ad7873f36696cd",
+        "locked_version": "0.12.20",
+        "name": "matcher",
+        "source": "pub.dev"
+      },
+      {
+        "artifact_inclusion": "unverified",
+        "declared_role": "transitive",
+        "license_spdx": null,
+        "license_status": "unverified",
+        "lock_sha256": "9c337007e82b1889149c82ed242ed1cb24a66044e30979c44912381e9be4c48b",
+        "locked_version": "0.13.0",
+        "name": "material_color_utilities",
+        "source": "pub.dev"
+      },
+      {
+        "artifact_inclusion": "unverified",
+        "declared_role": "direct main",
+        "license_spdx": null,
+        "license_status": "unverified",
+        "lock_sha256": "78e38fa3f51c5210da9f4880a5ced6104286d03bec9852bc36339f204e80c626",
+        "locked_version": "1.14.0",
+        "name": "material_ui",
+        "source": "pub.dev"
+      },
+      {
+        "artifact_inclusion": "unverified",
+        "declared_role": "transitive",
+        "license_spdx": null,
+        "license_status": "unverified",
+        "lock_sha256": "307249ce4ff29d58a18e97f6345f539382eb9c9c29ecda628900f31de0443dd9",
+        "locked_version": "1.19.0",
+        "name": "meta",
+        "source": "pub.dev"
+      },
+      {
+        "artifact_inclusion": "unverified",
+        "declared_role": "transitive",
+        "license_spdx": null,
+        "license_status": "unverified",
+        "lock_sha256": "75cca69d1490965be98c73ceaea117e8a04dd21217b37b292c9ddbec0d955bc5",
+        "locked_version": "1.9.1",
+        "name": "path",
+        "source": "pub.dev"
+      },
+      {
+        "artifact_inclusion": "unverified",
+        "declared_role": "transitive",
+        "license_spdx": null,
+        "license_status": "unverified",
+        "lock_sha256": "a36d119c13416516a7b5913fbe8af8531e11633d784c550b2125f76c758524ec",
+        "locked_version": "3.2.0",
+        "name": "platform",
+        "source": "pub.dev"
+      },
+      {
+        "artifact_inclusion": "unverified",
+        "declared_role": "transitive",
+        "license_spdx": null,
+        "license_status": "unverified",
+        "lock_sha256": "4242ba3508d37e01808bdf71ad1d5bb93a8d671bf2e7450e6b1b353fb0808891",
+        "locked_version": "5.0.6",
+        "name": "process",
+        "source": "pub.dev"
+      },
+      {
+        "artifact_inclusion": "unverified",
+        "declared_role": "transitive",
+        "license_spdx": null,
+        "license_status": "unverified",
+        "lock_sha256": null,
+        "locked_version": "0.0.0",
+        "name": "sky_engine",
+        "source": "flutter_sdk"
+      },
+      {
+        "artifact_inclusion": "unverified",
+        "declared_role": "transitive",
+        "license_spdx": null,
+        "license_status": "unverified",
+        "lock_sha256": "56a02f1f4cd1a2d96303c0144c93bd6d909eea6bee6bf5a0e0b685edbd4c47ab",
+        "locked_version": "1.10.2",
+        "name": "source_span",
+        "source": "pub.dev"
+      },
+      {
+        "artifact_inclusion": "unverified",
+        "declared_role": "transitive",
+        "license_spdx": null,
+        "license_status": "unverified",
+        "lock_sha256": "277654b3034d17ac6f9f1cb5595db011b1d5d41e8806866db28e0abaa101c490",
+        "locked_version": "1.12.2",
+        "name": "stack_trace",
+        "source": "pub.dev"
+      },
+      {
+        "artifact_inclusion": "unverified",
+        "declared_role": "transitive",
+        "license_spdx": null,
+        "license_status": "unverified",
+        "lock_sha256": "969e04c80b8bcdf826f8f16579c7b14d780458bd97f56d107d3950fdbeef059d",
+        "locked_version": "2.1.4",
+        "name": "stream_channel",
+        "source": "pub.dev"
+      },
+      {
+        "artifact_inclusion": "unverified",
+        "declared_role": "transitive",
+        "license_spdx": null,
+        "license_status": "unverified",
+        "lock_sha256": "921cd31725b72fe181906c6a94d987c78e3b98c2e205b397ea399d4054872b43",
+        "locked_version": "1.4.1",
+        "name": "string_scanner",
+        "source": "pub.dev"
+      },
+      {
+        "artifact_inclusion": "unverified",
+        "declared_role": "transitive",
+        "license_spdx": null,
+        "license_status": "unverified",
+        "lock_sha256": "7f0cd72eca000d2e026bcd6f990b81d0ca06022ef4e32fb257b30d3d1014a961",
+        "locked_version": "0.3.1",
+        "name": "sync_http",
+        "source": "pub.dev"
+      },
+      {
+        "artifact_inclusion": "unverified",
+        "declared_role": "transitive",
+        "license_spdx": null,
+        "license_status": "unverified",
+        "lock_sha256": "7f554798625ea768a7518313e58f83891c7f5024f88e46e7182a4558850a4b8e",
+        "locked_version": "1.2.2",
+        "name": "term_glyph",
+        "source": "pub.dev"
+      },
+      {
+        "artifact_inclusion": "unverified",
+        "declared_role": "transitive",
+        "license_spdx": null,
+        "license_status": "unverified",
+        "lock_sha256": "0a10344e901e5b2e63819567951cb6a06673ed6b84f40462188ff5a0c41f371f",
+        "locked_version": "0.7.14",
+        "name": "test_api",
+        "source": "pub.dev"
+      },
+      {
+        "artifact_inclusion": "unverified",
+        "declared_role": "transitive",
+        "license_spdx": null,
+        "license_status": "unverified",
+        "lock_sha256": "92b9910f66ed1057fd4da7b040ae7c74cafacf885bdc81be496928d5049b032d",
+        "locked_version": "2.4.3",
+        "name": "vector_math",
+        "source": "pub.dev"
+      },
+      {
+        "artifact_inclusion": "unverified",
+        "declared_role": "transitive",
+        "license_spdx": null,
+        "license_status": "unverified",
+        "lock_sha256": "89b11d62e1040ee681af3b4f1c97a803ecbf010c6e8b9c5896ee5b08c3bf7b78",
+        "locked_version": "15.4.0",
+        "name": "vm_service",
+        "source": "pub.dev"
+      },
+      {
+        "artifact_inclusion": "unverified",
+        "declared_role": "transitive",
+        "license_spdx": null,
+        "license_status": "unverified",
+        "lock_sha256": "e119e82ac4795c7925103b7cf3768191f33941b99e7ccffbd6c645201d9f606b",
+        "locked_version": "1.1.2",
+        "name": "web",
+        "source": "pub.dev"
+      },
+      {
+        "artifact_inclusion": "unverified",
+        "declared_role": "transitive",
+        "license_spdx": null,
+        "license_status": "unverified",
+        "lock_sha256": "28b82ec894fed45dd71c23ba62d1af973ed97dd59a4f5790a4d38b0b13e5657e",
+        "locked_version": "3.2.0",
+        "name": "webdriver",
+        "source": "pub.dev"
+      }
+    ],
+    "sdk_constraints": {
+      "dart": ">=3.14.0 <4.0.0",
+      "flutter": ">=3.47.0"
+    }
+  },
+  "format": "axis-source-dependency-inventory-v1",
+  "input_sha256": {
+    "LICENSE": "1e78b209ee8d149dac6dab028eac4f5b0220bc42fbfefd5fb04c59fe239977e7",
+    "THIRD_PARTY_NOTICES.md": "4890362367adf64b7fe1f8209aa99dc5fdf97c4d5b0f5f07eb6300ba2571fa3f",
+    "apps/axis_client/assets/licenses/ORCA-MIT.txt": "ff1b611f80580d49f4b97e93a97b24eb050b0671b26b8afe16341fab699112f3",
+    "apps/axis_client/pubspec.lock": "50681737de9d4c846a09746c5466390da56ccc6276aa7bb45b3e9341989b9285",
+    "docs/RELEASE-COMPLIANCE-TODO.md": "0821a3d2049020ab8941831cab17fe635808566dfcb08467ef2841292b12bb9b",
+    "docs/RELEASE-PROCESS.md": "d643e92934c43200b3c112f552ba17fc6e6d2a9703705c24dc14dab266a45d1c",
+    "services/host/package.json": "897844536ac2ff77f2aa7ec259343f1d57cd65464820bc2d4d3f9b5295b8971a"
+  },
+  "node_host": {
+    "declared_npm_dependencies": [],
+    "node_engine_constraint": ">=24.0.0",
+    "runtime_inclusion": "unverified",
+    "version": "0.0.132"
+  },
+  "node_runtime_candidate_evidence": "docs/RELEASE-PROCESS.md",
+  "notice_evidence": {
+    "axis_license_declared": "MIT",
+    "evidence_status": "repository_declarations_not_legal_approval",
+    "orca_notice_declared": "MIT"
+  },
+  "release_ready": false,
+  "scope": "source_declarations_only"
+}
