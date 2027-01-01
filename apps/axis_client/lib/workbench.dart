@@ -228,7 +228,16 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
   Timer? _firstUseWindow;
   WorkspaceLayout? _resizeStart;
   bool get leftOpen => _layout.leftOpen && !_focusMode;
-  bool get rightOpen => _layout.rightOpen && !_focusMode;
+  // An explicitly opened compact review belongs to the active workspace view,
+  // not the persisted wide-window visibility preference. When the window grows,
+  // carry that review into the right inspector and keep the chat available.
+  bool get _compactReviewIntent => widget.integratedMacChrome && tab == 2;
+  bool get rightOpen =>
+      (_layout.rightOpen || _compactReviewIntent) && !_focusMode;
+  WorkspaceLayout _presentationLayout(WorkspaceLayout base) =>
+      _compactReviewIntent && !base.rightOpen
+      ? base.copyWith(rightOpen: true)
+      : base;
 
   bool get _mayAdaptFirstUse =>
       widget.integratedMacChrome &&
@@ -425,6 +434,9 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
       _changeWorkspaceLayout(
         _layout.copyWith(rightOpen: !rightOpen),
         exitFocus: _focusMode,
+        // Closing a review carried from a compact window also dismisses its
+        // transient intent. Later shrinking must not resurrect a closed view.
+        nextTab: _compactReviewIntent ? 1 : null,
       );
     } else {
       if (_focusMode) {
@@ -482,7 +494,8 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
     double viewportWidth, {
     bool save = false,
   }) {
-    final geometry = _layout.resolve(viewportWidth, focus: _focusMode);
+    final geometry = _presentationLayout(_layout)
+        .resolve(viewportWidth, focus: _focusMode);
     final next = _layout.resize(pane, delta, geometry);
     if (next == _layout) return;
     if (save) {
@@ -706,7 +719,13 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
     ]) {
       unawaited(
         Future<void>.delayed(delay, () {
-          if (mounted && selected == session && tab != 2) followLatest();
+          if (mounted &&
+              selected == session &&
+              (tab != 2 ||
+                  (widget.integratedMacChrome &&
+                      _settingsWidth >= WorkspaceLayout.wideBreakpoint))) {
+            followLatest();
+          }
         }),
       );
     }
@@ -3664,7 +3683,8 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
     double? projectedWidth(double delta) {
       final next = _layout.resize(pane, delta, geometry);
       if (next == _layout) return null;
-      final resolved = next.resolve(geometry.viewportWidth, focus: _focusMode);
+      final resolved = _presentationLayout(next)
+          .resolve(geometry.viewportWidth, focus: _focusMode);
       return projects ? resolved.leftWidth : resolved.rightWidth;
     }
 
@@ -3909,7 +3929,8 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
                 }
               });
             }
-            final geometry = _layout.resolve(c.maxWidth, focus: _focusMode);
+            final geometry = _presentationLayout(_layout)
+                .resolve(c.maxWidth, focus: _focusMode);
             final noKeyboard = MediaQuery.viewInsetsOf(context).bottom == 0;
             final desktopUtilities =
                 geometry.desktop || widget.integratedMacChrome;

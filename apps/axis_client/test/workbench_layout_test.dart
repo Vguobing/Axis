@@ -238,6 +238,130 @@ void main() {
     },
   );
   testWidgets(
+    'Mac compact review carries into wide inspector with saved sidebar closed, then explicitly closes',
+    (tester) async {
+      final saved = WorkspaceLayout(
+        leftWidth: 260,
+        rightWidth: 315,
+        rightOpen: false,
+      );
+      final store = MemoryLayoutStore(value: saved);
+      await fixture(
+        tester,
+        const Size(900, 850),
+        integratedMacChrome: true,
+        layoutStore: store,
+        messages: history(),
+      );
+      final approval = find.byKey(
+        const ValueKey('axis-workspace-approval-toggle'),
+      );
+      await tester.enterText(composerFinder, '跨面板保留草稿');
+      await tester.pumpAndSettle();
+      await tester.tap(approval);
+      await tester.pumpAndSettle();
+      expect(approvalsPane, findsOneWidget);
+      expect(approvalsDivider, findsNothing);
+      expect(composerFinder, findsNothing);
+
+      tester.view.physicalSize = const Size(1400, 850);
+      await tester.pumpAndSettle();
+      expect(approvalsPane, findsOneWidget);
+      expect(approvalsDivider, findsOneWidget);
+      expect(width(tester, approvalsPane), 315);
+      expect(width(tester, projectsPane), 260);
+      expect(
+        tester.widget<TextField>(composerFinder).controller!.text,
+        '跨面板保留草稿',
+      );
+      expect(store.saves, isEmpty);
+      expect(store.value, saved);
+
+      // Transient inspector also has a real resizable divider, without granting
+      // it a persisted open flag just because it happened to be visible.
+      await tester.drag(approvalsDivider, const Offset(-70, 0));
+      await tester.pumpAndSettle();
+      expect(width(tester, approvalsPane), greaterThan(315));
+      expect(store.value!.rightOpen, isFalse);
+      final preferredWidth = store.value!.rightWidth;
+      final saveCount = store.saves.length;
+      tester.view.physicalSize = const Size(760, 700);
+      await tester.pumpAndSettle();
+      expect(approvalsPane, findsOneWidget);
+      expect(composerFinder, findsNothing);
+      tester.view.physicalSize = const Size(1400, 850);
+      await tester.pumpAndSettle();
+      expect(width(tester, approvalsPane), preferredWidth);
+      expect(store.saves.length, saveCount);
+
+      await tester.tap(approval);
+      await tester.pumpAndSettle();
+      expect(approvalsPane, findsNothing);
+      expect(store.saves.length, saveCount);
+      tester.view.physicalSize = const Size(900, 850);
+      await tester.pumpAndSettle();
+      expect(approvalsPane, findsNothing);
+      expect(
+        tester.widget<TextField>(composerFinder).controller!.text,
+        '跨面板保留草稿',
+      );
+      tester.view.physicalSize = const Size(1400, 850);
+      await tester.pumpAndSettle();
+      expect(approvalsPane, findsNothing);
+      expect(store.value!.rightOpen, isFalse);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'Mac saved-open inspector closes both wide pane and prior compact review intent',
+    (tester) async {
+      final store = MemoryLayoutStore(value: WorkspaceLayout(rightOpen: true));
+      await fixture(
+        tester,
+        const Size(900, 850),
+        integratedMacChrome: true,
+        layoutStore: store,
+      );
+      final approval = find.byKey(
+        const ValueKey('axis-workspace-approval-toggle'),
+      );
+      await tester.tap(approval);
+      await tester.pumpAndSettle();
+      tester.view.physicalSize = const Size(1250, 850);
+      await tester.pumpAndSettle();
+      expect(approvalsPane, findsOneWidget);
+      expect(store.saves, isEmpty);
+      // Focus mode hides a carried review transiently, then restores it; no
+      // saved sidebar preference is changed until explicit keyboard dismissal.
+      Future<void> layoutKey(LogicalKeyboardKey key) async {
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
+        await tester.sendKeyEvent(key);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+        await tester.pumpAndSettle();
+      }
+
+      await layoutKey(LogicalKeyboardKey.digit3);
+      expect(approvalsPane, findsNothing);
+      expect(store.saves, isEmpty);
+      await layoutKey(LogicalKeyboardKey.digit3);
+      expect(approvalsPane, findsOneWidget);
+      expect(store.saves, isEmpty);
+      await layoutKey(LogicalKeyboardKey.digit2);
+      expect(approvalsPane, findsNothing);
+      expect(store.saves, hasLength(1));
+      expect(store.value!.rightOpen, isFalse);
+      tester.view.physicalSize = const Size(900, 850);
+      await tester.pumpAndSettle();
+      expect(approvalsPane, findsNothing);
+      expect(composerFinder, findsOneWidget);
+      expect(store.saves, hasLength(1));
+    },
+  );
+
+  testWidgets(
     'keyboard resizing and remount restore persisted width/open state',
     (tester) async {
       final store = MemoryLayoutStore();

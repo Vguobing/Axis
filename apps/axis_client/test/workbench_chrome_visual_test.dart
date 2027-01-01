@@ -297,6 +297,48 @@ void main() {
             'draft preserved',
           );
         }
+        if (size.width >= 1050) {
+          final approval = find.byKey(
+            const ValueKey('axis-workspace-approval-toggle'),
+          );
+          final inspector = find.byKey(const ValueKey('axis-approvals-pane'));
+          // Saved wide inspector was open; close it explicitly, then request
+          // review in a compact window and widen without changing preference.
+          await tester.tap(approval);
+          await tester.pumpAndSettle();
+          expect(inspector, findsNothing);
+          tester.view.physicalSize = const Size(900, 720);
+          await tester.pumpAndSettle();
+          await tester.tap(approval);
+          await tester.pumpAndSettle();
+          expect(inspector, findsOneWidget);
+          expect(find.byKey(const ValueKey('composer')), findsNothing);
+          await capture(
+            tester,
+            key,
+            '900-${dark.name}-${english ? 'en' : 'zh'}-review',
+          );
+          tester.view.physicalSize = size;
+          await tester.pumpAndSettle();
+          expect(inspector, findsOneWidget);
+          expect(find.byKey(const ValueKey('composer')), findsOneWidget);
+          await capture(
+            tester,
+            key,
+            '${size.width.toInt()}-${dark.name}-${english ? 'en' : 'zh'}-review-carried',
+          );
+          await tester.tap(approval);
+          await tester.pumpAndSettle();
+          tester.view.physicalSize = const Size(900, 720);
+          await tester.pumpAndSettle();
+          expect(inspector, findsNothing);
+          expect(find.byKey(const ValueKey('composer')), findsOneWidget);
+          await capture(
+            tester,
+            key,
+            '900-${dark.name}-${english ? 'en' : 'zh'}-review-closed',
+          );
+        }
         expect(sends, 0);
         expect(tester.takeException(), isNull);
         await tester.pumpWidget(const SizedBox());
