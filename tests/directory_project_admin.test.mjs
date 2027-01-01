@@ -191,25 +191,46 @@ test('private sidecar rejects unsafe directory, non-private file, and wrong jour
   assert.throws(()=>createDirectoryProjectAdmin({store:f.store,sidecarDir:foreign}),e=>e.code==='directory_registry_unavailable');
 });
 
-test('accepted host stop closes sidecar before pending request body drains; no directory broker dispatch',async t=>{
+test('accepted host stop closes sidecar before pending request body drains; no directory broker dispatch',{timeout:10000},async t=>{
   const f=fixture(t),controller=f.controller(),h=await listen(t,f,controller),p=await h.createProject('synthetic shutdown');
   const selected=f.pathFor('synthetic shutdown directory'),params=f.approved(h.identity,p,selected),data=JSON.stringify(h.proof('register',params));
-  const pending=http.request(h.base+'/api/host/directory-projects/register',{method:'POST',headers:{
+  // Wait for the actual request headers, not a scheduling delay. The handler
+  // has entered body admission but cannot complete until the rest is sent.
+  const started=once(h.server,'request',{signal:AbortSignal.timeout(3000)});
+  const pending=http.request(h.base+'/api/host/directory-projects/register',{method:'POST',signal:AbortSignal.timeout(6000),headers:{
     'content-type':'application/json',authorization:'Bearer '+f.admin,'x-axis-journal-id':h.identity.journalId,
     'content-length':Buffer.byteLength(data)
   }});
   const received=new Promise((resolve,reject)=>{
-    pending.on('error',reject);pending.on('response',r=>{let raw='';r.on('data',c=>raw+=c);r.on('end',()=>resolve({status:r.statusCode,body:JSON.parse(raw)}));});
+    pending.on('error',reject);pending.on('response',r=>{
+      let raw='';r.on('error',reject);r.on('data',c=>raw+=c);r.on('end',()=>{
+        try{resolve({status:r.statusCode,body:JSON.parse(raw)});}catch(error){reject(error);}
+      });
+    });
   });
-  pending.write(data.slice(0,20));
-  await new Promise(r=>setTimeout(r,20));
-  const stopping=await fetch(h.base+'/api/host/stop',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(makeStopProof(f.admin,h.identity))});
-  assert.equal(stopping.status,200);assert.equal((await stopping.json()).accepted,true);
-  assert.equal(controller.supportsStatus,false);assert.equal(controller.supportsRegister,false);
-  assert.ok(!(await h.health()).capabilities.includes('directory-project-status-v1'));
-  pending.end(data.slice(20));
-  assert.ok([403,404].includes((await received).status));
-  assert.equal(f.brokerCalls(),0);
+  // Observe early rejection while awaiting the stop/health responses.
+  received.catch(()=>{});
+  try{
+    pending.write(data.slice(0,20));
+    const [request]=await started;
+    assert.equal(request.url,'/api/host/directory-projects/register');
+    const stopping=await fetch(h.base+'/api/host/stop',{method:'POST',signal:AbortSignal.timeout(3000),headers:{'content-type':'application/json'},body:JSON.stringify(makeStopProof(f.admin,h.identity))});
+    assert.equal(stopping.status,200);assert.equal((await stopping.json()).accepted,true);
+    assert.equal(controller.supportsStatus,false);assert.equal(controller.supportsRegister,false);
+    // The global closing fence deliberately denies even new health requests.
+    const health=await fetch(h.base+'/api/health',{signal:AbortSignal.timeout(3000)});
+    assert.equal(health.status,503);assert.equal((await health.json()).error,'host_stopping');
+    pending.end(data.slice(20));
+    const denied=await received;
+    assert.equal(denied.status,503);assert.equal(denied.body.error,'host_stopping');
+    assert.equal(f.brokerCalls(),0);
+  }finally{
+    // If an assertion fails before end(), never leave server.close waiting
+    // on a partial Content-Length request during test cleanup.
+    pending.destroy();
+  }
+  const closed=once(h.server,'close',{signal:AbortSignal.timeout(3000)});
+  await Promise.all([closed,h.close()]);
   const reopened=f.controller(false),next=await listen(t,f,reopened);
   assert.equal((await next.send('status',next.proof('status',{projectId:p}))).body.state,'unregistered');
 });
