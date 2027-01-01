@@ -11,10 +11,14 @@ import 'workbench_test.dart' show WorkbenchFake;
 // would. No real app container, host credential or user data is touched.
 class MemoryStore implements OutboxStore {
   final Map<String, OutboxEntry> records = {};
-  bool failPut = false;
+  bool failPut = false, failList = false;
   int writes = 0, removals = 0;
   @override
-  Future<List<OutboxEntry>> list() async => records.values.toList();
+  Future<List<OutboxEntry>> list() async {
+    if (failList) throw StateError('Synthetic storage read unavailable');
+    return records.values.toList();
+  }
+
   @override
   Future<void> put(OutboxEntry entry) async {
     writes++;
@@ -46,6 +50,7 @@ class DurableFake extends WorkbenchFake {
   String journal = 'a' * 64;
   String failure = '';
   bool staleDecision = false, failDecisionLookup = false;
+  bool recoveryAvailable = true;
   int decisionCalls = 0;
   @override
   String? get verifiedRuntimeId => '1' * 64;
@@ -59,7 +64,7 @@ class DurableFake extends WorkbenchFake {
       'workbench-v1',
       'host-proof-v1',
       'journal-proof-v1',
-      'request-recovery-v1',
+      if (recoveryAvailable) 'request-recovery-v1',
     ],
   };
   @override
@@ -171,12 +176,14 @@ Future<void> open(
   WidgetTester tester,
   DurableFake fake, {
   Size size = const Size(1250, 900),
+  bool desktop = false,
 }) async {
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
   await tester.pumpWidget(
     AxisApp(
       apiFactory: (_) => fake,
+      integratedMacChrome: desktop,
       outboxStore: fake.store,
       requireManagedHostProof: true,
       autoLaunchLocalHost: false,
@@ -203,6 +210,110 @@ Future<void> submit(WidgetTester tester, String body) async {
 
 void main() {
   setUp(() {});
+  testWidgets(
+    'desktop unavailable recovery stays visible and compact without claiming records are clear',
+    (tester) async {
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final store = MemoryStore(), fake = DurableFake(store);
+      fake.recoveryAvailable = false;
+      await open(tester, fake, desktop: true, size: const Size(1250, 820));
+      final panel = find.byType(OutboxRecoveryPanel);
+      final refresh = find.byKey(const ValueKey('outbox-refresh'));
+      final notice = find.textContaining('未提供已验证的持久恢复能力');
+      expect(panel, findsOneWidget);
+      expect(notice, findsOneWidget);
+      expect(refresh, findsOneWidget);
+      expect(tester.widget<FilledButton>(send).onPressed, isNull);
+      final statusHeight = tester.getSize(panel).height;
+      expect(statusHeight, lessThan(100));
+      // Log the measured desktop height as an objective visual QA receipt.
+      debugPrint('Desktop recovery-only status height: ${statusHeight}px');
+      expect(find.textContaining('不保存原文或凭据'), findsNothing);
+      await tester.tap(find.byTooltip('查看恢复说明'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('不保存原文或凭据'), findsOneWidget);
+      expect(notice, findsOneWidget);
+      await tester.tap(find.byTooltip('收起恢复说明'));
+      await tester.pumpAndSettle();
+      expect(tester.getSize(panel).height, lessThan(100));
+      await tester.tap(refresh);
+      await tester.pumpAndSettle();
+      expect(notice, findsOneWidget);
+      expect(fake.requestKeys, isEmpty);
+      expect(store.writes, 0);
+      expect(store.removals, 0);
+      await close(tester);
+    },
+  );
+
+  testWidgets(
+    'desktop storage-read failure remains blocked until explicit refresh succeeds',
+    (tester) async {
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final store = MemoryStore(), fake = DurableFake(store);
+      store.failList = true;
+      await open(tester, fake, desktop: true);
+      final panel = find.byType(OutboxRecoveryPanel);
+      expect(find.textContaining('本机恢复记录无法安全读取'), findsOneWidget);
+      expect(tester.widget<FilledButton>(send).onPressed, isNull);
+      expect(tester.getSize(panel).height, lessThan(100));
+      // A failed refresh must not clear the visible warning or unlock writes.
+      await tester.tap(find.byKey(const ValueKey('outbox-refresh')));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('本机恢复记录无法安全读取'), findsOneWidget);
+      expect(tester.widget<FilledButton>(send).onPressed, isNull);
+      store.failList = false;
+      await tester.tap(find.byKey(const ValueKey('outbox-refresh')));
+      await tester.pumpAndSettle();
+      expect(panel, findsNothing);
+      await tester.enterText(composer, 'synthetic draft');
+      await tester.pump();
+      expect(tester.widget<FilledButton>(send).onPressed, isNotNull);
+      expect(fake.requestKeys, isEmpty);
+      expect(store.writes, 0);
+      expect(store.removals, 0);
+      await close(tester);
+    },
+  );
+
+  testWidgets(
+    'desktop restored request still presents the full verified retry surface',
+    (tester) async {
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final store = MemoryStore(), fake = DurableFake(store);
+      final entry = OutboxEntry(
+        scope: OutboxScope(
+          runtimeId: fake.verifiedRuntimeId!,
+          journalId: fake.verifiedJournalId!,
+        ),
+        kind: OutboxKind.message,
+        target: 'session1',
+        digest: outboxPayloadDigest('synthetic original'),
+        requestId: 'a' * 48,
+        createdAt: 1,
+      );
+      store.records[entry.requestId] = entry;
+      await open(tester, fake, desktop: true);
+      final panel = find.byType(OutboxRecoveryPanel);
+      final retry = find.byKey(ValueKey('outbox-retry-${entry.requestId}'));
+      expect(tester.getSize(panel).height, greaterThan(100));
+      expect(find.textContaining('不保存原文或凭据'), findsOneWidget);
+      expect(find.byTooltip('查看恢复说明'), findsNothing);
+      expect(tester.widget<FilledButton>(send).onPressed, isNull);
+      final scroll = find
+          .descendant(of: panel, matching: find.byType(Scrollable))
+          .first;
+      await tester.scrollUntilVisible(retry, 90, scrollable: scroll);
+      expect(tester.widget<OutlinedButton>(retry).onPressed, isNotNull);
+      expect(fake.requestKeys, isEmpty);
+      expect(store.records[entry.requestId], entry);
+      await close(tester);
+    },
+  );
+
   testWidgets('fails closed before network mutation when durable write fails', (
     tester,
   ) async {
@@ -302,7 +413,12 @@ void main() {
     final lookups = fake.lookedUp.length;
     await close(tester);
     fake.journal = 'b' * 64;
-    await open(tester, fake);
+    await open(tester, fake, desktop: true);
+    expect(find.textContaining('有其他已绑定主机的恢复记录'), findsOneWidget);
+    expect(
+      tester.getSize(find.byType(OutboxRecoveryPanel)).height,
+      lessThan(100),
+    );
     expect(fake.lookedUp.length, lookups);
     expect(store.records[saved.requestId], saved);
     expect(find.text('核对并重试'), findsNothing);

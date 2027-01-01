@@ -18,10 +18,14 @@ class OutboxRecoveryPanel extends StatefulWidget {
     this.scope,
     this.retryableRequestIds = const {},
     this.notice = '',
+    this.compactWhenEmpty = false,
   });
 
   final List<OutboxEntry> entries;
   final bool english, busy;
+  // Desktop status stays visible without allocating the restored-request
+  // surface when no current-journal restored rows can be presented.
+  final bool compactWhenEmpty;
   final OutboxScope? scope;
   final Set<String> retryableRequestIds;
   final String notice;
@@ -35,6 +39,33 @@ class OutboxRecoveryPanel extends StatefulWidget {
 class _OutboxRecoveryPanelState extends State<OutboxRecoveryPanel> {
   bool _working = false;
   bool _retryError = false;
+  bool _detailsExpanded = false;
+  final _compactTextScroll = ScrollController();
+
+  @override
+  void dispose() {
+    _compactTextScroll.dispose();
+    super.dispose();
+  }
+
+  @override
+  void didUpdateWidget(covariant OutboxRecoveryPanel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.entries.isNotEmpty || !widget.compactWhenEmpty) {
+      _detailsExpanded = false;
+    }
+    if (oldWidget.notice != widget.notice && _compactTextScroll.hasClients) {
+      // A newly reported failure must not land below a user's old scroll.
+      final currentNotice = widget.notice;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted &&
+            widget.notice == currentNotice &&
+            _compactTextScroll.hasClients) {
+          _compactTextScroll.jumpTo(0);
+        }
+      });
+    }
+  }
 
   String tr(String zh, String en) => widget.english ? en : zh;
   ColorScheme get colors => Theme.of(context).colorScheme;
@@ -158,8 +189,166 @@ class _OutboxRecoveryPanelState extends State<OutboxRecoveryPanel> {
     );
   }
 
-  @override
-  Widget build(BuildContext context) => Center(
+  Widget _explanation() => Text(
+    tr(
+      '只保存请求的绑定与校验摘要，不保存原文或凭据。请先刷新核实主机记录；只有确认原请求后才能使用同一请求编号重试，绝不会自动重发或丢弃未知请求。',
+      'Only request metadata and a verification digest were retained, never original text or credentials. Refresh to check the host record. Retry requires your confirmation and reuses the same request ID. Unknown requests are never replayed or discarded automatically.',
+    ),
+    style: type.bodyMedium?.copyWith(
+      height: 1.5,
+      color: colors.onSurfaceVariant,
+    ),
+  );
+
+  String get _retryErrorText => tr(
+    '未能确认请求结果。记录仍保留，请刷新核实。',
+    'Could not confirm the request. Its record is retained; refresh to verify.',
+  );
+
+  Widget _refresh({bool shortLabel = false}) {
+    final label = tr('刷新主机记录', 'Refresh host record');
+    final button = FilledButton.icon(
+      key: const ValueKey('outbox-refresh'),
+      onPressed: widget.busy || _working ? null : widget.onRefresh,
+      icon: const Icon(Icons.sync, size: 18),
+      label: Text(shortLabel ? tr('刷新', 'Refresh') : label),
+    );
+    return shortLabel ? Tooltip(message: label, child: button) : button;
+  }
+
+  // A missing row does not mean that the durable store is empty or verified.
+  // Always surface the supplied warning (including storage errors) and refresh
+  // action. Only the explanatory boilerplate is initially collapsed.
+  Widget _compactStatus() => DecoratedBox(
+    decoration: BoxDecoration(
+      color: colors.surfaceContainerLow,
+      border: Border(bottom: BorderSide(color: colors.outlineVariant)),
+    ),
+    child: Center(
+      heightFactor: 1,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 1120),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+          child: LayoutBuilder(
+            builder: (context, limits) {
+              final status = Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(Icons.pending_actions, size: 20, color: colors.primary),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      [
+                        if (widget.notice.isNotEmpty) widget.notice,
+                        if (_retryError) _retryErrorText,
+                        if (widget.notice.isEmpty && !_retryError)
+                          tr(
+                            '恢复状态尚待核实，请刷新主机记录。',
+                            'Recovery status is not verified; refresh the host record.',
+                          ),
+                      ].join('\n'),
+                      style: type.bodySmall?.copyWith(
+                        color: widget.notice.isNotEmpty || _retryError
+                            ? colors.error
+                            : colors.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                ],
+              );
+              final details = IconButton(
+                tooltip: _detailsExpanded
+                    ? tr('收起恢复说明', 'Collapse recovery details')
+                    : tr('查看恢复说明', 'Show recovery details'),
+                onPressed: () =>
+                    setState(() => _detailsExpanded = !_detailsExpanded),
+                icon: Icon(
+                  _detailsExpanded ? Icons.expand_less : Icons.info_outline,
+                  size: 20,
+                ),
+              );
+              final explanation = [
+                if (_detailsExpanded) ...[
+                  const SizedBox(height: 8),
+                  _explanation(),
+                ],
+              ];
+              if (limits.maxWidth >= 620) {
+                return SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(child: status),
+                          const SizedBox(width: 8),
+                          details,
+                          _refresh(),
+                        ],
+                      ),
+                      ...explanation,
+                    ],
+                  ),
+                );
+              }
+              final text = Scrollbar(
+                controller: _compactTextScroll,
+                thumbVisibility: true,
+                child: SingleChildScrollView(
+                  controller: _compactTextScroll,
+                  primary: false,
+                  child: Padding(
+                    // Leave a narrow gutter so the thumb cannot cover text.
+                    padding: const EdgeInsets.only(right: 8),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [status, ...explanation],
+                    ),
+                  ),
+                ),
+              );
+              final actions = Wrap(
+                alignment: WrapAlignment.end,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  details,
+                  _refresh(shortLabel: limits.maxWidth < 400),
+                ],
+              );
+              // At narrow widths keep the safety actions anchored even if
+              // long translations/large text require the message to scroll.
+              // For extremely short windows or extreme type scaling, allow
+              // the entire status section to scroll without an overflow.
+              final actionRoom =
+                  MediaQuery.textScalerOf(context).scale(72) + 48;
+              if (limits.maxHeight >= actionRoom) {
+                return Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Flexible(child: text),
+                    actions,
+                  ],
+                );
+              }
+              return SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [status, ...explanation, actions],
+                ),
+              );
+            },
+          ),
+        ),
+      ),
+    ),
+  );
+
+  Widget _fullRecovery() => Center(
     child: ConstrainedBox(
       constraints: const BoxConstraints(maxWidth: 680),
       child: ListView(
@@ -180,16 +369,7 @@ class _OutboxRecoveryPanelState extends State<OutboxRecoveryPanel> {
             ],
           ),
           const SizedBox(height: 10),
-          Text(
-            tr(
-              '只保存请求的绑定与校验摘要，不保存原文或凭据。请先刷新核实主机记录；只有确认原请求后才能使用同一请求编号重试，绝不会自动重发或丢弃未知请求。',
-              'Only request metadata and a verification digest were retained, never original text or credentials. Refresh to check the host record. Retry requires your confirmation and reuses the same request ID. Unknown requests are never replayed or discarded automatically.',
-            ),
-            style: type.bodyMedium?.copyWith(
-              height: 1.5,
-              color: colors.onSurfaceVariant,
-            ),
-          ),
+          _explanation(),
           const SizedBox(height: 12),
           if (widget.notice.isNotEmpty)
             Padding(
@@ -203,10 +383,7 @@ class _OutboxRecoveryPanelState extends State<OutboxRecoveryPanel> {
             Padding(
               padding: const EdgeInsets.only(bottom: 10),
               child: Text(
-                tr(
-                  '未能确认请求结果。记录仍保留，请刷新核实。',
-                  'Could not confirm the request. Its record is retained; refresh to verify.',
-                ),
+                _retryErrorText,
                 style: type.bodySmall?.copyWith(color: colors.error),
               ),
             ),
@@ -221,15 +398,7 @@ class _OutboxRecoveryPanelState extends State<OutboxRecoveryPanel> {
                 style: type.bodySmall?.copyWith(color: colors.error),
               ),
             ),
-          Align(
-            alignment: Alignment.centerLeft,
-            child: FilledButton.icon(
-              key: const ValueKey('outbox-refresh'),
-              onPressed: widget.busy || _working ? null : widget.onRefresh,
-              icon: const Icon(Icons.sync, size: 18),
-              label: Text(tr('刷新主机记录', 'Refresh host record')),
-            ),
-          ),
+          Align(alignment: Alignment.centerLeft, child: _refresh()),
           const SizedBox(height: 16),
           for (final entry in widget.entries) ...[
             _entryTile(entry),
@@ -239,6 +408,12 @@ class _OutboxRecoveryPanelState extends State<OutboxRecoveryPanel> {
       ),
     ),
   );
+
+  @override
+  Widget build(BuildContext context) =>
+      widget.compactWhenEmpty && widget.entries.isEmpty
+      ? _compactStatus()
+      : _fullRecovery();
 }
 
 String _kindLabel(OutboxKind kind, bool english) => switch (kind) {

@@ -3078,6 +3078,7 @@ class _AxisHomeState extends State<AxisHome> {
                           ),
                           child: OutboxRecoveryPanel(
                             entries: outbox.restored,
+                            compactWhenEmpty: widget.integratedMacChrome,
                             english: widget.english,
                             busy: busy,
                             scope: outbox.scope,
