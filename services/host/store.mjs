@@ -4,7 +4,7 @@ import { openSync, closeSync, fsyncSync } from 'node:fs';
 import { WorkbenchStore } from './workbench.mjs';
 import { runtimeIdentity } from './lifecycle.mjs';
 import { validateRemoteEndpoint } from './remote_pairing.mjs';
-import { assertRemoteIdentitySchemaVersion } from './remote_device_identity_registry.mjs';
+import { assertRemoteIdentitySchemaVersion, REMOTE_RENEWAL_FIXTURE_VERSION } from './remote_device_identity_registry.mjs';
 
 export class Fault extends Error {
   constructor(status, code, message) { super(message); this.status=status; this.code=code; }
@@ -35,7 +35,7 @@ function preJournalBackup(db,path){
   try{fsyncSync(fd);}finally{closeSync(fd);}
 }
 export class AxisStore {
-  constructor(path,adminToken,{clock=now,allowInferencePublicationFixture=false}={}){
+  constructor(path,adminToken,{clock=now,allowInferencePublicationFixture=false,allowRemoteCredentialRenewalFixture=false}={}){
     if(typeof adminToken!=='string'||adminToken.length<32)throw Error('admin token too short');
     this.adminHash=hash(adminToken);this.clock=clock;
     Object.defineProperty(this,'runtimeId',{value:runtimeIdentity(adminToken),enumerable:true});
@@ -44,8 +44,11 @@ export class AxisStore {
     this.db.exec('PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=2000;');
     const version=this.db.prepare('PRAGMA user_version').get().user_version;
     const inferenceFixture=version===4&&allowInferencePublicationFixture===true;
+    const renewalFixture=allowRemoteCredentialRenewalFixture===true;
+    if(typeof allowRemoteCredentialRenewalFixture!=='boolean'||(renewalFixture&&(inferenceFixture||![0,1,2,3,REMOTE_RENEWAL_FIXTURE_VERSION].includes(version))))throw Error('Invalid remote renewal fixture');
+    Object.defineProperty(this,'remoteCredentialRenewalFixture',{value:renewalFixture});
     if(allowInferencePublicationFixture!==false&&!inferenceFixture)throw Error('Invalid inference publication fixture');
-    if(![0,1,2,3].includes(version)&&!inferenceFixture)throw Error('Unsupported database version');
+    if(![0,1,2,3].includes(version)&&!inferenceFixture&&!(renewalFixture&&version===REMOTE_RENEWAL_FIXTURE_VERSION))throw Error('Unsupported database version');
     if(inferenceFixture){
       // Only the isolated disposable fixture factory requests this option.
       // Ordinary host startup and older versions refuse v4; never migrate
@@ -64,7 +67,7 @@ export class AxisStore {
     let journalId;
     if(metadata){
       // A damaged prior identity is not a fresh journal. Never overwrite it.
-      if((![2,3].includes(version)&&!inferenceFixture)||metadata.type!=='table')throw Error('Invalid journal metadata');
+      if((![2,3].includes(version)&&!inferenceFixture&&!(renewalFixture&&version===REMOTE_RENEWAL_FIXTURE_VERSION))||metadata.type!=='table')throw Error('Invalid journal metadata');
       journalId=this.db.prepare("SELECT value FROM axis_metadata WHERE key='journal_id'").get()?.value;
       if(!validJournal(journalId))throw Error('Invalid journal identity');
     }else if(version===2){
@@ -134,8 +137,27 @@ export class AxisStore {
     if(!token||typeof token!=='string'||token.length>128)fail(401,'unauthorized','Valid bearer token required');
     const h=hash(token);
     if(h===this.adminHash)return {id:'host-admin',name:'Host admin',role:'admin'};
-    const d=this.db.prepare('SELECT * FROM devices WHERE token_hash=?').get(h);
-    if(!d||d.revoked_at!==null||d.expires_at<=this.clock())fail(401,'unauthorized','Device expired, revoked or unknown');
+    let d,at;
+    if(remoteScope!==null&&(this.remoteCredentialRenewalFixture===true||this.db.prepare('PRAGMA user_version').get().user_version===REMOTE_RENEWAL_FIXTURE_VERSION)){
+      // Standalone auth must persist observations before any expired-bearer
+      // rejection too. No outer transaction may roll this fence back.
+      try{
+        assertRemoteIdentitySchemaVersion(this.db);
+        if(this.db.prepare('PRAGMA user_version').get().user_version===REMOTE_RENEWAL_FIXTURE_VERSION){
+          if(this.remoteCredentialRenewalFixture!==true||this.db.isTransaction)throw Error();
+          ({d,at}=this.transaction(()=>{
+            assertRemoteIdentitySchemaVersion(this.db);
+            const t=this.clock(),high=Number(this.db.prepare("SELECT value FROM axis_metadata WHERE key='remote_credential_renewal_clock_v1'").get().value);
+            const latest=this.db.prepare('SELECT coalesce(max(credential_issued_at),0) n FROM axis_remote_device_identity_v2').get().n;
+            if(!Number.isSafeInteger(t)||t<high||t<latest||t>Number.MAX_SAFE_INTEGER-86_400_000)throw Error();
+            if(this.db.prepare("UPDATE axis_metadata SET value=? WHERE key='remote_credential_renewal_clock_v1'").run(String(t)).changes!==1)throw Error();
+            return {at:t,d:this.db.prepare('SELECT * FROM devices WHERE token_hash=?').get(h)};
+          }));
+        }
+      }catch{fail(401,'unauthorized','Remote authorization unavailable');}
+    }
+    if(at===undefined){d=this.db.prepare('SELECT * FROM devices WHERE token_hash=?').get(h);if(d)at=this.clock();}
+    if(!d||d.revoked_at!==null||d.expires_at<=at)fail(401,'unauthorized','Device expired, revoked or unknown');
     // A persisted enrollment namespace distinguishes remote devices from
     // pre-existing local-only pairings without migrating the v2 schema.
     // Admin bearer can be identified for explicit role denial by remote transport.

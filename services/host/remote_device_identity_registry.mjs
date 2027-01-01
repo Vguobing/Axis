@@ -6,7 +6,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { createHash, createPublicKey, randomBytes, randomUUID, timingSafeEqual, verify } from 'node:crypto';
 import { validateRemoteEndpoint } from './remote_pairing.mjs';
-import { installationFingerprint, enrollmentTranscript } from './remote_device_identity_contract.mjs';
+import { installationFingerprint, enrollmentTranscript, renewalProof, verifyRenewalProof } from './remote_device_identity_contract.mjs';
 
 const TABLE='axis_remote_device_identity_v2', MARKER='remote_device_identity_v2_schema';
 const CREATE=`CREATE TABLE axis_remote_device_identity_v2(
@@ -16,6 +16,35 @@ const CREATE=`CREATE TABLE axis_remote_device_identity_v2(
   credential_issued_at INTEGER NOT NULL CHECK(credential_issued_at>=0),
   generation INTEGER NOT NULL CHECK(generation>=1 AND generation<=9007199254740991)
 ) STRICT`;
+// A distinct, explicit test-only migration barrier; versions 4-9 belong
+// to other fixture ledgers. Ordinary product startup cannot open version 10.
+export const REMOTE_RENEWAL_FIXTURE_VERSION=10;
+const GRANTS='axis_remote_renewal_grants_v1',CHALLENGES='axis_remote_renewal_challenges_v1',
+  RENEW_MARKER='remote_credential_renewal_fixture_v1',CLOCK='remote_credential_renewal_clock_v1';
+const GRANT_CREATE=`CREATE TABLE axis_remote_renewal_grants_v1(
+  actor_id TEXT PRIMARY KEY NOT NULL REFERENCES axis_remote_device_identity_v2(actor_id) ON DELETE RESTRICT,
+  fingerprint TEXT NOT NULL CHECK(length(fingerprint)=64),
+  scope_digest TEXT NOT NULL CHECK(length(scope_digest)=64),
+  epoch INTEGER NOT NULL CHECK(epoch>=1 AND epoch<=9007199254740991),
+  generation INTEGER NOT NULL CHECK(generation>=1 AND generation<=9007199254740991),
+  expires_at INTEGER NOT NULL CHECK(expires_at>=0),
+  revoked_at INTEGER
+) STRICT`;
+const CHALLENGE_CREATE=`CREATE TABLE axis_remote_renewal_challenges_v1(
+  actor_id TEXT NOT NULL REFERENCES axis_remote_renewal_grants_v1(actor_id) ON DELETE RESTRICT,
+  client_hash TEXT NOT NULL CHECK(length(client_hash)=64),
+  host_hash TEXT UNIQUE NOT NULL CHECK(length(host_hash)=64),
+  listener_epoch TEXT NOT NULL CHECK(length(listener_epoch)=43),
+  grant_epoch INTEGER NOT NULL CHECK(grant_epoch>=1),
+  generation INTEGER NOT NULL CHECK(generation>=1),
+  scope_digest TEXT NOT NULL CHECK(length(scope_digest)=64),
+  client_expires_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  issued_at INTEGER NOT NULL,
+  burned_at INTEGER,
+  PRIMARY KEY(actor_id,client_hash)
+) STRICT`;
+const RENEW_TTL=60_000,GRANT_MAX=90*86_400_000,RENEW_MAX_ROWS=1000;
 const TTL=300_000, CREDENTIAL_TTL=86_400_000;
 const SCOPE=['endpoint','tlsFingerprint','runtimeId','journalId'], ENROLL=['invitation','publicKey','signature','name'];
 const hash=value=>createHash('sha256').update(value).digest('hex');
@@ -54,7 +83,7 @@ function assertStore(store){
   if(!(store?.db instanceof DatabaseSync)||!hex(store.runtimeId)||!hex(store.journalId)||typeof store.clock!=='function'||
      typeof store.transaction!=='function'||typeof store.auth!=='function'||typeof store.admin!=='function')fail('invalid_store');
   const {db}=store;
-  if(![2,3].includes(db.prepare('PRAGMA user_version').get().user_version)||db.prepare('PRAGMA foreign_keys').get().foreign_keys!==1||
+  if(![2,3,REMOTE_RENEWAL_FIXTURE_VERSION].includes(db.prepare('PRAGMA user_version').get().user_version)||db.prepare('PRAGMA foreign_keys').get().foreign_keys!==1||
     db.prepare("SELECT value FROM axis_metadata WHERE key='journal_id'").get()?.value!==store.journalId||
     db.prepare('PRAGMA table_info(devices)').all().map(c=>c.name).join(',')!=='id,name,role,token_hash,created_at,expires_at,revoked_at')
     fail('invalid_store_schema');
@@ -72,7 +101,14 @@ export function assertRemoteIdentitySchemaVersion(db){
   const definition=schemaRow(db);
   const metadata=db.prepare("SELECT type FROM sqlite_schema WHERE name='axis_metadata'").get();
   const marker=metadata?.type==='table'?markerRow(db):undefined;
-  if(version===3){
+  const renewDefs=[GRANTS,CHALLENGES].map(name=>db.prepare('SELECT type,sql FROM sqlite_schema WHERE name=?').get(name));
+  const renewMarker=metadata?.type==='table'?db.prepare('SELECT value FROM axis_metadata WHERE key=?').get(RENEW_MARKER):undefined;
+  const high=metadata?.type==='table'?db.prepare('SELECT value FROM axis_metadata WHERE key=?').get(CLOCK):undefined;
+  if(version===REMOTE_RENEWAL_FIXTURE_VERSION){
+    if(renewMarker?.value!=='1'||renewDefs.some((d,i)=>d?.type!=='table'||d.sql!==[GRANT_CREATE,CHALLENGE_CREATE][i])||
+      typeof high?.value!=='string'||String(Number(high.value))!==high.value||!safeTime(Number(high.value)))fail('invalid_renewal_schema');
+  }else if(renewMarker||high||renewDefs.some(Boolean))fail('invalid_renewal_schema');
+  if(version===3||version===REMOTE_RENEWAL_FIXTURE_VERSION){
     if(definition?.type!=='table'||definition.sql!==CREATE||marker?.value!=='1')fail('invalid_identity_schema');
     return;
   }
@@ -122,9 +158,29 @@ export function migrateRemoteDeviceIdentityV2(store,{backupBeforeMigration}={}){
   });
 }
 
+// Explicit fixture-only migration. Caller owns the disposable store and a
+// consistent private backup; never invoked by listener startup or HTTP.
+export function migrateRemoteCredentialRenewalFixture(store,{backupBeforeMigration}={}){
+  assertStore(store);verifySchemaAndRows(store);
+  if(store.remoteCredentialRenewalFixture!==true)fail('renewal_fixture_only');
+  const db=store.db,version=db.prepare('PRAGMA user_version').get().user_version;
+  if(version===REMOTE_RENEWAL_FIXTURE_VERSION)return;
+  if(version!==3||typeof backupBeforeMigration!=='function'||backupBeforeMigration(store)!==true)fail('migration_backup_required');
+  store.transaction(()=>{
+    if(db.prepare('PRAGMA user_version').get().user_version!==3)fail('invalid_renewal_schema');
+    const at=store.clock(),latest=db.prepare(`SELECT coalesce(max(credential_issued_at),0) n FROM ${TABLE}`).get().n;
+    if(!safeTime(at)||at<latest)fail('clock_unavailable');
+    db.exec(GRANT_CREATE);db.exec(CHALLENGE_CREATE);
+    db.prepare('INSERT INTO axis_metadata(key,value) VALUES(?,?)').run(RENEW_MARKER,'1');
+    db.prepare('INSERT INTO axis_metadata(key,value) VALUES(?,?)').run(CLOCK,String(at));
+    db.exec('PRAGMA user_version='+REMOTE_RENEWAL_FIXTURE_VERSION);
+    assertRemoteIdentitySchemaVersion(db);
+  });
+}
 export function createDurableRemoteDeviceIdentityRegistry(store,{allowTestLoopback=false}={}){
   assertStore(store);verifySchemaAndRows(store);
   const {db}=store;
+  if(db.prepare('PRAGMA user_version').get().user_version===REMOTE_RENEWAL_FIXTURE_VERSION&&store.remoteCredentialRenewalFixture!==true)fail('renewal_fixture_only');
   const row=id=>db.prepare('SELECT * FROM devices WHERE id=?').get(id);
   const identity=id=>db.prepare(`SELECT * FROM ${TABLE} WHERE actor_id=?`).get(id);
   const byFingerprint=fp=>db.prepare(`SELECT * FROM ${TABLE} WHERE fingerprint=?`).get(fp);
@@ -138,7 +194,9 @@ export function createDurableRemoteDeviceIdentityRegistry(store,{allowTestLoopba
   let active=null,closed=false,last=-1,faulted=false;
   function now(){
     let at;try{at=store.clock();}catch{faulted=true;}
-    const persisted=db.prepare(`SELECT coalesce(max(credential_issued_at),0) AS latest FROM ${TABLE}`).get().latest;
+    assertRemoteIdentitySchemaVersion(db);
+    const persisted=Math.max(db.prepare(`SELECT coalesce(max(credential_issued_at),0) AS latest FROM ${TABLE}`).get().latest,
+      Number(db.prepare('SELECT value FROM axis_metadata WHERE key=?').get(CLOCK)?.value??0));
     if(faulted||!safeTime(at)||at<last||at<persisted){faulted=true;active=null;fail('clock_unavailable');}
     last=at;return at;
   }
@@ -221,4 +279,178 @@ export function createDurableRemoteDeviceIdentityRegistry(store,{allowTestLoopba
     return result;
   }
   return Object.freeze({issue,consume,revoke,close(){active=null;closed=true;}});
+}
+
+// Isolated host renewal service; exact same authoritative V2 actor journal.
+// No new actor, client key, bearer replay, user vault or production enablement.
+export function createRemoteCredentialRenewalFixture(store,{allowTestLoopback=false}={}){
+  assertStore(store);verifySchemaAndRows(store);
+  if(store.remoteCredentialRenewalFixture!==true||allowTestLoopback!==true||
+     store.db.prepare('PRAGMA user_version').get().user_version!==REMOTE_RENEWAL_FIXTURE_VERSION)fail('renewal_fixture_only');
+  const {db}=store, listenerEpoch=secret();
+  let closed=false,faulted=false,last=-1;
+  class RenewalDenial extends Error {}
+  const deny=()=>{throw new RenewalDenial('renewal_denied');};
+  const capacity=()=>{throw new RenewalDenial('renewal_capacity');};
+  function scopeOK(scope){
+    return exact(scope,SCOPE)&&Object.isFrozen(scope)&&scope.runtimeId===store.runtimeId&&
+      scope.journalId===store.journalId&&hex(scope.tlsFingerprint)&&validateRemoteEndpoint(scope.endpoint,{allowTestLoopback:true})!==null&&
+      new URL(scope.endpoint).hostname==='127.0.0.1';
+  }
+  function checkScope(scope){if(closed||!scopeOK(scope))deny();}
+  function checkedTime(){
+    try{
+      assertRemoteIdentitySchemaVersion(db);
+      if(db.prepare('PRAGMA user_version').get().user_version!==REMOTE_RENEWAL_FIXTURE_VERSION)throw Error();
+      const at=store.clock(),persisted=Number(db.prepare('SELECT value FROM axis_metadata WHERE key=?').get(CLOCK).value);
+      const latest=db.prepare(`SELECT coalesce(max(credential_issued_at),0) n FROM ${TABLE}`).get().n;
+      if(closed||faulted||!safeTime(at)||at<last||at<persisted||at<latest)throw Error();
+      last=at;
+      if(db.prepare('UPDATE axis_metadata SET value=? WHERE key=?').run(String(at),CLOCK).changes!==1)throw Error();
+      return at;
+    }catch{faulted=true;fail('clock_unavailable');}
+  }
+  // Commit the monotonic observation even when a logical authorization
+  // denial follows, so an observed expiry cannot be undone by wall-clock
+  // rollback. Unexpected DB failures abort and become unknown, not retryable.
+  function timed(fn){
+    const result=store.transaction(()=>{
+      const at=checkedTime();
+      try{return {value:fn(at)};}
+      catch(error){if(error instanceof RenewalDenial)return {error};throw error;}
+    });
+    if(result.error)throw result.error;
+    return result.value;
+  }
+  function binding(actor,scope,keyFingerprint){
+    const row=db.prepare(`SELECT d.*,i.public_key,i.fingerprint,i.generation,i.credential_issued_at,m.value AS scope_digest
+      FROM devices d JOIN ${TABLE} i ON i.actor_id=d.id
+      JOIN axis_metadata m ON m.key='remote_scope:'||d.id WHERE d.id=?`).get(actor);
+    if(!row||row.role!=='approver'||row.revoked_at!==null||!actorId(row.id)||
+      !equal(row.fingerprint,keyFingerprint)||!equal(row.scope_digest,digest(scope))||
+      !equal(row.fingerprint,installationFingerprint(row.public_key))||!safeTime(row.credential_issued_at)||
+      !safeTime(row.created_at)||row.created_at>row.credential_issued_at||row.expires_at!==row.credential_issued_at+CREDENTIAL_TTL||
+      !Number.isSafeInteger(row.generation)||row.generation<1)deny();
+    return row;
+  }
+  const grantFor=actor=>db.prepare(`SELECT * FROM ${GRANTS} WHERE actor_id=?`).get(actor);
+  function allowed(actor,scope,fingerprint,at){
+    const row=binding(actor,scope,fingerprint),grant=grantFor(actor);
+    if(!grant||grant.revoked_at!==null||grant.expires_at<=at||grant.generation!==row.generation||
+       !equal(grant.scope_digest,digest(scope))||!equal(grant.fingerprint,fingerprint)||
+       !safeTime(grant.expires_at)||!Number.isSafeInteger(grant.epoch)||grant.epoch<1||
+       row.generation===Number.MAX_SAFE_INTEGER)deny();
+    return {row,grant};
+  }
+  function admin(token){store.admin(store.auth(token));}
+  function grant(token,scope,request){
+    admin(token);checkScope(scope);
+    if(!exact(request,['actor','keyFingerprint','expiresAt'])||!actorId(request.actor)||!hex(request.keyFingerprint)||!safeTime(request.expiresAt))deny();
+    return timed(at=>{
+      const row=binding(request.actor,scope,request.keyFingerprint),prior=grantFor(row.id);
+      if(request.expiresAt<=at||request.expiresAt-at>GRANT_MAX||prior?.epoch===Number.MAX_SAFE_INTEGER)deny();
+      const epoch=(prior?.epoch??0)+1;
+      if(!prior&&db.prepare(`SELECT count(*) n FROM ${GRANTS}`).get().n>=RENEW_MAX_ROWS)capacity();
+      db.prepare(`INSERT INTO ${GRANTS}(actor_id,fingerprint,scope_digest,epoch,generation,expires_at,revoked_at)
+        VALUES(?,?,?,?,?,?,NULL) ON CONFLICT(actor_id) DO UPDATE SET fingerprint=excluded.fingerprint,
+        scope_digest=excluded.scope_digest,epoch=excluded.epoch,generation=excluded.generation,expires_at=excluded.expires_at,revoked_at=NULL`)
+        .run(row.id,row.fingerprint,digest(scope),epoch,row.generation,request.expiresAt);
+      db.prepare('INSERT INTO events(kind,action_id,actor,at,detail) VALUES(?,NULL,?,?,?)')
+        .run('device_renewal_granted',row.id,at,'renewal_v1');
+      return {v:1,actor:row.id,grantEpoch:epoch,expiresAt:request.expiresAt};
+    });
+  }
+  function disable(token,scope,request){
+    admin(token);checkScope(scope);
+    if(!exact(request,['actor','keyFingerprint','grantEpoch'])||!actorId(request.actor)||!hex(request.keyFingerprint)||
+      !Number.isSafeInteger(request.grantEpoch)||request.grantEpoch<1)deny();
+    return timed(at=>{
+      const row=binding(request.actor,scope,request.keyFingerprint),prior=grantFor(row.id);
+      if(!prior||prior.epoch!==request.grantEpoch||prior.revoked_at!==null||!equal(prior.scope_digest,digest(scope)))deny();
+      db.prepare(`UPDATE ${GRANTS} SET revoked_at=? WHERE actor_id=? AND epoch=?`).run(at,row.id,prior.epoch);
+      db.prepare('INSERT INTO events(kind,action_id,actor,at,detail) VALUES(?,NULL,?,?,?)')
+        .run('device_renewal_disabled',row.id,at,'renewal_v1');
+      return {v:1,actor:row.id,grantEpoch:prior.epoch,disabled:true};
+    });
+  }
+  function decode(data,phase,scope){
+    checkScope(scope);
+    let proof;
+    try{proof=renewalProof(data,phase);}catch{deny();}
+    if(SCOPE.some(k=>proof.fields[k]!==scope[k]))deny();
+    return proof;
+  }
+  function start(data,scope){
+    const proof=decode(data,'start',scope),x=proof.fields;
+    return timed(at=>{
+      const {row,grant}=allowed(x.actor,scope,x.keyFingerprint,at);
+      if(x.clientExpiresAt<=at||x.clientExpiresAt-at>RENEW_TTL||!verifyRenewalProof(proof,row.public_key))deny();
+      // Never evict live or recently spent attempts to make room. A signed
+      // start cannot be replayed after its own tight expiry.
+      db.prepare(`DELETE FROM ${CHALLENGES} WHERE client_expires_at<=? AND expires_at<=? AND issued_at<=?`)
+        .run(at,at,at-RENEW_TTL);
+      const clientHash=hash(x.clientNonce);
+      if(db.prepare(`SELECT 1 FROM ${CHALLENGES} WHERE actor_id=? AND client_hash=?`).get(row.id,clientHash)||
+        db.prepare(`SELECT 1 FROM ${CHALLENGES} WHERE actor_id=? AND burned_at IS NULL AND expires_at>?`).get(row.id,at))deny();
+      if(db.prepare(`SELECT count(*) n FROM ${CHALLENGES} WHERE actor_id=? AND issued_at>?`).get(row.id,at-RENEW_TTL).n>=4||
+         db.prepare(`SELECT count(*) n FROM ${CHALLENGES}`).get().n>=RENEW_MAX_ROWS)capacity();
+      const hostNonce=secret(),expiresAt=Math.min(at+RENEW_TTL,grant.expires_at);
+      db.prepare(`INSERT INTO ${CHALLENGES}(actor_id,client_hash,host_hash,listener_epoch,grant_epoch,
+        generation,scope_digest,client_expires_at,expires_at,issued_at,burned_at) VALUES(?,?,?,?,?,?,?,?,?,?,NULL)`)
+        .run(row.id,clientHash,hash(hostNonce),listenerEpoch,grant.epoch,row.generation,digest(scope),x.clientExpiresAt,expiresAt,at);
+      const {clientExpiresAt,...base}=x;
+      return {...base,hostNonce,grantEpoch:grant.epoch,currentGeneration:row.generation,listenerEpoch,expiresAt};
+    });
+  }
+  function complete(data,scope){
+    const proof=decode(data,'finish',scope),x=proof.fields,clientHash=hash(x.clientNonce);
+    // A committed burn survives rotation rollback, process crash and lost
+    // response. A fresh explicit user gesture must use a different nonce.
+    timed(at=>{
+      const {row,grant}=allowed(x.actor,scope,x.keyFingerprint,at);
+      const c=db.prepare(`SELECT * FROM ${CHALLENGES} WHERE actor_id=? AND client_hash=?`).get(row.id,clientHash);
+      if(!c||c.burned_at!==null||c.expires_at<=at||x.expiresAt!==c.expires_at||
+         x.listenerEpoch!==listenerEpoch||c.listener_epoch!==listenerEpoch||
+         x.grantEpoch!==grant.epoch||c.grant_epoch!==grant.epoch||
+         x.currentGeneration!==row.generation||c.generation!==row.generation||
+         !equal(c.scope_digest,digest(scope))||!equal(c.host_hash,hash(x.hostNonce))||
+         !verifyRenewalProof(proof,row.public_key))deny();
+      if(db.prepare(`UPDATE ${CHALLENGES} SET burned_at=? WHERE actor_id=? AND client_hash=? AND burned_at IS NULL`)
+        .run(at,row.id,clientHash).changes!==1)deny();
+    });
+    return timed(at=>{
+      const {row,grant}=allowed(x.actor,scope,x.keyFingerprint,at);
+      if(x.expiresAt<=at||x.grantEpoch!==grant.epoch||x.currentGeneration!==row.generation)deny();
+      const c=db.prepare(`SELECT * FROM ${CHALLENGES} WHERE actor_id=? AND client_hash=?`).get(row.id,clientHash);
+      if(!c||c.burned_at===null||c.listener_epoch!==listenerEpoch||c.grant_epoch!==grant.epoch||c.generation!==row.generation)deny();
+      const token=secret(),generation=row.generation+1,expiresAt=at+CREDENTIAL_TTL;
+      // No logical denial after mutation begins: any failed CAS must roll
+      // back the entire rotation, not commit a partially replaced credential.
+      if(db.prepare(`UPDATE ${TABLE} SET credential_issued_at=?,generation=? WHERE actor_id=? AND generation=?`)
+          .run(at,generation,row.id,row.generation).changes!==1||
+         db.prepare('UPDATE devices SET token_hash=?,expires_at=? WHERE id=? AND revoked_at IS NULL AND token_hash=?')
+          .run(hash(token),expiresAt,row.id,row.token_hash).changes!==1||
+         db.prepare(`UPDATE ${GRANTS} SET generation=? WHERE actor_id=? AND epoch=? AND generation=? AND revoked_at IS NULL`)
+          .run(generation,row.id,grant.epoch,row.generation).changes!==1)throw Error('renewal_transaction_failed');
+      db.prepare('INSERT INTO events(kind,action_id,actor,at,detail) VALUES(?,NULL,?,?,?)')
+        .run('device_credential_rotated',row.id,at,'renewal_v1');
+      const device=rowOut(db.prepare('SELECT * FROM devices WHERE id=?').get(row.id));
+      return {v:1,device,token,credentialIssuedAt:at,generation};
+    });
+  }
+  function status(token,scope){
+    checkScope(scope);
+    if(!bytes(token,32))deny();
+    return timed(at=>{
+      // Re-authentication occurs within the same read/write transaction and
+      // clock fence. Never report current generation for an older token.
+      const row=db.prepare(`SELECT d.*,i.fingerprint,i.generation,i.credential_issued_at FROM devices d
+        JOIN ${TABLE} i ON d.id=i.actor_id WHERE d.token_hash=?`).get(hash(token));
+      if(!row||row.expires_at<=at)deny();
+      const current=binding(row.id,scope,row.fingerprint);
+      if(!equal(current.token_hash,hash(token)))deny();
+      return {v:1,actor:current.id,credentialIssuedAt:current.credential_issued_at,expiresAt:current.expires_at,generation:current.generation};
+    });
+  }
+  return Object.freeze({grant,disable,start,complete,status,checkClock(){timed(()=>{});},close(){closed=true;}});
 }

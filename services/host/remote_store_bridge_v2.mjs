@@ -3,7 +3,7 @@
 // explicit backup/migration on its trusted AxisStore and supply the same
 // frozen scope object for the lifetime of this certificate/listener.
 import { Fault } from './store.mjs';
-import { createDurableRemoteDeviceIdentityRegistry } from './remote_device_identity_registry.mjs';
+import { createDurableRemoteDeviceIdentityRegistry, createRemoteCredentialRenewalFixture, assertRemoteIdentitySchemaVersion, REMOTE_RENEWAL_FIXTURE_VERSION } from './remote_device_identity_registry.mjs';
 import { createRemoteTransport, certificateFingerprint, remoteRoute, parseRemoteHistoryPath } from './remote_transport.mjs';
 
 const FIELDS=['endpoint','tlsFingerprint','runtimeId','journalId'];
@@ -16,6 +16,8 @@ const secureFaults=Object.freeze({
   target_changed:[409,'Enrollment target changed; request a fresh invitation'],
   scope_denied:[403,'Remote enrollment scope denied'],
   clock_unavailable:[503,'Remote enrollment temporarily unavailable'],
+  renewal_denied:[401,'Remote renewal denied'],
+  renewal_capacity:[429,'Remote renewal temporarily unavailable'],
 });
 function knownFault(error){
   // Only fixed registry errors are permitted through the transport's Fault
@@ -28,19 +30,26 @@ function knownFault(error){
   }
   throw error;
 }
-export function createRemoteStoreBridgeV2({store,key,certificate,getScope,allowTestLoopback=false}){
+export function createRemoteStoreBridgeV2({store,key,certificate,getScope,allowTestLoopback=false,enableRenewalFixture=false}){
+  if(typeof enableRenewalFixture!=='boolean'||(enableRenewalFixture&&allowTestLoopback!==true)||
+     (store.db.prepare('PRAGMA user_version').get().user_version===REMOTE_RENEWAL_FIXTURE_VERSION)!==enableRenewalFixture)throw Error('renewal_fixture_only');
   const registry=createDurableRemoteDeviceIdentityRegistry(store,{allowTestLoopback});
+  const renewal=enableRenewalFixture?createRemoteCredentialRenewalFixture(store,{allowTestLoopback}):null;
   const fingerprint=certificateFingerprint(certificate);
   const bound=actorId=>!!store.db.prepare('SELECT 1 AS yes FROM axis_remote_device_identity_v2 WHERE actor_id=?').get(actorId);
   let scope=null,closed=false;
   function currentScope(){
     if(closed)return null;
+    try{
+      assertRemoteIdentitySchemaVersion(store.db);
+      if((store.db.prepare('PRAGMA user_version').get().user_version===REMOTE_RENEWAL_FIXTURE_VERSION)!==enableRenewalFixture)throw Error();
+    }catch{closeEnrollment();return null;}
     const candidate=getScope();
     if(!candidate||!Object.isFrozen(candidate)||Reflect.ownKeys(candidate).length!==FIELDS.length||
        FIELDS.some(k=>!Object.hasOwn(Object.getOwnPropertyDescriptor(candidate,k)??{},'value'))||
        candidate.runtimeId!==store.runtimeId||candidate.journalId!==store.journalId||
-       candidate.tlsFingerprint!==fingerprint||(scope!==null&&candidate!==scope)){
-      if(scope!==null){closed=true;registry.close();}
+       candidate.tlsFingerprint!==fingerprint||(enableRenewalFixture&&!/^https:\/\/127\.0\.0\.1:[0-9]+$/.test(candidate.endpoint))||(scope!==null&&candidate!==scope)){
+      if(scope!==null)closeEnrollment();
       return null;
     }
     if(scope===null)scope=candidate;
@@ -79,7 +88,9 @@ export function createRemoteStoreBridgeV2({store,key,certificate,getScope,allowT
     catch(error){knownFault(error);}
   }
   function authorize(token){
-    const actor=store.auth(token,{remoteScope:requireScope()});
+    const actual=requireScope();
+    try{renewal?.checkClock();}catch(error){knownFault(error);}
+    const actor=store.auth(token,{remoteScope:actual});
     if(actor.role!=='approver'||!actor.id.startsWith('remote-')||!bound(actor.id))
       throw new Fault(401,'unauthorized','V2 device authorization required');
     return actor;
@@ -102,9 +113,17 @@ export function createRemoteStoreBridgeV2({store,key,certificate,getScope,allowT
     if(decision)return {status:200,body:store.decide(actor,decision[1],data)};
     throw new Fault(403,'route_denied','Remote route denied');
   }
+  function renew(method,...args){
+    if(!renewal)throw new Fault(403,'route_denied','Remote renewal unavailable');
+    try{
+      const scope=requireScope();
+      return ['grant','disable'].includes(method)?renewal[method](args[0],scope,args[1]):renewal[method](args[0],scope);
+    }catch(error){knownFault(error);}
+  }
   const server=createRemoteTransport({key,certificate,getScope:currentScope,authorize,onPairRequest,onLegacyBindRequest,
-    onApproverRequest,allowTestLoopback,historyEnabled:true,pairingVersion:2});
-  function closeEnrollment(){closed=true;registry.close();}
+    onApproverRequest,allowTestLoopback,historyEnabled:true,pairingVersion:2,renewalEnabled:enableRenewalFixture,
+    ...(renewal?{onRenewalStart:data=>renew('start',data),onRenewalComplete:data=>renew('complete',data),onCredentialStatus:token=>renew('status',token)}:{})});
+  function closeEnrollment(){closed=true;registry.close();renewal?.close();}
   server.on('close',closeEnrollment);
-  return Object.freeze({server,issueInvitation,closeEnrollment});
+  return Object.freeze({server,issueInvitation,closeEnrollment,...(renewal?{grantRenewal:(token,data)=>renew('grant',token,data),disableRenewal:(token,data)=>renew('disable',token,data)}:{})});
 }

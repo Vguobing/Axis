@@ -71,6 +71,39 @@ export function enrollmentTranscript(invitation,publicKey,name) {
     hash(invitation.code),String(invitation.expiresAt),publicKey,name,
   ].join('\n'),'utf8');
 }
+// Strict renewal v1 transcript shared by the explicit host renewal bridge and
+// conformance tests. Signature is intentionally not a transcript field.
+const RENEW_BASE=['v','actor','keyFingerprint',...SCOPE,'clientNonce'];
+const START=[...RENEW_BASE,'clientExpiresAt'];
+const FINISH=[...RENEW_BASE,'hostNonce','grantEpoch','currentGeneration','listenerEpoch','expiresAt'];
+const counter=n=>Number.isSafeInteger(n)&&n>=1;
+function renewalProofBase(x,keys){
+  return exact(x,keys)&&x.v===1&&actorId(x.actor)&&hex(x.keyFingerprint)&&
+    validScope(x)&&bytes(x.clientNonce,32)!==null;
+}
+export function renewalStartTranscript(x){
+  if(!renewalProofBase(x,START)||!safeTime(x.clientExpiresAt))fail('invalid_renewal');
+  return Buffer.from(['axis/remote-credential-renewal-start/v1',x.actor,x.keyFingerprint,
+    x.endpoint,x.tlsFingerprint,x.runtimeId,x.journalId,x.clientNonce,String(x.clientExpiresAt)].join('\n'),'utf8');
+}
+export function renewalFinishTranscript(x){
+  if(!renewalProofBase(x,FINISH)||!bytes(x.hostNonce,32)||!counter(x.grantEpoch)||
+    !counter(x.currentGeneration)||!bytes(x.listenerEpoch,32)||!safeTime(x.expiresAt))fail('invalid_renewal');
+  return Buffer.from(['axis/remote-credential-renewal-finish/v1',x.actor,x.keyFingerprint,
+    x.endpoint,x.tlsFingerprint,x.runtimeId,x.journalId,x.clientNonce,hash(x.hostNonce),
+    String(x.grantEpoch),String(x.currentGeneration),x.listenerEpoch,String(x.expiresAt)].join('\n'),'utf8');
+}
+export function renewalProof(request,phase){
+  const keys=phase==='start'?START:phase==='finish'?FINISH:null;
+  if(!keys||!exact(request,[...keys,'signature'])||!bytes(request.signature,64))fail('invalid_renewal');
+  const fields=Object.fromEntries(keys.map(k=>[k,request[k]]));
+  const transcript=phase==='start'?renewalStartTranscript(fields):renewalFinishTranscript(fields);
+  return {fields,transcript,signature:bytes(request.signature,64)};
+}
+export function verifyRenewalProof(proof,publicKey){
+  try{return verify('sha256',proof.transcript,{key:keyObject(publicKey),dsaEncoding:'ieee-p1363'},proof.signature);}
+  catch{return false;}
+}
 function proofValid(request) {
   if(!exact(request,ENROLL) || !bytes(request.signature,64))return false;
   try {

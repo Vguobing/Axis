@@ -26,7 +26,7 @@ export function parseRemoteHistoryPath(path) {
   return {sessionId:match[1],beforeSeq,limit};
 }
 
-export function remoteRoute(method, path, {historyEnabled = false, pairingVersion = 1} = {}) {
+export function remoteRoute(method, path, {historyEnabled = false, pairingVersion = 1, renewalEnabled = false} = {}) {
   if (![1,2].includes(pairingVersion)) return null;
   if (typeof path !== 'string' || path.length > 256 || /[\x00-\x20\x7f]/.test(path)) return null;
   if (method === 'GET' && (path === '/api/health' || path === '/api/remote/identity')) return 'public';
@@ -36,6 +36,11 @@ export function remoteRoute(method, path, {historyEnabled = false, pairingVersio
   if (method === 'POST' && pairingVersion === 1 && path === '/api/remote/pair') return 'pair';
   if (method === 'POST' && pairingVersion === 2 && path === '/api/remote/pair-v2') return 'pair';
   if (method === 'POST' && pairingVersion === 2 && path === '/api/remote/bind-legacy-v2') return 'pair-legacy';
+  if (pairingVersion === 2 && renewalEnabled === true) {
+    if (method === 'POST' && path === '/api/remote/renewal/challenge-v1') return 'renewal-start';
+    if (method === 'POST' && path === '/api/remote/renewal/complete-v1') return 'renewal-complete';
+    if (method === 'GET' && path === '/api/remote/credential-v1') return 'credential-status';
+  }
   if (historyEnabled === true && method === 'GET' && parseRemoteHistoryPath(path)) return 'approver';
   if ((method === 'GET' && statePath.test(path)) ||
       (method === 'POST' && (messagePath.test(path) || decisionPath.test(path) || path === '/api/recovery/lookup'))) return 'approver';
@@ -228,7 +233,8 @@ export function closeRemoteTransport(server) {
 
 // Scope and invitation providers must be supplied by the authoritative owner,
 // never constructed from requests. This returns an UNBOUND server.
-export function createRemoteTransport({ key, certificate, getScope, getInvitations, authorize, onApproverRequest, onPairRequest, onLegacyBindRequest, allowTestLoopback = false, limits, historyEnabled = false, pairingVersion = 1 }) {
+export function createRemoteTransport({ key, certificate, getScope, getInvitations, authorize, onApproverRequest, onPairRequest, onLegacyBindRequest, allowTestLoopback = false, limits, historyEnabled = false, pairingVersion = 1, renewalEnabled = false, onRenewalStart, onRenewalComplete, onCredentialStatus }) {
+  if (typeof renewalEnabled !== 'boolean' || (renewalEnabled ? !(pairingVersion===2 && allowTestLoopback===true && [onRenewalStart,onRenewalComplete,onCredentialStatus].every(f=>typeof f==='function')) : [onRenewalStart,onRenewalComplete,onCredentialStatus].some(f=>f!==undefined))) throw TypeError('Invalid remote renewal protocol');
   if (![1,2].includes(pairingVersion) ||
       (pairingVersion === 2 && (typeof onPairRequest !== 'function' || typeof onLegacyBindRequest !== 'function' || getInvitations !== undefined)) ||
       (pairingVersion === 1 && onLegacyBindRequest !== undefined)) throw TypeError('Invalid remote enrollment protocol');
@@ -292,21 +298,21 @@ export function createRemoteTransport({ key, certificate, getScope, getInvitatio
       if (!live(item,req)) return;
       const counts = headerCounts(req);
       const scope = getScope();
-      if (!validScope(scope, allowTestLoopback) || !equivalentPin(fingerprint, scope.tlsFingerprint)) return respond(503, { error: 'scope_unavailable' });
+      if (!validScope(scope, allowTestLoopback) || !equivalentPin(fingerprint, scope.tlsFingerprint) || (renewalEnabled&&new URL(scope.endpoint).hostname!=='127.0.0.1')) return respond(503, { error: 'scope_unavailable' });
       if (req.headers.host !== new URL(scope.endpoint).host || counts.has('origin') || counts.has('sec-fetch-site') || counts.has('proxy-authorization')) return respond(403, { error: 'origin_denied' });
-      const route = remoteRoute(req.method, req.url, {historyEnabled,pairingVersion});
+      const route = remoteRoute(req.method, req.url, {historyEnabled,pairingVersion,renewalEnabled});
       if (!route) return respond(403, { error: 'route_denied' });
-      if (route !== 'approver' && route !== 'pair-legacy' && counts.has('authorization')) return respond(403, { error: 'credential_denied' });
-      if (pairingVersion === 2 && (route === 'pair' || route === 'pair-legacy') &&
+      if (!['approver','pair-legacy','credential-status'].includes(route) && counts.has('authorization')) return respond(403, { error: 'credential_denied' });
+      if (pairingVersion === 2 && ['pair','pair-legacy','renewal-start','renewal-complete'].includes(route) &&
           req.headers['x-axis-journal-id'] !== scope.journalId) return respond(409,{error:'journal_mismatch'});
       const length = bodyLength(req,counts);
       if (route === 'public') {
-        const capabilities = [...(historyEnabled === true ? ['history-v1'] : []), ...(pairingVersion === 2 ? ['enrollment-v2'] : [])];
+        const capabilities = [...(historyEnabled === true ? ['history-v1'] : []), ...(pairingVersion === 2 ? ['enrollment-v2'] : []), ...(renewalEnabled ? ['credential-renewal-v1'] : [])];
         return respond(200, req.url === '/api/health' ? { ok:true, transport:`synthetic-remote-tls-v${pairingVersion}`, ...(capabilities.length ? {capabilities} : {}) } : {
           runtimeId:scope.runtimeId, journalId:scope.journalId, tlsFingerprint:fingerprint,
         });
       }
-      if (route === 'pair' || route === 'pair-legacy') {
+      if (['pair','pair-legacy','renewal-start','renewal-complete'].includes(route)) {
         if (!charge(item.source.pair,state.globalPair,performance.now())) return respond(429,{error:'rate_limited'});
         // Only this separately named v2 route may carry a prior legacy
         // bearer. Keep it out of the v1 and normal v2 pair handlers.
@@ -321,6 +327,8 @@ export function createRemoteTransport({ key, certificate, getScope, getInvitatio
         if (!live(item,req)) return;
         if (scope !== getScope()) return respond(409, { error: 'scope_changed' });
         if (!live(item,req)) return;
+        if (route === 'renewal-start') return respond(200,onRenewalStart(invitation));
+        if (route === 'renewal-complete') return respond(201,onRenewalComplete(invitation));
         if (route === 'pair-legacy') return respond(201,onLegacyBindRequest(invitation,legacyBearer));
         if (onPairRequest) return respond(201,onPairRequest(invitation));
         const invitations = getInvitations();
@@ -340,6 +348,7 @@ export function createRemoteTransport({ key, certificate, getScope, getInvitatio
       if (!actor) return respond(401,{error:'unauthorized'});
       if (actor.role !== 'approver' || typeof actor.id !== 'string' || actor.id === 'host-admin') return respond(403,{error:'role_denied'});
       if (!live(item,req)) return;
+      if (route === 'credential-status') return respond(200,onCredentialStatus(bearer.slice(7)));
       const result = onApproverRequest({actor,method:req.method,path:req.url,data});
       if (!result || ![200,201].includes(result.status) || !result.body || typeof result.body !== 'object' || Array.isArray(result.body)) throw Error('Invalid remote result');
       return respond(result.status,result.body);
@@ -403,15 +412,15 @@ export function createRemoteTransport({ key, certificate, getScope, getInvitatio
 // IP SAN/CA and validity verification, AND exact SHA256 DER pin. The request
 // body is not written/end() until the new authenticated TLS socket emits
 // secureConnect. No pooling, redirect following, proxy or plaintext fallback.
-export function pinnedRemoteRequest(scope, { certificate, method, path, body, token, allowTestLoopback = false, historyEnabled = false, pairingVersion = 1 }) {
-  const route = remoteRoute(method, path, {historyEnabled,pairingVersion});
-  if (!validScope(scope, allowTestLoopback) || !route) return Promise.reject(new Error('Remote request rejected'));
+export function pinnedRemoteRequest(scope, { certificate, method, path, body, token, allowTestLoopback = false, historyEnabled = false, pairingVersion = 1, renewalEnabled = false }) {
+  const route = remoteRoute(method, path, {historyEnabled,pairingVersion,renewalEnabled});
+  if (!validScope(scope, allowTestLoopback) || !route || (renewalEnabled&&(!allowTestLoopback||new URL(scope.endpoint).hostname!=='127.0.0.1'))) return Promise.reject(new Error('Remote request rejected'));
   const url = new URL(scope.endpoint);
   const payload = body === undefined ? undefined : JSON.stringify(body);
   if (payload !== undefined && Buffer.byteLength(payload) > BODY_LIMIT) return Promise.reject(new Error('Remote body rejected'));
   const headers = {};
   if (token !== undefined) headers.authorization = `Bearer ${token}`;
-  if (route === 'approver' || (pairingVersion === 2 && (route === 'pair' || route === 'pair-legacy')))
+  if (['approver','credential-status'].includes(route) || (pairingVersion === 2 && ['pair','pair-legacy','renewal-start','renewal-complete'].includes(route)))
     headers['x-axis-journal-id'] = scope.journalId;
   if (payload !== undefined) { headers['content-type'] = 'application/json'; headers['content-length'] = Buffer.byteLength(payload); }
   const expected = scope.tlsFingerprint;
