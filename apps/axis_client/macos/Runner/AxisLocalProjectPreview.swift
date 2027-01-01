@@ -17,9 +17,24 @@ private func previewSameObject(_ a: stat, _ b: stat) -> Bool {
 }
 private func previewSameFile(_ a: stat, _ b: stat) -> Bool {
     previewSameObject(a, b) && a.st_mode == b.st_mode && a.st_uid == b.st_uid &&
-    a.st_nlink == b.st_nlink && a.st_size == b.st_size &&
+    a.st_nlink == b.st_nlink && a.st_size == b.st_size && a.st_flags == b.st_flags &&
     a.st_mtimespec.tv_sec == b.st_mtimespec.tv_sec && a.st_mtimespec.tv_nsec == b.st_mtimespec.tv_nsec &&
     a.st_ctimespec.tv_sec == b.st_ctimespec.tv_sec && a.st_ctimespec.tv_nsec == b.st_ctimespec.tv_nsec
+}
+
+private func previewHidden(_ value: stat) -> Bool { (value.st_flags & UInt32(UF_HIDDEN)) != 0 }
+private func previewForbiddenScalar(_ value: Unicode.Scalar, allowWhitespace: Bool = false) -> Bool {
+    let n = value.value
+    if allowWhitespace && [9,10,13].contains(n) { return false }
+    return n < 32 || (127...159).contains(n) || value.properties.generalCategory == .format
+}
+
+enum AxisLocalPreviewTransition: Equatable {
+    case proceed, ignoreLate, revoke
+    static func decide(stamp: UInt64, generation: UInt64, authority: Bool) -> Self {
+        guard stamp == generation else { return .ignoreLate }
+        return authority ? .proceed : .revoke
+    }
 }
 
 struct AxisLocalPreviewRow {
@@ -53,7 +68,7 @@ final class AxisLocalPreviewLease: @unchecked Sendable {
         guard selectedURL.isFileURL, (selectedURL.host ?? "") == "" || selectedURL.host == "localhost",
               selectedURL.user == nil, selectedURL.password == nil, selectedURL.query == nil, selectedURL.fragment == nil,
               path.hasPrefix("/"), path != "/", path != "/Users", path != NSHomeDirectory(), path != realHome,
-              path.utf8.count <= 4096, !path.unicodeScalars.contains(where: { $0.value < 32 || $0.value == 127 }),
+              path.utf8.count <= 4096, !path.unicodeScalars.contains(where: { previewForbiddenScalar($0) }),
               !path.split(separator: "/").contains(where: { $0 == "." || $0 == ".." }) else { throw AxisLocalPreviewFailure.denied }
         let scoped = selectedURL.startAccessingSecurityScopedResource()
         do {
@@ -66,7 +81,7 @@ final class AxisLocalPreviewLease: @unchecked Sendable {
                       previewSameObject(before, info), previewSameObject(info, after),
                       fstatfs(opened, &mount) == 0,
                       (info.st_mode & S_IFMT) == S_IFDIR, info.st_uid == getuid(),
-                      (info.st_mode & 0o022) == 0,
+                      (info.st_mode & 0o022) == 0, !previewHidden(info),
                       (mount.f_flags & UInt32(MNT_LOCAL)) != 0 else { throw AxisLocalPreviewFailure.denied }
                 self.fd = opened; self.root = info
                 self.url = selectedURL; self.scoped = scoped; self.displayPath = path
@@ -81,6 +96,7 @@ final class AxisLocalPreviewLease: @unchecked Sendable {
         if scoped { url.stopAccessingSecurityScopedResource() }
     }
     func revoke() { lock.lock(); revoked = true; lock.unlock() }
+    var isActive: Bool { current() }
     private func current() -> Bool {
         lock.lock(); defer { lock.unlock() }
         return !revoked && ProcessInfo.processInfo.systemUptime < expires
@@ -101,6 +117,7 @@ final class AxisLocalPreviewLease: @unchecked Sendable {
             guard fstat(check, &a) == 0, fstat(fd, &b) == 0,
                   previewSameObject(root, a), previewSameObject(root, b),
                   (a.st_mode & S_IFMT) == S_IFDIR, a.st_uid == getuid(), (a.st_mode & 0o022) == 0,
+                  a.st_flags == root.st_flags, b.st_flags == root.st_flags, !previewHidden(a),
                   current() else { throw AxisLocalPreviewFailure.changed }
         } catch {
             // A renamed/replaced root does not regain this grant if it comes back.
@@ -111,8 +128,7 @@ final class AxisLocalPreviewLease: @unchecked Sendable {
     private static func safeName(_ value: String) -> Bool {
         !value.isEmpty && value != "." && value != ".." && !value.hasPrefix(".") &&
         value.utf8.count <= 255 && !value.contains("/") && !value.contains("\\") &&
-        !value.unicodeScalars.contains { $0.value < 32 || $0.value == 127 || [0x061c,0x200b,0x200e,0x200f,0xfeff].contains($0.value) ||
-            (0x202a...0x202e).contains($0.value) || (0x2066...0x2069).contains($0.value) }
+        !value.unicodeScalars.contains { previewForbiddenScalar($0) }
     }
     private static func textName(_ value: String) -> Bool {
         let name = value.lowercased()
@@ -146,7 +162,7 @@ final class AxisLocalPreviewLease: @unchecked Sendable {
             }
             guard let name, Self.safeName(name) else { continue }
             var info = stat()
-            guard fstatat(fd, name, &info, AT_SYMLINK_NOFOLLOW) == 0, info.st_dev == root.st_dev else { continue }
+            guard fstatat(fd, name, &info, AT_SYMLINK_NOFOLLOW) == 0, info.st_dev == root.st_dev, !previewHidden(info) else { continue }
             let kind = info.st_mode & S_IFMT
             guard kind == S_IFDIR || kind == S_IFREG else { continue }
             let folder = kind == S_IFDIR
@@ -159,18 +175,25 @@ final class AxisLocalPreviewLease: @unchecked Sendable {
         return AxisLocalPreviewListing(rows: rows, limited: limited)
     }
     func read(_ row: AxisLocalPreviewRow) throws -> String {
+        do { return try readCurrent(row) }
+        catch AxisLocalPreviewFailure.changed {
+            revoke()
+            throw AxisLocalPreviewFailure.changed
+        }
+    }
+    private func readCurrent(_ row: AxisLocalPreviewRow) throws -> String {
         try validateRoot()
         guard row.readable, !row.folder, Self.safeName(row.name), Self.textName(row.name) else { throw AxisLocalPreviewFailure.denied }
         var entry = stat()
         guard fstatat(fd, row.name, &entry, AT_SYMLINK_NOFOLLOW) == 0,
-              previewSameFile(entry, row.evidence) else { throw AxisLocalPreviewFailure.changed }
+              previewSameFile(entry, row.evidence), !previewHidden(entry) else { throw AxisLocalPreviewFailure.changed }
         let file = openat(fd, row.name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
-        guard file >= 0 else { throw AxisLocalPreviewFailure.unreadable }
+        guard file >= 0 else { throw AxisLocalPreviewFailure.changed }
         defer { Darwin.close(file) }
         var info = stat()
         guard fstat(file, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG,
               info.st_dev == root.st_dev, info.st_nlink == 1, info.st_uid == getuid(), (info.st_mode & 0o022) == 0,
-              info.st_size >= 0, info.st_size <= Self.maxBytes, previewSameFile(entry, info) else { throw AxisLocalPreviewFailure.changed }
+              info.st_size >= 0, info.st_size <= Self.maxBytes, !previewHidden(info), previewSameFile(entry, info) else { throw AxisLocalPreviewFailure.changed }
         let size = Int(info.st_size)
         var data = Data(count: size), offset = 0, failed = false
         let deadline = ProcessInfo.processInfo.systemUptime + 2
@@ -187,7 +210,7 @@ final class AxisLocalPreviewLease: @unchecked Sendable {
               previewSameFile(info, after), previewSameFile(after, currentEntry) else { throw AxisLocalPreviewFailure.changed }
         try validateRoot()
         guard let text = String(data: data, encoding: .utf8),
-              !text.unicodeScalars.contains(where: { ($0.value < 32 && ![9,10,13].contains($0.value)) || $0.value == 127 })
+              !text.unicodeScalars.contains(where: { previewForbiddenScalar($0, allowWhitespace: true) })
         else { throw AxisLocalPreviewFailure.unreadable }
         return text
     }
@@ -220,19 +243,68 @@ enum AxisLocalPreviewCommand {
 /// Apple-issued Team signature and the signed explicit policy both match.
 enum AxisLocalPreviewAvailability {
     static let identifier = "com.axis.local.axisClient"
+    // No approved publisher or exact binary anchor exists for this source.
+    // These are independent release-policy pins, not values read from Info.plist.
+    static let approvedPublisherTeam: String? = nil
+    static let approvedPublisherCDHash: String? = nil
+    static let sandbox = "com.apple.security.app-sandbox"
+    static let readOnly = "com.apple.security.files.user-selected.read-only"
+    static let optionalBooleanKeys = [
+        "com.apple.security.files.bookmarks.app-scope",
+        "com.apple.security.network.client"
+    ]
+    static let falseOnlyKeys = ["get-task-allow", "com.apple.security.get-task-allow"]
+    static func exactBoolean(_ value: Any?) -> Bool? {
+        guard let n = value as? NSNumber, CFGetTypeID(n) == CFBooleanGetTypeID() else { return nil }
+        return n.boolValue
+    }
     static func requirement(configuration: Any?, team: Any?, bundle: String?,
-                            entitlement: (String) -> Any?) -> String? {
-        func exactTrue(_ value: Any?) -> Bool {
-            guard let n = value as? NSNumber, CFGetTypeID(n) == CFBooleanGetTypeID() else { return false }
-            return n.boolValue
+                            approvedTeam: String?, approvedCDHash: String?) -> String? {
+        guard bundle == identifier, exactBoolean(configuration) == true,
+              let approvedTeam, approvedTeam.utf8.count == 10,
+              approvedTeam.utf8.allSatisfy({ (65...90).contains($0) || (48...57).contains($0) }),
+              let team = team as? String, team == approvedTeam,
+              let hash = approvedCDHash, hash.utf8.count == 40,
+              hash.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else { return nil }
+        return "anchor apple generic and identifier \"\(identifier)\" and certificate leaf[subject.OU] = \"\(approvedTeam)\" and cdhash H\"\(hash)\""
+    }
+    // Fail closed on *all* unreviewed entitlements including broad file access,
+    // automation and temporary exceptions, even when required bits also match.
+    static func allowedEntitlements(_ signed: [String:Any], team: String,
+                                    task: (String) -> Any?) -> Bool {
+        for key in [sandbox,readOnly] {
+            guard exactBoolean(signed[key]) == true, exactBoolean(task(key)) == true else { return false }
         }
-        guard bundle == identifier, exactTrue(configuration),
-              let team = team as? String, team.utf8.count == 10,
-              team.utf8.allSatisfy({ (65...90).contains($0) || (48...57).contains($0) }) else { return nil }
-        for key in ["com.apple.security.app-sandbox", "com.apple.security.files.user-selected.read-only"] {
-            guard exactTrue(entitlement(key)) else { return nil }
+        for key in optionalBooleanKeys {
+            guard (signed[key] == nil && task(key) == nil) ||
+                (exactBoolean(signed[key]) != nil && exactBoolean(signed[key]) == exactBoolean(task(key))) else { return false }
         }
-        return "anchor apple generic and identifier \"\(identifier)\" and certificate leaf[subject.OU] = \"\(team)\""
+        for key in [
+            "com.apple.security.files.user-selected.read-write",
+            "com.apple.security.files.downloads.read-write",
+            "com.apple.security.files.downloads.read-only",
+            "com.apple.security.files.all.read-write",
+            "com.apple.security.automation.apple-events",
+            "com.apple.security.network.server"
+        ] {
+            guard signed[key] == nil, task(key) == nil else { return false }
+        }
+        for key in falseOnlyKeys {
+            guard (signed[key] == nil || exactBoolean(signed[key]) == false),
+                  (task(key) == nil || exactBoolean(task(key)) == false) else { return false }
+        }
+        for (key,value) in signed {
+            switch key {
+            case sandbox,readOnly: continue
+            case "com.apple.developer.team-identifier":
+                guard value as? String == team, task(key) as? String == team else { return false }
+            case "application-identifier","com.apple.application-identifier":
+                guard value as? String == "\(team).\(identifier)", task(key) as? String == "\(team).\(identifier)" else { return false }
+            default:
+                guard optionalBooleanKeys.contains(key) || falseOnlyKeys.contains(key) else { return false }
+            }
+        }
+        return true
     }
 }
 
@@ -249,7 +321,7 @@ final class AxisLocalProjectPreviewChannel: NSObject, NSTableViewDataSource, NST
     private var operation = false
     private var showReply: FlutterResult?
     private var expiry: DispatchWorkItem?
-    private var observer: NSObjectProtocol?
+    private var observers: [NSObjectProtocol] = []
     private func tr(_ zh: String, _ en: String) -> String { english ? en : zh }
 
     init(window: NSWindow, messenger: FlutterBinaryMessenger) {
@@ -259,31 +331,64 @@ final class AxisLocalProjectPreviewChannel: NSObject, NSTableViewDataSource, NST
         channel.setMethodCallHandler { [weak self] call, reply in
             DispatchQueue.main.async { self?.receive(call, reply) ?? reply(FlutterError(code: "unavailable", message: nil, details: nil)) }
         }
-        observer = NotificationCenter.default.addObserver(forName: NSApplication.willResignActiveNotification, object: NSApp, queue: .main) { [weak self] _ in
-            DispatchQueue.main.async { self?.finish("changed") }
+        for (name, object) in [
+            (NSApplication.willResignActiveNotification, NSApp as AnyObject),
+            (NSWindow.willCloseNotification, window as AnyObject),
+            (NSWindow.didMiniaturizeNotification, window as AnyObject)
+        ] {
+            observers.append(NotificationCenter.default.addObserver(forName:name, object:object, queue:.main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.finish("changed") }
+            })
         }
     }
+    deinit {
+        for observer in observers { NotificationCenter.default.removeObserver(observer) }
+        expiry?.cancel()
+        lease?.revoke()
+        channel.setMethodCallHandler(nil)
+    }
     private static func available() -> Bool {
-        guard let task = SecTaskCreateFromSelf(nil),
+        guard let team = AxisLocalPreviewAvailability.approvedPublisherTeam,
+              let task = SecTaskCreateFromSelf(nil),
               let check = AxisLocalPreviewAvailability.requirement(
                 configuration: Bundle.main.object(forInfoDictionaryKey: "AxisLocalProjectPreviewEnabled"),
                 team: Bundle.main.object(forInfoDictionaryKey: "AxisLocalProjectPreviewTeamIdentifier"),
                 bundle: Bundle.main.bundleIdentifier,
-                entitlement: { SecTaskCopyValueForEntitlement(task, $0 as CFString, nil) }
+                approvedTeam: team, approvedCDHash: AxisLocalPreviewAvailability.approvedPublisherCDHash
               ) else { return false }
-        var code: SecCode?, requirement: SecRequirement?
+        var code: SecCode?, requirement: SecRequirement?, staticCode: SecStaticCode?, info: CFDictionary?
         guard SecCodeCopySelf([], &code) == errSecSuccess, let code,
               SecRequirementCreateWithString(check as CFString, [], &requirement) == errSecSuccess,
-              let requirement else { return false }
-        return SecCodeCheckValidity(code, [], requirement) == errSecSuccess
+              let requirement, SecCodeCheckValidity(code, [], requirement) == errSecSuccess,
+              SecStaticCodeCreateWithPath(Bundle.main.bundleURL as CFURL, [], &staticCode) == errSecSuccess,
+              let staticCode,
+              SecStaticCodeCheckValidity(staticCode, SecCSFlags(rawValue:kSecCSStrictValidate | kSecCSCheckAllArchitectures), requirement) == errSecSuccess,
+              SecCodeCopySigningInformation(staticCode, SecCSFlags(rawValue:kSecCSSigningInformation), &info) == errSecSuccess,
+              let signed = info as? [String:Any],
+              let entitlements = signed[kSecCodeInfoEntitlementsDict as String] as? [String:Any] else { return false }
+        return AxisLocalPreviewAvailability.allowedEntitlements(entitlements, team:team) {
+            SecTaskCopyValueForEntitlement(task, $0 as CFString, nil)
+        }
     }
-    private func current(_ stamp: UInt64) -> Bool { generation == stamp && Self.available() && window?.isVisible == true && NSApp.isActive }
+    private func current(_ stamp: UInt64) -> Bool {
+        generation == stamp && Self.available() && window?.isVisible == true &&
+            window?.isMiniaturized == false && NSApp.isActive && (lease?.isActive ?? true)
+    }
+    // A stale worker never touches a newer sheet. A failure for the current
+    // generation must revoke immediately, not await the five-minute expiry.
+    private func requireCurrent(_ stamp: UInt64) -> Bool {
+        switch AxisLocalPreviewTransition.decide(stamp:stamp,generation:generation,authority:current(stamp)) {
+        case .proceed: return true
+        case .ignoreLate: return false
+        case .revoke: finish("changed"); return false
+        }
+    }
     private func finish(_ outcome: String) {
         generation &+= 1
         expiry?.cancel(); expiry = nil
         lease?.revoke(); lease = nil; handle = nil; operation = false; rows = []
         if let picker { self.picker = nil; picker.cancel(nil) }
-        if let sheet { self.sheet = nil; window?.endSheet(sheet); sheet.orderOut(nil) }
+        if let sheet { self.sheet = nil; if window?.attachedSheet === sheet { window?.endSheet(sheet) }; sheet.orderOut(nil) }
         output?.string = ""; table = nil; output = nil; status = nil; openButton = nil
         let reply = showReply; showReply = nil; reply?(["state": outcome])
     }
@@ -306,7 +411,8 @@ final class AxisLocalProjectPreviewChannel: NSObject, NSTableViewDataSource, NST
                     guard let self else { reply(nil); return }
                     guard self.generation == stamp else { reply(nil); return }
                     self.picker = nil
-                    guard response == .OK, panel.urls.count == 1, let url = panel.url, self.current(stamp) else { reply(nil); return }
+                    guard self.requireCurrent(stamp) else { reply(nil); return }
+                    guard response == .OK, panel.urls.count == 1, let url = panel.url else { reply(nil); return }
                     do {
                         let lease = try AxisLocalPreviewLease(selectedURL: url)
                         let id = UUID().uuidString.lowercased()
@@ -317,7 +423,7 @@ final class AxisLocalProjectPreviewChannel: NSObject, NSTableViewDataSource, NST
                     } catch { self.finish("failed"); reply(FlutterError(code: "unavailable", message: nil, details: nil)) }
                 }
             case .show(let id):
-                guard Self.available(), let window, window.attachedSheet == nil, NSApp.isActive,
+                guard requireCurrent(generation), let window, window.attachedSheet == nil,
                       handle == id, let lease, sheet == nil, showReply == nil else { throw AxisLocalPreviewFailure.denied }
                 showReply = reply
                 buildSheet(window, lease)
@@ -326,9 +432,9 @@ final class AxisLocalProjectPreviewChannel: NSObject, NSTableViewDataSource, NST
         } catch { finish("failed"); reply(FlutterError(code: "unavailable", message: nil, details: nil)) }
     }
     private func verify(_ stamp: UInt64, completion: @escaping (Bool) -> Void) {
-        guard current(stamp), let id = handle else { completion(false); return }
+        guard requireCurrent(stamp), let id = handle else { completion(false); return }
         var done = false
-        func settle(_ ok: Bool) { guard !done else { return }; done = true; completion(ok && current(stamp) && handle == id) }
+        func settle(_ ok: Bool) { guard !done else { return }; done = true; completion(ok && requireCurrent(stamp) && handle == id) }
         channel.invokeMethod("verifyCurrent", arguments: ["handle":id]) { value in
             DispatchQueue.main.async {
                 let ok = value as? NSNumber
@@ -341,13 +447,13 @@ final class AxisLocalProjectPreviewChannel: NSObject, NSTableViewDataSource, NST
         let stamp = generation; operation = true
         status?.stringValue = tr("正在核对并读取目录…", "Verifying and listing folder…")
         verify(stamp) { [weak self] ok in
-            guard let self, self.current(stamp), ok else { if self?.generation == stamp { self?.finish("changed") }; return }
+            guard let self, self.requireCurrent(stamp), ok else { if self?.generation == stamp { self?.finish("changed") }; return }
             DispatchQueue.global(qos: .userInitiated).async {
                 let result = Result { try lease.listing() }
                 DispatchQueue.main.async {
-                    guard self.current(stamp) else { return }
+                    guard self.requireCurrent(stamp) else { return }
                     self.verify(stamp) { ok in
-                        guard self.current(stamp), ok else { if self.generation == stamp { self.finish("changed") }; return }
+                        guard self.requireCurrent(stamp), ok else { if self.generation == stamp { self.finish("changed") }; return }
                         self.operation = false
                         switch result {
                         case .success(let listing):
@@ -356,7 +462,7 @@ final class AxisLocalProjectPreviewChannel: NSObject, NSTableViewDataSource, NST
                                 ? self.tr("没有符合条件的可见文件。", "No eligible visible entries.")
                                 : self.tr("已列出 \(listing.rows.count) 项，仅第一层。", "Listed \(listing.rows.count) entries, first level only.")
                             if listing.limited { self.status?.stringValue += self.tr(" 已达到读取上限，列表不完整。", " Limit reached; listing is incomplete.") }
-                        case .failure: self.status?.stringValue = self.tr("目录无法读取或已变更，请关闭后重新选择。", "Folder unavailable or changed. Close and choose again.")
+                        case .failure: self.finish("changed")
                         }
                     }
                 }
@@ -364,23 +470,25 @@ final class AxisLocalProjectPreviewChannel: NSObject, NSTableViewDataSource, NST
         }
     }
     @objc private func openSelected() {
-        guard !operation, let lease, let selected = table?.selectedRow, rows.indices.contains(selected), rows[selected].readable else { return }
+        guard requireCurrent(generation), !operation, let lease, let selected = table?.selectedRow, rows.indices.contains(selected), rows[selected].readable else { return }
         let row = rows[selected], stamp = generation; operation = true; openButton?.isEnabled = false; table?.isEnabled = false; output?.string = ""
         status?.stringValue = tr("正在核对并读取所选文本…", "Verifying and reading the selected text…")
         verify(stamp) { [weak self] ok in
-            guard let self, self.current(stamp), ok else { if self?.generation == stamp { self?.finish("changed") }; return }
+            guard let self, self.requireCurrent(stamp), ok else { if self?.generation == stamp { self?.finish("changed") }; return }
             DispatchQueue.global(qos: .userInitiated).async {
                 let result = Result { try lease.read(row) }
                 DispatchQueue.main.async {
-                    guard self.current(stamp) else { return }
+                    guard self.requireCurrent(stamp) else { return }
                     self.verify(stamp) { ok in
-                        guard self.current(stamp), ok else { if self.generation == stamp { self.finish("changed") }; return }
+                        guard self.requireCurrent(stamp), ok else { if self.generation == stamp { self.finish("changed") }; return }
                         self.operation = false; self.table?.isEnabled = true
                         guard self.table?.selectedRow == selected else { self.updateOpen(); return }
                         switch result {
                         case .success(let text): self.output?.string = text
-                            self.status?.stringValue = self.tr("只读文本 · \(row.name)", "Read-only text · \(row.name)")
-                        case .failure: self.status?.stringValue = self.tr("文件已变更、不可读或不是受支持文本；没有显示内容。", "File changed, unreadable or not supported text; no content shown.")
+                            self.status?.stringValue = self.tr("已核实的只读快照 · \(row.name)", "Verified read-only snapshot · \(row.name)")
+                        case .failure(let error):
+                            if case AxisLocalPreviewFailure.changed = error { self.finish("changed"); return }
+                            self.status?.stringValue = self.tr("文件不可读或不是受支持文本；没有显示内容。", "File unreadable or not supported text; no content shown.")
                         }
                         self.updateOpen()
                     }
