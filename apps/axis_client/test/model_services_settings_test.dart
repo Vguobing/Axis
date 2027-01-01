@@ -64,6 +64,44 @@ void main() {
   });
 
   testWidgets(
+    'DeepSeek setup consumes native availability only and stays read-only',
+    (tester) async {
+      const native = MethodChannel('axis/native-local-provider-v1');
+      final methods = <String>[];
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(native, (call) async {
+        methods.add(call.method);
+        return {
+          'version': 1,
+          'source': 'mac-local-provider-registry-v1',
+          'value': {'state': 'unavailable', 'reason': 'profileUnverified'},
+        };
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(native, null));
+      final inventory = LocalModelStatusController();
+      await openModelSettings(tester, inventory: inventory);
+      expect(methods, isEmpty);
+      await tester.tap(find.byKey(section));
+      await tester.pumpAndSettle();
+      expect(find.text('DeepSeek · 官方 API'), findsOneWidget);
+      expect(find.text('待系统权限验证'), findsOneWidget);
+      expect(methods, ['availability']);
+      await tester.pump(const Duration(seconds: 2));
+      expect(methods, ['availability']);
+      expect(
+        find.descendant(
+          of: find.byKey(content),
+          matching: find.byType(TextField),
+        ),
+        findsNothing,
+      );
+      await tester.pumpWidget(const SizedBox());
+      inventory.dispose();
+    },
+  );
+
+  testWidgets(
     'unbound model settings are keyboard accessible, truthful and read-only at narrow width',
     (tester) async {
       final inventory = LocalModelStatusController();

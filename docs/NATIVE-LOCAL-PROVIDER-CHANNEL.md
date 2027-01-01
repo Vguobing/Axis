@@ -136,3 +136,9 @@ cleanup（不枚举其它凭据），实际 native UI 与生命周期。只有�
   路径检查；不安装、不启动 app，不签名。独立 native 14 组测试仍使用
   temporary fixture/fake items/transport/presenter。实际 UI 跨进程/
   Window 交互和 signed profile factory、真实 OS group proof 等仍未验证。
+
+## 普通模型设置已接通只读可用性（2027-01-01）
+
+- `AxisPreferences._modelSettings` 新增「外部模型账户 / DeepSeek 官方 API」真实本机状态行：每次设置路由首次进入模型设置仅一次调用已有 `NativeLocalProviderApi.availability()`，不在打开其他设置时查询，不后台轮询、不调用 list/refresh/provider GET、不开安全输入界面。原生 `AxisNativeLocalProviderFlutterBridge` 的实际默认 unavailable 原因经既有严格 DTO 解析，映射到中文/英文「暂未开放 / 待安全验证 / 待系统权限验证 / 暂不可用」及说明；channel 缺失/坏响应/异常明确未知，不显示零额度、登录成功或假可用按钮。验证 ready 也只代表本机 native setup 能力，不证明已登录、余额或模型可用；本页持续只读，没有点击入口。原 provider factory、权限、Keychain、签名与模型状态均未改变。
+- 9项状态展示/普通设置专项均通过，含只在进入模型设置时一次 `availability`、不轮询、无密钥字段、错误闭锁、原有窄窗/候选/目录展示回归。对应四文件 Dart analyze clean。未运行正式 native/签名QA，无真实 provider/账号/凭据/网络。
+- 最短真实产品纵切仍按原生单一权威：S1 已存在独立签名 `providerSigningQA` 及实际 profile/组/硬化证明见 2027-01-01工作日志12:00，实际假 item增、独立重开读、删及不存在核验未执行（上次授权卡超时，不能绕过）；该独立不同组不等于正式Axis真实组。之后需实际正式签名/组授权证明、原生可信 factory 和安全 sheet/前后台/撤销/未知行为实机验收。随后本人在原生 NSSecureTextField 输入专用 API key，原生 vault 唯一持有密钥，Flutter/Node只传公开 scope/account metadata（不接触 key 或 native binding ref）；本人另行明确授权一次固定官方 DeepSeek balance GET，native broker 先核同 scope/epoch和授权，再消耗一次请求票据，结果只通过剥离私密信息的余额DTO进入UI。失败/取消/权限不足保持 unknown、不重复网络请求，未知余额不为零。不能以合成流程、只读UI或独立签名证据代替实际官方 GET 验收，也不把可调用 API key 虚称只能查余额。未达真实签名/owner授权仍保持 production gate closed。

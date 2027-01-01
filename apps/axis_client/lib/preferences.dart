@@ -7,6 +7,8 @@ import 'package:material_ui/material_ui.dart';
 import 'workspace_settings.dart';
 import 'local_model_status.dart';
 import 'local_model_settings_presentation.dart';
+import 'native_local_provider_api.dart';
+import 'native_provider_availability_presentation.dart';
 
 /// Non-sensitive client appearance. Never contains host/session settings.
 class AxisAppearance {
@@ -151,6 +153,10 @@ class _AxisPreferencesState extends State<AxisPreferences> {
   bool get storageFailed =>
       widget.appearanceFailureListenable?.value ?? widget.storageFailed;
   late final Future<AxisBuildInfo> _buildInfo = const NativeBuildInfo().load();
+  // Lazy, one read-only native availability observation per settings route.
+  // No account list, credential input, provider query, polling or retry.
+  late final Future<NativeProviderAvailability> _nativeProviderAvailability =
+      NativeLocalProviderApi().availability();
   bool _checkingUpdate = false;
   AxisUpdateCheck? _updateState;
   Future<void> _checkUpdate() async {
@@ -1109,6 +1115,44 @@ class _AxisPreferencesState extends State<AxisPreferences> {
           tr(
             '目录发现不代表运行测试、账户登录或额度可查。打开设置不会主动读取或刷新目录。',
             'Catalogue discovery does not prove execution, sign-in or quota access. Opening Settings does not read or refresh the catalogue.',
+          ),
+          style: type.bodySmall?.copyWith(color: colors.onSurfaceVariant),
+        ),
+        const SizedBox(height: 20),
+        _groupLabel(tr('外部模型账户', 'External model accounts')),
+        _group([
+          FutureBuilder<NativeProviderAvailability>(
+            future: _nativeProviderAvailability,
+            builder: (context, snapshot) {
+              final value = snapshot.data;
+              final presentation = value == null
+                  ? null
+                  : NativeProviderAvailabilityPresentation.from(
+                      value,
+                      english: english,
+                    );
+              return _settingRow(
+                'DeepSeek · ${tr('官方 API', 'Official API')}',
+                presentation?.detail ??
+                    (snapshot.connectionState == ConnectionState.done
+                        ? tr(
+                            '无法确认本机安全设置，账户和余额未知。',
+                            'Native setup unconfirmed. Account and balance unknown.',
+                          )
+                        : tr('正在核对本机安全设置状态。', 'Checking native setup status.')),
+                _modelStatusChip(
+                  presentation?.title ?? tr('待核实', 'Unconfirmed'),
+                  warning: presentation?.canRequestNativeSetup != true,
+                ),
+              );
+            },
+          ),
+        ]),
+        const SizedBox(height: 8),
+        Text(
+          tr(
+            '账户和余额尚未确认；本页仅展示本机设置能力，不接受密钥或查询额度。',
+            'Account and balance not confirmed. This page only shows native setup capability; it does not accept keys or query quota.',
           ),
           style: type.bodySmall?.copyWith(color: colors.onSurfaceVariant),
         ),
