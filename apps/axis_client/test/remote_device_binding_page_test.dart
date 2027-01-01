@@ -120,6 +120,123 @@ Future<void> page(WidgetTester t, FakeNative n) async {
   if (n.enabled) await tap(t, 'remote-durable-binding');
 }
 
+JsonMap message(String sid, int seq, String body) => {
+  'seq': seq,
+  'id': 'm-$seq',
+  'sessionId': sid,
+  'role': 'user',
+  'body': body,
+  'createdAt': now - 1000,
+  'actionId': null,
+};
+typedef JsonMap = Map<String, Object?>;
+JsonMap readState({
+  String sid = 's1',
+  int sequence = 0,
+  int serverTime = now,
+}) => {
+  'device': {'id': actor, 'name': 'iPhone', 'role': 'approver'},
+  'sessions': [],
+  'actions': [],
+  'events': sequence == 0
+      ? []
+      : [
+          {'seq': sequence},
+        ],
+  'sequence': sequence,
+  'serverTime': serverTime,
+  'workbench': {
+    'mode': 'scripted-demo',
+    'modelCalls': 0,
+    'projects': [
+      {'id': 'p1', 'name': '真实记录项目', 'createdAt': now - 5000},
+    ],
+    'sessions': [
+      {
+        'id': 's1',
+        'projectId': 'p1',
+        'title': '第一会话',
+        'updatedAt': now,
+        'messageCount': 3,
+        'pendingCount': 1,
+      },
+      {
+        'id': 's2',
+        'projectId': 'p1',
+        'title': '第二会话',
+        'updatedAt': now,
+        'messageCount': 1,
+        'pendingCount': 0,
+      },
+    ],
+    'selectedSessionId': sid,
+    'messages': sid == 's1'
+        ? [message('s1', 5, '现有消息一'), message('s1', 6, '现有消息二')]
+        : [message('s2', 7, '第二个会话的记录')],
+    'actions': sid == 's1'
+        ? [
+            {
+              'id': 'a1',
+              'sessionId': 's1',
+              'kind': 'demo_marker',
+              'title': '已有审批',
+              'description': '无害记录',
+              'revision': 1,
+              'digest': 'e' * 64,
+              'status': 'pending',
+              'createdAt': now - 1000,
+              'decidedAt': null,
+              'decidedBy': null,
+              'effectCount': 0,
+            },
+          ]
+        : [],
+  },
+};
+JsonMap envelope(
+  String field,
+  Object? value, {
+  String id = actor,
+  int? generation = 2,
+}) => {
+  'handle': handle,
+  'scope': scope,
+  'actorId': id,
+  'generation': generation,
+  field: value,
+};
+FakeNative readonlyNative() {
+  final r = {
+    ...expired(),
+    'credentialIssuedAt': now - 1,
+    'expiresAt': now + ttl - 1,
+    'status': 'ready',
+  };
+  return FakeNative()
+    ..replies.addAll({
+      'prepareReconnect': r,
+      'reconnect': {
+        ...r,
+        'name': 'iPhone',
+        'saved': true,
+        'status': 'verified',
+      },
+      'workbenchState': envelope('state', readState()),
+      'workbenchHistory': envelope('history', {
+        'sessionId': 's1',
+        'messages': [message('s1', 2, '更早的记录')],
+        'hasMore': false,
+        'nextBeforeSeq': null,
+      }),
+    });
+}
+
+Future<void> openReadonly(WidgetTester t, FakeNative n) async {
+  await page(t, n);
+  await tap(t, 'v2-check-saved');
+  await tap(t, 'v2-reconnect');
+}
+
 void main() {
   testWidgets(
     'unsigned/default unavailable profile has no durable entry or extra secret action',
@@ -333,6 +450,106 @@ void main() {
       expect(n.calls, ['prepareReconnect', 'reconnect']);
       expect(key('v2-verified'), findsOneWidget);
       expect(n.scans, 0);
+    },
+  );
+  testWidgets(
+    'verified native handle opens explicit read-only workbench, reads older history and switches exact session',
+    (t) async {
+      final n = readonlyNative();
+      await openReadonly(t, n);
+      expect(n.calls, ['prepareReconnect', 'reconnect']);
+      await tap(t, 'v2-workbench-open');
+      expect(n.calls.last, 'workbenchState');
+      expect(n.args.last, {
+        'handle': handle,
+        'sessionId': null,
+        'timeoutMs': 15000,
+      });
+      expect(find.textContaining('远程工作台 · 只读'), findsOneWidget);
+      expect(find.text('现有消息一'), findsOneWidget);
+      expect(find.text('已有审批'), findsOneWidget);
+      expect(find.text('等待处理'), findsOneWidget);
+      expect(find.byType(TextField), findsNothing);
+      expect(find.widgetWithText(FilledButton, '批准'), findsNothing);
+      await tap(t, 'v2-workbench-older');
+      expect(n.calls.last, 'workbenchHistory');
+      expect(n.args.last, {
+        'handle': handle,
+        'sessionId': 's1',
+        'beforeSeq': 5,
+        'limit': 50,
+        'timeoutMs': 15000,
+      });
+      expect(find.text('更早的记录'), findsOneWidget);
+      expect(key('v2-workbench-older'), findsNothing);
+      n.replies['workbenchState'] = envelope('state', readState(sid: 's2'));
+      await t.ensureVisible(key('v2-workbench-session'));
+      await t.tap(key('v2-workbench-session'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('真实记录项目 · 第二会话').last);
+      await t.pumpAndSettle();
+      expect(n.args.last['sessionId'], 's2');
+      expect(find.text('第二个会话的记录'), findsOneWidget);
+      expect(find.text('更早的记录'), findsNothing);
+      expect(n.calls.where((m) => m == 'workbenchState').length, 2);
+      expect(t.takeException(), isNull);
+    },
+  );
+  testWidgets(
+    'wrong native actor/generation or regressed state rejects read-only content and clears session',
+    (t) async {
+      final n = readonlyNative();
+      n.replies['workbenchState'] = envelope('state', readState(sequence: 1));
+      await openReadonly(t, n);
+      await tap(t, 'v2-workbench-open');
+      expect(find.text('现有消息一'), findsOneWidget);
+      n.replies['workbenchState'] = envelope('state', readState(sequence: 0));
+      await tap(t, 'v2-workbench-refresh');
+      expect(find.text('现有消息一'), findsNothing);
+      expect(key('v2-check-saved'), findsOneWidget);
+      expect(n.calls.last, 'close');
+      n.replies['workbenchState'] = envelope(
+        'state',
+        readState(),
+        generation: 3,
+      );
+      await tap(t, 'v2-check-saved');
+      await tap(t, 'v2-reconnect');
+      await tap(t, 'v2-workbench-open');
+      expect(find.text('现有消息一'), findsNothing);
+      expect(n.calls.last, 'close');
+    },
+  );
+  testWidgets(
+    'wrong history session never merges with current session; late background state does not return',
+    (t) async {
+      final n = readonlyNative();
+      await openReadonly(t, n);
+      await tap(t, 'v2-workbench-open');
+      n.replies['workbenchHistory'] = envelope('history', {
+        'sessionId': 's2',
+        'messages': [message('s2', 2, '禁止混入')],
+        'hasMore': false,
+        'nextBeforeSeq': null,
+      });
+      await tap(t, 'v2-workbench-older');
+      expect(find.text('禁止混入'), findsNothing);
+      expect(find.text('现有消息一'), findsNothing);
+      await tap(t, 'v2-check-saved');
+      await tap(t, 'v2-reconnect');
+      n.deferMethod = 'workbenchState';
+      n.deferred = Completer<Object?>();
+      await t.ensureVisible(key('v2-workbench-open'));
+      await t.tap(key('v2-workbench-open'));
+      await t.pump();
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      await t.pump();
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await t.pump();
+      n.deferred!.complete(envelope('state', readState()));
+      await t.pumpAndSettle();
+      expect(find.text('现有消息一'), findsNothing);
+      expect(key('v2-check-saved'), findsOneWidget);
     },
   );
 }

@@ -1,7 +1,7 @@
 // Explicit V2 device-binding journey. No bearer, installation key or storage
 // selector is accepted from the UI; the native channel owns all authorities.
-// Not a remote workbench connection: the page reports verified authorization
-// metadata only. The entry point is hidden unless the native build admits it.
+// Verified authorization is distinct from the explicitly requested read-only
+// workbench. No business writes. The entry is hidden unless the build admits it.
 import 'dart:async';
 
 import 'package:flutter/services.dart';
@@ -9,6 +9,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'remote_contract.dart';
 import 'remote_invitation_v2.dart';
+import 'remote_readonly_workbench.dart';
 
 abstract interface class RemoteBindingNative {
   Future<bool> available();
@@ -150,6 +151,7 @@ class _RemoteDeviceBindingPageState extends State<RemoteDeviceBindingPage>
   RemoteScope? _verifiedInviteScope;
   int? _verifiedInviteExpires;
   _Selection? _selection, _receipt;
+  RemoteReadonlyWorkbenchState? _workbench;
   bool _busy = false,
       _scanning = false,
       _foreground = true,
@@ -218,6 +220,7 @@ class _RemoteDeviceBindingPageState extends State<RemoteDeviceBindingPage>
       _verifiedInviteExpires = null;
       _selection = null;
       _receipt = null;
+      _workbench = null;
       _invitation.clear();
       _phase = _BindingPhase.choose;
       _notice = notice;
@@ -602,6 +605,90 @@ class _RemoteDeviceBindingPageState extends State<RemoteDeviceBindingPage>
     }, mutation: true);
   }
 
+  Object? _boundWorkbenchBody(Object? raw, _Selection selected, String field) {
+    final envelope = _object(raw, {
+      'handle',
+      'scope',
+      'actorId',
+      'generation',
+      field,
+    });
+    if (_handleOf(envelope) != selected.handle ||
+        _scope(envelope['scope']) != selected.scope ||
+        envelope['actorId'] != selected.actor ||
+        envelope['generation'] != selected.generation ||
+        selected.expires <= widget.now()) {
+      throw const FormatException('Unverified workbench identity');
+    }
+    return envelope[field];
+  }
+
+  Future<void> _readWorkbench([String? sessionId]) async {
+    final selected = _receipt;
+    if (!_canAct ||
+        _phase != _BindingPhase.verified ||
+        _handle == null ||
+        selected == null) {
+      return;
+    }
+    if (selected.expires <= widget.now()) {
+      _reset(
+        notice: tr(
+          '授权到期，请重新检查并续期。',
+          'Authorization expired. Check it again and renew.',
+        ),
+      );
+      return;
+    }
+    await _perform(
+      'workbenchState',
+      {'handle': selected.handle, 'sessionId': sessionId, 'timeoutMs': 15000},
+      (raw) {
+        _workbench = RemoteReadonlyWorkbenchState.parse(
+          _boundWorkbenchBody(raw, selected, 'state'),
+          actor: selected.actor,
+          requested: sessionId,
+          prior: _workbench,
+        );
+      },
+    );
+  }
+
+  Future<void> _olderWorkbench() async {
+    final selected = _receipt, prior = _workbench;
+    if (!_canAct ||
+        _handle == null ||
+        selected == null ||
+        prior == null ||
+        !prior.hasOlder ||
+        prior.selected == null ||
+        prior.cursor == null ||
+        prior.messages.length >= 300) {
+      return;
+    }
+    final sid = prior.selected!,
+        before = prior.cursor!,
+        limit = (300 - prior.messages.length).clamp(1, 50);
+    await _perform(
+      'workbenchHistory',
+      {
+        'handle': selected.handle,
+        'sessionId': sid,
+        'beforeSeq': before,
+        'limit': limit,
+        'timeoutMs': 15000,
+      },
+      (raw) {
+        _workbench = prior.prependHistory(
+          _boundWorkbenchBody(raw, selected, 'history'),
+          sessionId: sid,
+          beforeSeq: before,
+          limit: limit,
+        );
+      },
+    );
+  }
+
   Widget _action(String key, String text, VoidCallback onPressed) =>
       FilledButton(
         key: ValueKey(key),
@@ -766,12 +853,42 @@ class _RemoteDeviceBindingPageState extends State<RemoteDeviceBindingPage>
                     _device(_receipt!),
                     const SizedBox(height: 12),
                     Text(
-                      tr(
-                        '设备授权已验证并保存。此入口尚未连接远程工作台。',
-                        'Device authorization verified and saved. This entry does not yet connect the remote workbench.',
-                      ),
+                      _workbench != null
+                          ? tr(
+                              '设备授权已验证并保存。',
+                              'Device authorization verified and saved.',
+                            )
+                          : tr(
+                              '设备授权已验证并保存。此入口尚未连接远程工作台。',
+                              'Device authorization verified and saved. This entry does not yet connect the remote workbench.',
+                            ),
                       key: const ValueKey('v2-verified'),
                     ),
+                    if (_handle != null && _workbench == null)
+                      _action(
+                        'v2-workbench-open',
+                        tr('查看远程工作台（只读）', 'View remote workbench (read only)'),
+                        _readWorkbench,
+                      ),
+                    if (_handle == null)
+                      TextButton(
+                        key: const ValueKey('v2-recheck-after-save'),
+                        onPressed: _canAct ? () => _reset() : null,
+                        child: Text(
+                          tr('重新验证并查看工作台', 'Recheck to view workbench'),
+                        ),
+                      ),
+                    if (_workbench != null) ...[
+                      const SizedBox(height: 16),
+                      RemoteReadonlyWorkbenchView(
+                        english: widget.english,
+                        state: _workbench!,
+                        busy: !_canAct,
+                        onSession: _readWorkbench,
+                        onRefresh: () => _readWorkbench(_workbench!.selected),
+                        onOlder: _olderWorkbench,
+                      ),
+                    ],
                     _action('v2-check-again', tr('完成', 'Done'), () {
                       _reset();
                       Navigator.of(context).pop();
