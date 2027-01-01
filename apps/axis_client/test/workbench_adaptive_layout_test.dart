@@ -306,7 +306,11 @@ void main() {
       first.pending();
       await tester.pumpAndSettle();
       expect(inspector, findsNothing);
-      expect(find.text('审批 (1)'), findsOneWidget);
+      expect(
+        find.descendant(of: toggle, matching: find.text('1')),
+        findsOneWidget,
+      );
+      expect(find.text('审批 (1)'), findsNothing);
       await first.screenshot(tester, 'pending-engaged-dark-zh');
       await first.dispose(tester);
       final old = Fixture(LegacyStore(), visual: true, english: true);
@@ -540,7 +544,11 @@ void main() {
       );
       await f.mount(tester);
       expect(inspector, findsNothing);
-      expect(find.text('审批 (1)'), findsOneWidget);
+      expect(
+        find.descendant(of: toggle, matching: find.text('1')),
+        findsOneWidget,
+      );
+      expect(find.text('审批 (1)'), findsNothing);
       expect(store.saves, isEmpty);
       await tester.tap(toggle);
       await tester.pumpAndSettle();
@@ -587,7 +595,11 @@ void main() {
       await tester.pumpAndSettle();
       expect(inspector, findsNothing);
       expect(scroll.position.pixels, closeTo(pixels, 0.1));
-      expect(find.text('审批 (1)'), findsOneWidget);
+      expect(
+        find.descendant(of: toggle, matching: find.text('1')),
+        findsOneWidget,
+      );
+      expect(find.text('审批 (1)'), findsNothing);
       f.fresh = false;
       f.otherCount = 2;
       f.revise();
@@ -635,7 +647,11 @@ void main() {
       f.pending();
       await tester.pumpAndSettle();
       expect(inspector, findsNothing);
-      expect(find.text('审批 (1)'), findsOneWidget);
+      expect(
+        find.descendant(of: toggle, matching: find.text('1')),
+        findsOneWidget,
+      );
+      expect(find.text('审批 (1)'), findsNothing);
       expect(tester.getRect(composer), before);
       expect(tester.widget<TextField>(composer).controller, same(controller));
       expect(controller!.text, '原草稿');

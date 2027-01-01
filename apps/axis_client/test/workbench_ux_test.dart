@@ -185,7 +185,14 @@ void main() {
         tester.getRect(find.byTooltip('刷新主机')).left,
         greaterThan(tester.getRect(spacer).right),
       );
-      expect(find.text('审批 (1)'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('axis-workspace-approval-toggle')),
+          matching: find.text('1'),
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('审批 (1)'), findsNothing);
       expect(find.text('状态未知'), findsOneWidget);
       final bottomGear = find.byKey(
         const ValueKey('axis-workspace-bottom-settings'),
@@ -241,7 +248,7 @@ void main() {
       expect(route, findsOneWidget);
       expect(find.text('本地演练 · 未调用 AI'), findsNothing);
       final original = tester.getRect(gear);
-      await tester.tap(find.byTooltip('隐藏项目与会话'));
+      await tester.tap(find.byTooltip('隐藏项目与会话 (⌥⌘1)'));
       await tester.pumpAndSettle();
       expect(tester.getRect(gear), original);
       await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);

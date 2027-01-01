@@ -1139,10 +1139,15 @@ class _AxisPreferencesState extends State<AxisPreferences> {
     final type = Theme.of(context).textTheme;
     Widget button(_SettingsSection value, {bool compactLabel = false}) {
       final selected = value == _activeSection;
+      final neutralDesktop = widget.isMac && vertical;
       final color = selected
-          ? colors.onPrimaryContainer
+          ? (neutralDesktop ? colors.onSurface : colors.onPrimaryContainer)
           : colors.onSurfaceVariant;
-      final icon = Icon(_sectionIcon(value), size: 18, color: color);
+      final icon = Icon(
+        _sectionIcon(value),
+        size: 18,
+        color: selected && neutralDesktop ? colors.primary : color,
+      );
       final label = Text(
         compactLabel
             ? switch (value) {
@@ -1169,10 +1174,10 @@ class _AxisPreferencesState extends State<AxisPreferences> {
           focusNode: _navigationFocus[value],
           onPressed: () => _selectSection(value),
           style: TextButton.styleFrom(
-            minimumSize: const Size(0, 44),
+            minimumSize: Size(0, neutralDesktop ? 36 : 44),
             padding: EdgeInsets.symmetric(
-              horizontal: vertical ? 10 : 3,
-              vertical: 7,
+              horizontal: vertical ? 9 : 3,
+              vertical: neutralDesktop ? 5 : 7,
             ),
             tapTargetSize: MaterialTapTargetSize.shrinkWrap,
             shape: RoundedRectangleBorder(
@@ -1180,7 +1185,9 @@ class _AxisPreferencesState extends State<AxisPreferences> {
             ),
             foregroundColor: color,
             backgroundColor: selected
-                ? colors.primaryContainer
+                ? (neutralDesktop
+                      ? colors.surfaceContainerHigh
+                      : colors.primaryContainer)
                 : Colors.transparent,
           ),
           child: vertical || horizontalCompact
@@ -1201,6 +1208,51 @@ class _AxisPreferencesState extends State<AxisPreferences> {
     }
 
     if (vertical) {
+      if (widget.isMac) {
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            for (final group in [
+              (
+                tr('工作区', 'WORKSPACE'),
+                [
+                  _SettingsSection.appearance,
+                  _SettingsSection.layout,
+                  _SettingsSection.keyboard,
+                ],
+              ),
+              (
+                tr('连接', 'CONNECTIONS'),
+                [_SettingsSection.connection, _SettingsSection.models],
+              ),
+              (
+                tr('支持', 'SUPPORT'),
+                [_SettingsSection.guide, _SettingsSection.about],
+              ),
+            ])
+              if (group.$2.any(_sections.contains)) ...[
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(9, 6, 6, 6),
+                  child: Text(
+                    group.$1,
+                    style: type.labelSmall?.copyWith(
+                      color: colors.onSurfaceVariant,
+                      fontWeight: FontWeight.w600,
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                for (final value in group.$2.where(_sections.contains))
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 2),
+                    child: button(value),
+                  ),
+                const SizedBox(height: 12),
+              ],
+          ],
+        );
+      }
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [

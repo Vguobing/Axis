@@ -212,7 +212,14 @@ void main() {
           '${size.width.toInt()}-${dark.name}-${english ? 'en' : 'zh'}',
         );
         if (size.width >= 1050) {
-          final approval = find.text(tr('审批 (0)', 'Approvals (0)'));
+          final approval = find.byKey(
+            const ValueKey('axis-workspace-approval-toggle'),
+          );
+          expect(find.text(tr('审批 (0)', 'Approvals (0)')), findsNothing);
+          expect(
+            find.byKey(const ValueKey('axis-approval-count')),
+            findsNothing,
+          );
           final before = tester
               .getRect(find.byKey(const ValueKey('axis-central-slot')))
               .width;

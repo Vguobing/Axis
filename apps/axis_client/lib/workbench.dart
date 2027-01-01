@@ -2523,56 +2523,62 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
               Padding(
                 padding: EdgeInsets.fromLTRB(
                   chatGutter(desktop, false),
-                  11,
+                  desktop && widget.integratedMacChrome ? 9 : 11,
                   chatGutter(desktop, false),
-                  12,
+                  desktop && widget.integratedMacChrome ? 9 : 12,
                 ),
                 child: centeredContent(
                   SizedBox(
                     key: const ValueKey('axis-conversation-heading'),
                     width: double.infinity,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Tooltip(
-                          message: sessionTitle(s),
-                          excludeFromSemantics: true,
-                          child: Text(
-                            sessionTitle(s),
-                            style:
-                                (desktop ? type.titleLarge : type.titleMedium)
-                                    ?.copyWith(fontWeight: FontWeight.w600),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                        const SizedBox(height: 4),
-                        Tooltip(
-                          message: selectedProjectTitle,
-                          excludeFromSemantics: true,
-                          child: Row(
+                    child: desktop && widget.integratedMacChrome
+                        ? _desktopConversationHeading(s)
+                        : Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Icon(
-                                Icons.folder_outlined,
-                                size: 13,
-                                color: colors.onSurfaceVariant,
-                              ),
-                              const SizedBox(width: 5),
-                              Flexible(
+                              Tooltip(
+                                message: sessionTitle(s),
+                                excludeFromSemantics: true,
                                 child: Text(
-                                  selectedProjectTitle,
-                                  style: type.labelSmall?.copyWith(
-                                    color: colors.onSurfaceVariant,
-                                  ),
+                                  sessionTitle(s),
+                                  style:
+                                      (desktop
+                                              ? type.titleLarge
+                                              : type.titleMedium)
+                                          ?.copyWith(
+                                            fontWeight: FontWeight.w600,
+                                          ),
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                 ),
                               ),
+                              const SizedBox(height: 4),
+                              Tooltip(
+                                message: selectedProjectTitle,
+                                excludeFromSemantics: true,
+                                child: Row(
+                                  children: [
+                                    Icon(
+                                      Icons.folder_outlined,
+                                      size: 13,
+                                      color: colors.onSurfaceVariant,
+                                    ),
+                                    const SizedBox(width: 5),
+                                    Flexible(
+                                      child: Text(
+                                        selectedProjectTitle,
+                                        style: type.labelSmall?.copyWith(
+                                          color: colors.onSurfaceVariant,
+                                        ),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
                             ],
                           ),
-                        ),
-                      ],
-                    ),
                   ),
                 ),
               ),
@@ -3137,6 +3143,72 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
     );
   }
 
+  Widget _desktopConversationHeading(Json session) => LayoutBuilder(
+    builder: (context, limits) {
+      final project = Tooltip(
+        message: selectedProjectTitle,
+        excludeFromSemantics: true,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              Icons.folder_outlined,
+              size: 14,
+              color: colors.onSurfaceVariant,
+            ),
+            const SizedBox(width: 5),
+            Flexible(
+              child: Text(
+                selectedProjectTitle,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: type.labelMedium?.copyWith(
+                  color: colors.onSurfaceVariant,
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+      final heading = Tooltip(
+        message: sessionTitle(session),
+        excludeFromSemantics: true,
+        child: Text(
+          sessionTitle(session),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: type.titleMedium?.copyWith(fontWeight: FontWeight.w600),
+        ),
+      );
+      // Dense breadcrumb at ample widths, otherwise preserve the exact title
+      // with its own line. No change to the central content/gutter alignment.
+      if (limits.maxWidth >= 520 &&
+          MediaQuery.textScalerOf(context).scale(14) <= 18) {
+        return Row(
+          children: [
+            ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: limits.maxWidth * 0.30),
+              child: project,
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 9),
+              child: Icon(
+                Icons.chevron_right,
+                size: 15,
+                color: colors.onSurfaceVariant,
+              ),
+            ),
+            Expanded(child: heading),
+          ],
+        );
+      }
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [project, const SizedBox(height: 4), heading],
+      );
+    },
+  );
+
   Widget _connectionStatus({required bool quiet}) => Tooltip(
     message:
         '${widget.fresh ? tr('已同步', 'Synchronized') : tr('状态未知', 'State unknown')} · ${widget.deviceName} · ${widget.host} · ${tr('记录', 'Seq')} ${widget.sequence}',
@@ -3206,6 +3278,74 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
           ),
         );
 
+  // Mac chrome follows the compact inspector controls of a desktop editor:
+  // the icon toggles the panel, the count is data (not a permanent label).
+  // Keep the full action, count and uncertain status in accessibility/tooltip.
+  Widget _desktopApprovalControl(bool wide) {
+    final expanded = wide ? rightOpen : tab == 2;
+    final needsAttention = widget.fresh && pendingCount > 0;
+    final foreground = needsAttention
+        ? colors.onTertiaryContainer
+        : colors.onSurfaceVariant;
+    final label = !widget.fresh
+        ? tr(
+            '审批待核实，上次已知 $pendingCount 条',
+            'Approval status unconfirmed, $pendingCount last known',
+          )
+        : tr('审批，待处理 $pendingCount 条', 'Approvals, $pendingCount pending');
+    final tooltip = !widget.fresh
+        ? tr(
+            '审批状态待核实 · 上次已知 $pendingCount 条 · 点击查看面板',
+            'Approval status unconfirmed · $pendingCount last known · Open panel',
+          )
+        : '${expanded ? tr('隐藏审批面板', 'Hide approvals') : tr('显示审批面板', 'Show approvals')} · $pendingCount ${tr('待处理', 'pending')} (⌥⌘2)';
+    return Semantics(
+      selected: expanded,
+      button: true,
+      label: label,
+      child: Tooltip(
+        message: tooltip,
+        child: TextButton(
+          key: const ValueKey('axis-workspace-approval-toggle'),
+          onPressed: () => _toggleRight(wide),
+          style: compactTextStyle(desktop: true).copyWith(
+            minimumSize: const WidgetStatePropertyAll(Size(32, 32)),
+            padding: const WidgetStatePropertyAll(
+              EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+            ),
+            backgroundColor: WidgetStatePropertyAll(
+              needsAttention
+                  ? colors.tertiaryContainer
+                  : expanded
+                  ? colors.surfaceContainerHigh
+                  : Colors.transparent,
+            ),
+            foregroundColor: WidgetStatePropertyAll(foreground),
+          ),
+          child: ExcludeSemantics(
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(widget.fresh ? Icons.rule : Icons.help_outline, size: 17),
+                if (pendingCount > 0) ...[
+                  const SizedBox(width: 4),
+                  Text(
+                    pendingCount > 99 ? '99+' : '$pendingCount',
+                    key: const ValueKey('axis-approval-count'),
+                    style: type.labelSmall?.copyWith(
+                      fontWeight: FontWeight.w600,
+                      color: foreground,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget top(
     double width, {
     required bool composerRoute,
@@ -3243,9 +3383,8 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
               ),
             if (desktop)
               compactIcon(
-                tooltip: leftOpen
-                    ? tr('隐藏项目与会话', 'Hide projects')
-                    : tr('显示项目与会话', 'Show projects'),
+                tooltip:
+                    '${leftOpen ? tr('隐藏项目与会话', 'Hide projects') : tr('显示项目与会话', 'Show projects')}${integrated ? ' (⌥⌘1)' : ''}',
                 action: _toggleLeft,
                 icon: leftOpen
                     ? Icons.view_sidebar_outlined
@@ -3310,48 +3449,51 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
                 desktop: true,
               ),
             if (desktop)
-              Semantics(
-                selected: wide ? rightOpen : tab == 2,
-                label: !widget.fresh
-                    ? tr(
-                        '审批待核实，上次已知 $pendingCount 条',
-                        'Approval status unconfirmed, $pendingCount last known',
-                      )
-                    : null,
-                child: Tooltip(
-                  message: !widget.fresh
+              if (integrated)
+                _desktopApprovalControl(wide)
+              else
+                Semantics(
+                  selected: wide ? rightOpen : tab == 2,
+                  label: !widget.fresh
                       ? tr(
-                          '审批状态待核实 · 上次已知 $pendingCount 条 · 点击查看面板',
-                          'Approval status unconfirmed · $pendingCount last known · Open panel',
+                          '审批待核实，上次已知 $pendingCount 条',
+                          'Approval status unconfirmed, $pendingCount last known',
                         )
-                      : (wide ? rightOpen : tab == 2)
-                      ? tr('隐藏审批面板', 'Hide approvals')
-                      : tr('显示审批面板', 'Show approvals'),
-                  child: TextButton.icon(
-                    key: const ValueKey('axis-workspace-approval-toggle'),
-                    style: compactTextStyle(desktop: true).copyWith(
-                      backgroundColor: WidgetStatePropertyAll(
-                        widget.fresh && pendingCount > 0
-                            ? colors.tertiaryContainer
-                            : (wide ? rightOpen : tab == 2)
-                            ? colors.surfaceContainerHigh
-                            : Colors.transparent,
+                      : null,
+                  child: Tooltip(
+                    message: !widget.fresh
+                        ? tr(
+                            '审批状态待核实 · 上次已知 $pendingCount 条 · 点击查看面板',
+                            'Approval status unconfirmed · $pendingCount last known · Open panel',
+                          )
+                        : (wide ? rightOpen : tab == 2)
+                        ? tr('隐藏审批面板', 'Hide approvals')
+                        : tr('显示审批面板', 'Show approvals'),
+                    child: TextButton.icon(
+                      key: const ValueKey('axis-workspace-approval-toggle'),
+                      style: compactTextStyle(desktop: true).copyWith(
+                        backgroundColor: WidgetStatePropertyAll(
+                          widget.fresh && pendingCount > 0
+                              ? colors.tertiaryContainer
+                              : (wide ? rightOpen : tab == 2)
+                              ? colors.surfaceContainerHigh
+                              : Colors.transparent,
+                        ),
+                        foregroundColor: WidgetStatePropertyAll(
+                          widget.fresh && pendingCount > 0
+                              ? colors.onTertiaryContainer
+                              : colors.onSurfaceVariant,
+                        ),
                       ),
-                      foregroundColor: WidgetStatePropertyAll(
-                        widget.fresh && pendingCount > 0
-                            ? colors.onTertiaryContainer
-                            : colors.onSurfaceVariant,
+                      onPressed: () => _toggleRight(wide),
+                      icon: Icon(
+                        widget.fresh ? Icons.rule : Icons.help_outline,
+                        size: 17,
                       ),
+                      label: Text('${tr('审批', 'Approvals')} ($pendingCount)'),
                     ),
-                    onPressed: () => _toggleRight(wide),
-                    icon: Icon(
-                      widget.fresh ? Icons.rule : Icons.help_outline,
-                      size: 17,
-                    ),
-                    label: Text('${tr('审批', 'Approvals')} ($pendingCount)'),
                   ),
                 ),
-              ),
             if (wide) ...[
               const SizedBox(width: 4),
               Container(width: 1, height: 18, color: colors.outlineVariant),
