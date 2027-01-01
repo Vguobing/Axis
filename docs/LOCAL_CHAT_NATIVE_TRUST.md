@@ -33,3 +33,12 @@
 - `services/host/native/local_chat_xpc_transport.h` 精确 Apple anchor/Team OU/完整 ID/CDHash、禁 get-task-allow、macOS 12 逐消息 peer requirement 和真实 Security API self-check；配置来源不得由 argv/env/PID/普通文件代替，`axis_xpc_load_sealed_manifest` 恒拒。双方 CDHash 若互嵌会产生循环依赖，下一步采用受独立可信发布者验证的 detached manifest 精确固定双方签名及哈希，仍需实际签名验证。明确单次连接、串行处理、持久 burn 后才准 dispatch 与独立 monotonic deadline 责任；当前源码 validator 不是 authority 或实际身份认证结果。
 - 7/8/12 键精确 typed XPC dictionary；nonce/binding/manifest/input/model 摘要、双向五阶段、输入 SHA/UTF-16/终态/输出、类型及体量严格校验；错序/错方向/断线/坏签名错误对象/重放失败关闭。根独立 `bash scripts/native-local-chat-xpc-test.sh` 四组通过，实际 SDK macOS12/Wextra/Werror 编译和 Security requirement 语法检查，未创建实际连接/服务、没有正式签名或连接 ledger、没有推理。
 - 下一步：独立内嵌服务、可信 manifest 验签来源及真实同 Team 错 ID/未签名/错 CDHash 反例的原生隔离合成双向验收；完成且获得相应许可后才可运行实际模型。
+
+
+## 14:44 独立内嵌 XPC 合成应用的源码接线
+
+- `scripts/build-native-local-chat-xpc-fixture.sh` 构建 QA-only helper 与内嵌 XPC receiver，独立 ID `com.axis.local.chatXPCQA` / `.receiver`，macOS 12 SDK，最小 app-sandbox entitlement，默认全零 trust key。该脚本不签名、不安装、不注册、不启用模型。曾真正链接并运行两个独立二进制，默认退出 77、XPC 和 ledger 都未激活；不存在实际正向 peer 认证的结论。
+- 可信源为编译时固定 Ed25519 公钥；同一签名 manifest 内容（两端 Team / 精确完整 ID / CDHash）应分别配置进双方实际 OS 管理的 QA sandbox 容器，协议严格校验相同摘要、0600 常规单链接文件、精确规范序列化及验签。两端启动前检查自己真实 Security requirement 与严格 entitlement allowlist；连接 activation 前配置每消息 OS peer requirement。非容器、错误签名、错误身份、任意 caller 路径皆拒绝，不增加 global Mach、网络或共享容器权限。
+- `local_chat_xpc_fixture.m` 实际 service 入口（xpc_main）与连接代码：首个经过 OS 逐消息认证的 begin 才能创建 receiver 私有单 SQLite ledger，challenge/ack/ready 后一次持久 burn、发送固定合成 prompt、固定合成结果、原子 settle 并回读 terminal 后同连接返回最终 commit receipt；任何断线、坏消息、超时保持不确定而非重派。`AxisLocalChatXPCFixtureLedger.swift` 与 `AxisLocalChatXPCManifest.swift` 不携带产品用户数据、真实模型或文件回执；本轮测试中的直接适配器使用明确假身份，并真实 SQLite 验证一次派发、一次终态、重复和错误结果拒绝。生产 factory 仍恒拒。
+- 实际仍需一次合并批准：以独立 QA 身份和仅 sandbox entitlement 签两个固定 ID 的新包（禁止 get-task-allow/ad-hoc），受信发布者生成一次专用 manifest key、固定编译公钥、签完包才获得 CDHash 并离线签 manifest，验证真实 OS 管理容器/两个副本配置及嵌套 service launch；正向两端真实逐消息身份、negative 错 Team/ID/CDHash/无签名/错 manifest、断线后的持久 unknown 和无重派，全部实机通过。若系统实际容器位置与假定不符，应验证 SDK 支持的私有路径方案，不能放宽安全边界。该门完成前，不接真实模型或正式工作台。现有独立签名 QA App 不等于本 fixture，未获真实启动授权，不复用其信任证据。
+- 下一阶段不再加合成协议：实签 XPC admission 成立后才将固定模型的独立受信 helper 执行与 UI 显式批准接入同一权威日志，随后受审接入真实工作台（不双写 Node ledger）。目前正常工作台实际本机模型证明仍限于先前私有 candidate；不称产品生产功能完成。

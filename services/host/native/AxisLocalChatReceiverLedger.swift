@@ -123,12 +123,12 @@ private final class ChatDirectory {
     let path: String, fd: Int32, lockFD: Int32, fileFD: Int32
     let dirID: ChatFileID, lockID: ChatFileID, fileID: ChatFileID
     var dbPath: String { path + "/chat.sqlite" }
-    init(_ supplied: String, create: Bool) throws {
+    init(_ supplied: String, create: Bool, fixturePrefix: String = "/private/tmp/axis-native-local-chat-ledger.") throws {
         // This synthetic-only constructor intentionally cannot point at an
         // existing production DB, even with a correct schema.
-        guard supplied.hasPrefix("/private/tmp/axis-native-local-chat-ledger."),
-              supplied.dropFirst("/private/tmp/axis-native-local-chat-ledger.".count).count == 6,
-              supplied.dropFirst("/private/tmp/axis-native-local-chat-ledger.".count).utf8.allSatisfy({
+        guard supplied.hasPrefix(fixturePrefix),
+              supplied.dropFirst(fixturePrefix.count).count == 6,
+              supplied.dropFirst(fixturePrefix.count).utf8.allSatisfy({
                   (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0)
               }),
               let canonical=realpath(supplied,nil)
@@ -240,13 +240,41 @@ final class AxisLocalChatReceiverLedger {
         try AxisLocalChatReceiverLedger(directory:directory,create:create,manifest:manifest)
     }
     #endif
+    #if AXIS_LOCAL_CHAT_XPC_SIGNED_FIXTURE
+    // Only this independently built fixture can create a fresh directory in
+    // its own native temporary container. No caller-supplied path, application
+    // support store, existing user journal, model or production activation.
+    static func createSignedXPCFixture(manifest:String) throws -> AxisLocalChatReceiverLedger {
+        #if AXIS_LOCAL_CHAT_XPC_FIXTURE_TEST
+        guard let folder=ProcessInfo.processInfo.environment["AXIS_TEST_FIXTURE_ROOT"],
+              folder.hasPrefix("/private/tmp/axis-native-signed-xpc-build."),folder.hasSuffix("/storage") else { throw AxisLocalChatLedgerError.scope }
+        #else
+        // Only a verified signed, sandboxed receiver may reach this code.
+        // Refuse a launch without its own exact app-private container; do not
+        // fall back to the user's home, TMPDIR, /tmp, or an arbitrary path.
+        let home=NSHomeDirectory()
+        guard home.hasSuffix("/Library/Containers/com.axis.local.chatXPCQA.receiver/Data") else { throw AxisLocalChatLedgerError.scope }
+        let folder=home+"/tmp"
+        #endif
+        guard let base=realpath(folder,nil) else { throw AxisLocalChatLedgerError.storage }
+        defer { free(base) }
+        let canonical=String(cString:base)
+        #if !AXIS_LOCAL_CHAT_XPC_FIXTURE_TEST
+        guard canonical==folder else { throw AxisLocalChatLedgerError.scope }
+        #endif
+        let prefix=canonical+"/axis-native-signed-chat-fixture."
+        var name=Array((prefix+"XXXXXX").utf8CString)
+        guard let made=mkdtemp(&name) else { throw AxisLocalChatLedgerError.storage }
+        return try AxisLocalChatReceiverLedger(directory:String(cString:made),create:true,manifest:manifest,fixturePrefix:prefix)
+    }
+    #endif
     private let directory: ChatDirectory, sql: ChatSQL
     private let lock=NSLock()
     private var active=[ObjectIdentifier:AxisNativeChatClaimTicket]()
     private var burnAttempts=Set<ObjectIdentifier>()
-    private init(directory path:String,create:Bool,manifest:String) throws {
+    private init(directory path:String,create:Bool,manifest:String,fixturePrefix:String = "/private/tmp/axis-native-local-chat-ledger.") throws {
         guard chatHex(manifest) else { throw AxisLocalChatLedgerError.scope }
-        let root=try ChatDirectory(path,create:create), db=try ChatSQL(root.dbPath)
+        let root=try ChatDirectory(path,create:create,fixturePrefix:fixturePrefix), db=try ChatSQL(root.dbPath)
         directory=root; sql=db; instance=chatID()
         try root.check()
         try db.exec("PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL; PRAGMA journal_mode=DELETE; PRAGMA temp_store=MEMORY")
