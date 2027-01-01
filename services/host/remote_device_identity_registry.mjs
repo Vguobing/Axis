@@ -5,6 +5,8 @@
 // Existing v1 devices/auth and journal tables remain unchanged.
 import { DatabaseSync } from 'node:sqlite';
 import { createHash, createPublicKey, randomBytes, randomUUID, timingSafeEqual, verify } from 'node:crypto';
+import { REMOTE_WORKSPACE_GUARD_SCHEMA, REMOTE_WORKSPACE_PRODUCT_SCHEMA } from './remote_workspace_guard_schema.mjs';
+export { REMOTE_WORKSPACE_GUARD_SCHEMA } from './remote_workspace_guard_schema.mjs';
 import { validateRemoteEndpoint } from './remote_pairing.mjs';
 import { installationFingerprint, enrollmentTranscript, renewalProof, verifyRenewalProof } from './remote_device_identity_contract.mjs';
 
@@ -16,14 +18,12 @@ const CREATE=`CREATE TABLE axis_remote_device_identity_v2(
   credential_issued_at INTEGER NOT NULL CHECK(credential_issued_at>=0),
   generation INTEGER NOT NULL CHECK(generation>=1 AND generation<=9007199254740991)
 ) STRICT`;
+export const REMOTE_V2_IDENTITY_SCHEMA=Object.freeze({table:TABLE,marker:MARKER,sql:CREATE});
 // A distinct, explicit test-only migration barrier; versions 4-9 belong
 // to other fixture ledgers. Ordinary product startup cannot open version 10.
 export const REMOTE_RENEWAL_FIXTURE_VERSION=10;
 // Marker/table presence (including partial state) excludes the old generic
 // V2 route bridge from the new guarded internal journal. V10 still not public.
-export const REMOTE_WORKSPACE_GUARD_SCHEMA=Object.freeze({
-  marker:'remote_workspace_message_internal_v2',grant:'axis_remote_workspace_message_grant_v2',
-  burn:'axis_remote_workspace_message_burn_v2',receipt:'axis_remote_workspace_message_origin_v2'});
 export function remoteWorkspaceGuardSchemaPresent(db){
   const {marker,grant,burn,receipt}=REMOTE_WORKSPACE_GUARD_SCHEMA;
   return !!db.prepare('SELECT 1 FROM sqlite_schema WHERE name IN (?,?,?)').get(grant,burn,receipt)||
@@ -171,6 +171,11 @@ export function assertRemoteIdentitySchemaVersion(db){
   const renewDefs=[GRANTS,CHALLENGES].map(name=>db.prepare('SELECT type,sql FROM sqlite_schema WHERE name=?').get(name));
   const renewMarker=metadata?.type==='table'?db.prepare('SELECT value FROM axis_metadata WHERE key=?').get(RENEW_MARKER):undefined;
   const high=metadata?.type==='table'?db.prepare('SELECT value FROM axis_metadata WHERE key=?').get(CLOCK):undefined;
+  // Production-compatible source schema is deliberately not admitted by this
+  // ordinary or fixture registry. A partial/downgraded product marker is also
+  // denied rather than implicitly opening its old broad listener.
+  if(metadata?.type==='table'&&db.prepare('SELECT 1 FROM axis_metadata WHERE key IN (?,?)').get(
+      REMOTE_WORKSPACE_PRODUCT_SCHEMA.marker,REMOTE_WORKSPACE_PRODUCT_SCHEMA.clock))fail('workspace_product_schema_not_admitted');
   if(version!==REMOTE_RENEWAL_FIXTURE_VERSION&&remoteWorkspaceGuardSchemaPresent(db))fail('workspace_guard_internal_only');
   if(version===REMOTE_RENEWAL_FIXTURE_VERSION){
     if(renewMarker?.value!=='1'||renewDefs.some((d,i)=>d?.type!=='table'||d.sql!==[GRANT_CREATE,CHALLENGE_CREATE][i])||
@@ -189,6 +194,11 @@ function migrationNeeded(db){
 function verifySchemaAndRows(store){
   const {db}=store;
   if(migrationNeeded(db))fail('invalid_identity_schema');
+  verifyRemoteV2IdentityRows(db);
+}
+// Read-only exact row invariant shared with the independent v11 schema
+// verifier. This alone does NOT admit any version or authorize a credential.
+export function verifyRemoteV2IdentityRows(db){
   // Defensive startup check. Never repair/rebind an inconsistent row based on
   // names or labels, and never recreate a lost journal identity.
   for(const r of db.prepare(`SELECT i.*,d.id,d.role,d.created_at,d.expires_at,d.revoked_at,m.value AS scope_digest

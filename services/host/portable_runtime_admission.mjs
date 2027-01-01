@@ -11,6 +11,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {createHash,randomBytes,timingSafeEqual} from 'node:crypto';
 import {acquireRuntimeLock,isCurrentRuntimeLock,runtimeIdentity} from './lifecycle.mjs';
 import {AxisStore} from './store.mjs';
+import {ORDINARY_AXIS_SCHEMAS as SCHEMAS,schemaEvidence} from './ordinary_schema_evidence.mjs';
 import {assertRemoteIdentitySchemaVersion,migrateRemoteDeviceIdentityV2} from './remote_device_identity_registry.mjs';
 
 const FORMAT='axis-portable-runtime-v1',PARENT='com.axis.local.hostHelper',MARKER='portable-runtime-v1.json';
@@ -18,13 +19,6 @@ const APP='com.axis.local.axisClient';
 const LOCK='.host-lock.sqlite',TOKEN='admin-token',DB='axis.sqlite';
 const DB_AUX=['axis.sqlite-wal','axis.sqlite-shm','axis.sqlite-journal'];
 const LOCK_AUX=['.host-lock.sqlite-journal','.host-lock.sqlite-wal','.host-lock.sqlite-shm'];
-// Exact current fresh AxisStore schema and explicit enrollment-v2 schema.
-// A modified/missing table is not silently repaired merely because version
-// numbers agree. These hashes must change only with reviewed schema evolution.
-const SCHEMAS=Object.freeze({
-  2:Object.freeze({count:27,sha:'a4966e3137b3a78cda7c63d99237b50ebcfff0584775dc9b103f03cbc9d7985c'}),
-  3:Object.freeze({count:31,sha:'0ef2501259424615ef9a18c73895a2c6ef73deaff5372b34b30a521bb012895e'})
-});
 const preparedLeases=new WeakMap();
 const fixtureScopes=new WeakSet();
 class AdmissionError extends Error{constructor(code){super(code);this.code=code;}}
@@ -122,9 +116,8 @@ function readBoundDatabase(runtime,r,expectedJournal){
     check(db.prepare('PRAGMA query_only').get()?.query_only===1,'readonly_db_unconfirmed');
     const version=db.prepare('PRAGMA user_version').get()?.user_version;
     check(Object.hasOwn(SCHEMAS,version),'runtime_schema_requires_migration');
-    const rows=db.prepare('SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY type,name LIMIT 128').all()
-      .map(row=>[row.type,row.name,row.tbl_name,row.sql]);
-    check(rows.length===SCHEMAS[version].count&&digest(JSON.stringify(rows))===SCHEMAS[version].sha,'runtime_schema_mismatch');
+    const evidence=schemaEvidence(db);
+    check(evidence.count===SCHEMAS[version].count&&evidence.sha===SCHEMAS[version].sha,'runtime_schema_mismatch');
     assertRemoteIdentitySchemaVersion(db);
     const journal=db.prepare("SELECT value FROM axis_metadata WHERE key='journal_id'").get()?.value;
     check(equalHex(journal,expectedJournal),'journal_identity_mismatch');

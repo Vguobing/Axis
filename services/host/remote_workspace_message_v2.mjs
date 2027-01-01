@@ -10,46 +10,8 @@ import { WORKBENCH_SCRIPTED_REPLY } from './workbench.mjs';
 import { assertRemoteIdentitySchemaVersion, createRemoteWorkspaceCredentialFenceV2,
   REMOTE_RENEWAL_FIXTURE_VERSION, REMOTE_WORKSPACE_GUARD_SCHEMA } from './remote_device_identity_registry.mjs';
 
+import { GRANT_SQL, BURN_SQL, RECEIPT_SQL } from './remote_workspace_guard_schema.mjs';
 const {grant:GRANT,burn:BURN,receipt:RECEIPT,marker:MARKER}=REMOTE_WORKSPACE_GUARD_SCHEMA;
-const GRANT_SQL=`CREATE TABLE ${GRANT}(
-  singleton INTEGER PRIMARY KEY CHECK(singleton=1),
-  grant_id TEXT NOT NULL UNIQUE,
-  actor_id TEXT NOT NULL REFERENCES axis_remote_device_identity_v2(actor_id),
-  key_fingerprint TEXT NOT NULL,
-  scope_digest TEXT NOT NULL,
-  project_id TEXT NOT NULL REFERENCES workspace_projects(id),
-  session_id TEXT NOT NULL REFERENCES workspace_sessions(session_id),
-  generation INTEGER NOT NULL CHECK(generation>=1),
-  expires_at INTEGER NOT NULL,
-  revoked_at INTEGER
-) STRICT`;
-// A durable one-use dispatch fence survives a rollback/crash after the host
-// accepted an intent. No prompt, credential, retry or executable instruction.
-const BURN_SQL=`CREATE TABLE ${BURN}(
-  request_id TEXT PRIMARY KEY NOT NULL,
-  origin_grant_id TEXT NOT NULL,
-  actor_id TEXT NOT NULL REFERENCES axis_remote_device_identity_v2(actor_id),
-  scope_digest TEXT NOT NULL,
-  project_id TEXT NOT NULL REFERENCES workspace_projects(id),
-  session_id TEXT NOT NULL REFERENCES workspace_sessions(session_id),
-  origin_generation INTEGER NOT NULL CHECK(origin_generation>=1),
-  digest TEXT NOT NULL,
-  created_at INTEGER NOT NULL
-) STRICT`;
-const RECEIPT_SQL=`CREATE TABLE ${RECEIPT}(
-  request_id TEXT PRIMARY KEY NOT NULL REFERENCES workspace_requests(id) REFERENCES ${BURN}(request_id),
-  origin_grant_id TEXT NOT NULL,
-  actor_id TEXT NOT NULL REFERENCES axis_remote_device_identity_v2(actor_id),
-  scope_digest TEXT NOT NULL,
-  project_id TEXT NOT NULL REFERENCES workspace_projects(id),
-  session_id TEXT NOT NULL REFERENCES workspace_sessions(session_id),
-  origin_generation INTEGER NOT NULL CHECK(origin_generation>=1),
-  digest TEXT NOT NULL,
-  message_id TEXT NOT NULL UNIQUE REFERENCES workspace_messages(id),
-  reply_id TEXT NOT NULL UNIQUE REFERENCES workspace_messages(id),
-  event_seq INTEGER NOT NULL UNIQUE REFERENCES events(seq),
-  created_at INTEGER NOT NULL
-) STRICT`;
 const hash=s=>createHash('sha256').update(s).digest('hex');
 const exact=(v,keys)=>v!==null&&typeof v==='object'&&[Object.prototype,null].includes(Object.getPrototypeOf(v))&&
   Reflect.ownKeys(v).length===keys.length&&keys.every(k=>{const d=Object.getOwnPropertyDescriptor(v,k);return d?.enumerable&&Object.hasOwn(d,'value');});
