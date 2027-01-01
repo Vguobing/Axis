@@ -22,13 +22,21 @@ final class RemoteVerifiedV2 {
   }) {
     final h = RemoteV2WireValues.decode(health),
         i = RemoteV2WireValues.decode(identity);
+    final capabilities = h['capabilities'];
+    final base =
+        capabilities is List &&
+        (capabilities.length == 2 || capabilities.length == 3) &&
+        capabilities[0] == 'history-v1' &&
+        capabilities[1] == 'enrollment-v2';
+    final renewal =
+        base &&
+        capabilities.length == 3 &&
+        capabilities[2] == 'credential-renewal-v1';
     if (!RemoteV2WireValues.keys(h, {'ok', 'transport', 'capabilities'}) ||
         h['ok'] != true ||
         h['transport'] != 'synthetic-remote-tls-v2' ||
-        h['capabilities'] is! List ||
-        h['capabilities'].length != 2 ||
-        h['capabilities'][0] != 'history-v1' ||
-        h['capabilities'][1] != 'enrollment-v2' ||
+        !base ||
+        (capabilities.length != 2 && !renewal) ||
         !RemoteV2WireValues.keys(i, {
           'runtimeId',
           'journalId',
@@ -39,10 +47,11 @@ final class RemoteVerifiedV2 {
         i['tlsFingerprint'] != nativeVerifiedScope.tlsFingerprint) {
       RemoteV2WireValues.invalid();
     }
-    return RemoteVerifiedV2._(nativeVerifiedScope);
+    return RemoteVerifiedV2._(nativeVerifiedScope, renewal);
   }
-  const RemoteVerifiedV2._(this.scope);
+  const RemoteVerifiedV2._(this.scope, this.renewalCapable);
   final RemoteScope scope;
+  final bool renewalCapable;
 }
 
 final class RemoteCredentialV2 {

@@ -164,6 +164,22 @@ Matcher error(String code) => throwsA(
 );
 
 void main() {
+  test('known renewal profile works; in-flight capability downgrade closes before bearer', () async {
+    final w = Wire();
+    w.h = reply({
+      ...health,
+      'capabilities': ['history-v1', 'enrollment-v2', 'credential-renewal-v1'],
+    });
+    final s = session(w);
+    await s.open();
+    final snapshot = await s.readState();
+    expect(snapshot.actorId, actor);
+    final authenticated = w.bearers.whereType<String>().length;
+    w.h = reply(health);
+    await expectLater(s.readState(), error('capability_denied'));
+    expect(s.isClosed, isTrue);
+    expect(w.bearers.whereType<String>().length, authenticated);
+  });
   test(
     'exact v2 preflight, scoped authenticated snapshot and reconnect floor',
     () async {

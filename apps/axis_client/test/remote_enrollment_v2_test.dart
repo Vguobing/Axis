@@ -166,6 +166,27 @@ void main() {
         throwsFormatException,
       );
       final v = verify();
+      expect(v.renewalCapable, isFalse);
+      final newHost = health.replaceFirst(
+        '"enrollment-v2"',
+        '"enrollment-v2","credential-renewal-v1"',
+      );
+      expect(verify(h: newHost).renewalCapable, isTrue);
+      expect(
+        () => verify(
+          h: newHost.replaceFirst('"credential-renewal-v1"', '"unknown"'),
+        ),
+        throwsFormatException,
+      );
+      expect(
+        () => verify(
+          h: newHost.replaceFirst(
+            '"credential-renewal-v1"',
+            '"credential-renewal-v1","unknown"',
+          ),
+        ),
+        throwsFormatException,
+      );
       expect(() => attempt(v, confirmed: false), throwsFormatException);
       expect(
         () => attempt(v).takeRequest(current: verify(), now: at),

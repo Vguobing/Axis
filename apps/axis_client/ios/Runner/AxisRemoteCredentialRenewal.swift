@@ -227,7 +227,7 @@ struct AxisRenewalVerifiedReceipt:Sendable {
         guard h.status==200,Set(hm.keys)==["ok","transport","capabilities"],
               let ok=hm["ok"] as? NSNumber,CFGetTypeID(ok)==CFBooleanGetTypeID(),ok.boolValue,
               hm["transport"] as? String=="synthetic-remote-tls-v2",
-              hm["capabilities"] as? [String]==["history-v1","enrollment-v2","credential-renewal-v1"] else{throw AxisRenewalFailure.preflightDenied}
+              AxisV2CapabilityProfile(hm["capabilities"]) == .renewal else{throw AxisRenewalFailure.preflightDenied}
         let i=try await request("GET","/api/remote/identity",deadline:deadline),im=try AxisEnrollmentJSON.decode(i.body)
         guard i.status==200,Set(im.keys)==["runtimeId","journalId","tlsFingerprint"],
               im["runtimeId"] as? String==locator.scope.runtimeId,im["journalId"] as? String==locator.scope.journalId,

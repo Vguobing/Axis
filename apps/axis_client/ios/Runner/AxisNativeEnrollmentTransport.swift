@@ -55,6 +55,20 @@ struct AxisLegacyEnrollmentAuthorization: Sendable {
     }
 }
 
+// Only the two exact known V2 health profiles. Enrollment/read need not
+// require renewal, but cannot silently change profile within an attempt.
+enum AxisV2CapabilityProfile:Sendable,Equatable {
+    case enrollment, renewal
+    init?(_ raw:Any?){
+        guard let values=raw as? [String] else{return nil}
+        switch values {
+        case ["history-v1","enrollment-v2"]:self = .enrollment
+        case ["history-v1","enrollment-v2","credential-renewal-v1"]:self = .renewal
+        default:return nil
+        }
+    }
+}
+
 // A receipt confirms ONLY that the pinned host returned a well-formed 201.
 // It does not imply saved local credentials, current state, or a completed
 // session. The future client must verify exact actor/state and save atomically.
@@ -66,6 +80,12 @@ struct AxisNativeEnrollmentReceipt: Sendable {
     let createdAt: Int64
     let credentialIssuedAt: Int64
     let expiresAt: Int64
+    let capabilityProfile:AxisV2CapabilityProfile?
+    init(scope:AxisPinnedRemoteScope,actorId:String,name:String,bearer:String,createdAt:Int64,credentialIssuedAt:Int64,expiresAt:Int64,
+         capabilityProfile:AxisV2CapabilityProfile?=nil){
+        self.scope=scope;self.actorId=actorId;self.name=name;self.bearer=bearer;self.createdAt=createdAt
+        self.credentialIssuedAt=credentialIssuedAt;self.expiresAt=expiresAt;self.capabilityProfile=capabilityProfile
+    }
 }
 
 // Strict duplicate-key rejection for security-critical pinned JSON (Foundation
@@ -137,6 +157,7 @@ actor AxisNativeEnrollmentTransport {
     private let wallClock: @Sendable () -> Int64
     private let uptime: @Sendable () -> TimeInterval
     private var phase: Phase = .idle
+    private var capabilityProfile:AxisV2CapabilityProfile?
     private var lastNow: Int64 = -1
     private var lastUptime: TimeInterval = -1
     init(invitation: AxisEnrollmentV2Invitation) {
@@ -186,8 +207,10 @@ actor AxisNativeEnrollmentTransport {
             guard health.status == 200, Set(info.keys) == ["ok", "transport", "capabilities"],
                   let ok = info["ok"] as? NSNumber, CFGetTypeID(ok) == CFBooleanGetTypeID(), ok.boolValue,
                   info["transport"] as? String == "synthetic-remote-tls-v2",
-                  info["capabilities"] as? [String] == ["history-v1", "enrollment-v2"]
+                  let profile=AxisV2CapabilityProfile(info["capabilities"]),
+                  capabilityProfile==nil || capabilityProfile==profile
             else { throw AxisNativeEnrollmentFailure.capabilityDenied }
+            capabilityProfile=profile
             let response = try await transport.request(method: "GET", path: "/api/remote/identity", body: nil, bearer: nil,
                                                       timeout: remaining(deadline, expectedPhase))
             _ = try remaining(deadline, expectedPhase)
@@ -228,7 +251,7 @@ actor AxisNativeEnrollmentTransport {
               legacy == nil || (legacy?.createdAt == created && legacy?.bearer != token)
         else { throw AxisNativeEnrollmentFailure.outcomeUnknown }
         return AxisNativeEnrollmentReceipt(scope: invitation.scope, actorId: id, name: name, bearer: token,
-                                           createdAt: created, credentialIssuedAt: issued, expiresAt: expires)
+                                           createdAt: created, credentialIssuedAt: issued, expiresAt: expires,capabilityProfile:capabilityProfile)
     }
 
     // One-shot: even failed preflight ends this handle. A lost response is

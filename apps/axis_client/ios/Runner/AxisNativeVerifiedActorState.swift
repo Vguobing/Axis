@@ -37,6 +37,7 @@ actor AxisNativeVerifiedActorState {
     private let wallClock:@Sendable ()->Int64
     private let uptime:@Sendable ()->TimeInterval
     private var phase:Phase = .idle
+    private var capabilityProfile:AxisV2CapabilityProfile?
     private var lastNow:Int64 = -1
     private var lastUptime:TimeInterval = -1
 
@@ -100,7 +101,10 @@ actor AxisNativeVerifiedActorState {
               Set(h.keys)==["ok","transport","capabilities"],
               let ok=h["ok"] as? NSNumber,CFGetTypeID(ok)==CFBooleanGetTypeID(),ok.boolValue,
               h["transport"] as? String=="synthetic-remote-tls-v2",
-              h["capabilities"] as? [String]==["history-v1","enrollment-v2"] else{throw AxisVerifiedActorFailure.capabilityDenied}
+              let profile=AxisV2CapabilityProfile(h["capabilities"]),
+              receipt.capabilityProfile==nil || receipt.capabilityProfile==profile,
+              capabilityProfile==nil || capabilityProfile==profile else{throw AxisVerifiedActorFailure.capabilityDenied}
+        capabilityProfile=profile
         let identity=try await get("/api/remote/identity",deadline:deadline)
         guard identity.status==200,let i=try? AxisEnrollmentJSON.decode(identity.body),
               Set(i.keys)==["runtimeId","journalId","tlsFingerprint"],

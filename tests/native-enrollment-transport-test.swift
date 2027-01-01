@@ -75,6 +75,19 @@ private func session(_ i:AxisEnrollmentV2Invitation,_ f:Fake,_ time:Time=Time())
             try check(r.actorId==actorId && r.createdAt==now-1000 && r.credentialIssuedAt==now,"stable actor creation")
             try check(ff.calls.last?.path == (mode == .bindLegacy ? "/api/remote/bind-legacy-v2":"/api/remote/pair-v2") && ff.calls.last?.bearer==legacy?.bearer,"exact mode + bearer")
         }
+        let renewalHealth=try response(["ok":true,"transport":"synthetic-remote-tls-v2","capabilities":["history-v1","enrollment-v2","credential-renewal-v1"]])
+        let newHost=Fake();newHost.responses=try [renewalHealth,identity(i),renewalHealth,identity(i),paired(i)]
+        let newSession=session(i,newHost);_ = try await newSession.prepare()
+        let newReceipt=try await newSession.submit(proof:p,approval:a)
+        try check(newReceipt.capabilityProfile == .renewal,"renewal-capable host can initially enroll")
+        let profileChanged=Fake();profileChanged.responses=try [renewalHealth,identity(i),health()]
+        let profileSession=session(i,profileChanged);_ = try await profileSession.prepare()
+        try await reject(.capabilityDenied){_ = try await profileSession.submit(proof:p,approval:a)}
+        try check(profileChanged.calls.count==3 && profileChanged.calls.allSatisfy{$0.body==nil},"capability downgrade stops before POST")
+        let future=Fake();future.responses=try [response(["ok":true,"transport":"synthetic-remote-tls-v2",
+             "capabilities":["history-v1","enrollment-v2","credential-renewal-v1","unknown"]])]
+        try await reject(.capabilityDenied){_ = try await session(i,future).prepare()}
+        print("PASS: exact old/new V2 profile initial enrollment, profile switch and unknown denied before POST")
         print("PASS: explicit v2 health/identity, enroll/rotate/bind, one-shot, exact receipt")
         let downgrade=Fake();downgrade.responses=try [response(["ok":true,"transport":"synthetic-remote-tls-v1","capabilities":["history-v1"]])]
         try await reject(.capabilityDenied){_ = try await session(i,downgrade).prepare()}

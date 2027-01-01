@@ -83,6 +83,7 @@ final class RemoteAuthenticatedV2 {
   RemoteCredentialV2? _credential;
   String? _handle;
   bool _closed = false, _busy = false, _opened = false, _actorVerified = false;
+  bool? _renewalCapability;
   int _epoch = 0, _lastSequence, _lastLocalTime = -1, _lastServerTime = -1;
   Completer<void>? _pending;
   bool get isClosed => _closed;
@@ -255,6 +256,11 @@ final class RemoteAuthenticatedV2 {
     } catch (_) {
       _fail('capability_denied');
     }
+    if (_renewalCapability != null &&
+        _renewalCapability != pinned.renewalCapable) {
+      _fail('capability_denied');
+    }
+    _renewalCapability = pinned.renewalCapable;
     // Credential parser rechecks exact current native installation fingerprint
     // and scope. This key is an injected trusted native read, not UI input.
     try {

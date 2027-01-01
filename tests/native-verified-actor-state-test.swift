@@ -55,6 +55,18 @@ private func full(_ r:AxisNativeEnrollmentReceipt,_ snapshot:AxisPinnedRemoteRes
         try check(f.calls.map(\.path)==["/api/health","/api/remote/identity","/api/state?sessionId=s-1","/api/health","/api/remote/identity"])
         try check(f.calls.allSatisfy{$0.method=="GET" && $0.body==nil} && f.calls.compactMap(\.bearer)==[token] && f.closed==1)
         try await reject(.stateDenied){_ = try await verifier.verify()}
+        let renewalHealth=try response(["ok":true,"transport":"synthetic-remote-tls-v2","capabilities":["history-v1","enrollment-v2","credential-renewal-v1"]])
+        let newReceipt=AxisNativeEnrollmentReceipt(scope:r.scope,actorId:r.actorId,name:r.name,bearer:r.bearer,
+                            createdAt:r.createdAt,credentialIssuedAt:r.credentialIssuedAt,expiresAt:r.expiresAt,capabilityProfile:.renewal)
+        let newHost=Fake();newHost.responses=try [renewalHealth,identity(r),state(),renewalHealth,identity(r)]
+        try check(try await make(newReceipt,newHost).verify().actorId==r.actorId)
+        let wrongProfile=Fake();wrongProfile.responses=try [health()]
+        try await reject(.capabilityDenied){_ = try await make(newReceipt,wrongProfile).verify()}
+        try check(wrongProfile.calls.compactMap(\.bearer).isEmpty)
+        let switched=Fake();switched.responses=try [renewalHealth,identity(r),state(),health()]
+        try await reject(.capabilityDenied){_ = try await make(newReceipt,switched).verify()}
+        try check(switched.calls.compactMap(\.bearer)==[token])
+        print("PASS: renewable host verified actor state, receipt and in-flight capability profile downgrade rejected")
         print("PASS: exact actor evidence after public and authenticated read checks, one shot")
 
         for bad in try [receipt(bearer:"invalid"),receipt(actor:"wrong"),receipt(expires:at+1)]{
