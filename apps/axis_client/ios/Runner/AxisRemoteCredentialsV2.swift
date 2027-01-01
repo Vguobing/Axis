@@ -230,6 +230,14 @@ struct AxisV2LiveGenerationEvidence:Sendable {
     }
 }
 
+struct AxisV2CleanupInventory:Sendable {
+    struct Old:Equatable,Sendable {let generation:Int64;let credentialIssuedAt:Int64}
+    let current:AxisV2CredentialLocator
+    let storedCount:Int
+    let obsolete:[Old]
+    var freeSlots:Int{AxisV2CredentialVault.capacity-storedCount}
+}
+
 enum AxisV2CleanupResult:Equatable,Sendable {
     case deleted(freeSlots:Int)
     case alreadyAbsent(freeSlots:Int)
@@ -639,9 +647,10 @@ final class AxisV2CredentialVault {
             guard confirmed else{throw AxisV2CredentialFailure.consentDenied};planID=plan.id
         }
     }
-    private func currentEntry(_ evidence:AxisV2LiveGenerationEvidence,history:[Entry])throws->Entry {
+    private func currentEntry(_ evidence:AxisV2LiveGenerationEvidence,history:[Entry],requireKnown:Bool=true)throws->Entry {
         let locator=evidence.locator
-        guard let gen=locator.generation,gen==evidence.actualGeneration,
+        guard evidence.actualGeneration>0,
+              (locator.generation.map({$0==evidence.actualGeneration}) ?? !requireKnown),
               let current=history.last,current.index==locator.slot,locator.matches(current.record),
               axisEnrollmentSHA256(Data(current.record.bearer.utf8))==evidence.bearerDigest
         else{throw AxisV2CredentialFailure.cleanupDenied}
@@ -649,6 +658,25 @@ final class AxisV2CredentialVault {
         guard evidence.verifiedAt<=t,t-evidence.verifiedAt<=30_000 else{throw AxisV2CredentialFailure.expired}
         try verifyKey(current.record)
         return current
+    }
+    // Read-only list of safe presentation metadata. An initial unknown
+    // generation is never inferred from the status GET and has no deletable
+    // predecessors. No slot number, reference, digest or bearer leaves this
+    // native API's caller except as the current locator internal binding.
+    func cleanupInventory(_ evidence:AxisV2LiveGenerationEvidence,selectionCheck:()throws->Bool)throws->AxisV2CleanupInventory{
+        lock.lock();defer{lock.unlock()}
+        guard try selectionCheck() else{throw AxisV2CredentialFailure.cleanupDenied}
+        let l=evidence.locator,history=try consistentHistory(l.scope,l.actorId),current=try currentEntry(evidence,history:history,requireKnown:false)
+        let targets:[AxisV2CleanupInventory.Old]
+        if let generation=l.generation{
+            targets=history.compactMap{entry in
+                guard entry.index != current.index,entry.record.scope==l.scope,let old=entry.record.generation,old<generation else{return nil}
+                return AxisV2CleanupInventory.Old(generation:old,credentialIssuedAt:entry.record.credentialIssuedAt)
+            }
+        }else{targets=[]}
+        guard try consistentHistory(l.scope,l.actorId)==history,try selectionCheck() else{throw AxisV2CredentialFailure.conflict}
+        _=try currentEntry(evidence,history:history,requireKnown:false)
+        return AxisV2CleanupInventory(current:l,storedCount:history.count,obsolete:targets)
     }
     func cleanupPlan(_ evidence:AxisV2LiveGenerationEvidence,targetGeneration:Int64,selectionCheck:()throws->Bool)throws->CleanupPlan {
         lock.lock();defer{lock.unlock()}

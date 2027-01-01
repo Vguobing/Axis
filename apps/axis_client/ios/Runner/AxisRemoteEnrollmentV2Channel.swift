@@ -1,4 +1,4 @@
-// Native V2 enrollment-only app bridge. Registration is inert. No existing
+// Native V2 enrollment/reconnect/read-only workbench/maintenance app bridge. Registration is inert. No existing
 // V1 UI/channel calls this bridge. A signed, explicitly configured private
 // access group is required before the production factory can be selected.
 // No raw bearer, key, endpoint override or arbitrary HTTP request crosses it.
@@ -21,6 +21,7 @@ enum AxisV2ChannelFailure:String,Error,Equatable {
     case selectionAbsent="selection_absent", selectionConflict="selection_conflict", selectionUnconfirmed="selection_unconfirmed"
     case reconnectDenied="reconnect_denied", renewalRequired="renewal_required", receiptUnverified="receipt_unverified"
     case workbenchDenied="workbench_denied", staleState="stale_state"
+    case cleanupDenied="cleanup_denied",deleteUnknown="delete_unknown",recoveryDenied="recovery_denied"
 
     static func redact(_ error:Error)->Self{
         if let e=error as? Self{return e}
@@ -30,6 +31,18 @@ enum AxisV2ChannelFailure:String,Error,Equatable {
             case .conflict,.invalid:return .selectionConflict
             case .unknown:return .selectionUnconfirmed
             case .storage:return .unavailable
+            }
+        }
+        if let e=error as? AxisV2CredentialFailure{
+            switch e{
+            case .cleanupDenied,.capacity:return .cleanupDenied
+            case .deleteUnknown:return .deleteUnknown
+            case .recoveryDenied:return .recoveryDenied
+            case .consentDenied:return .consentDenied
+            case .expired:return .renewalRequired
+            case .staleSelection,.conflict:return .selectionConflict
+            case .absent:return .selectionAbsent
+            default:return .unavailable
             }
         }
         if let e=error as? AxisV2WorkbenchFailure{
@@ -85,6 +98,8 @@ enum AxisV2EnrollmentChannelSchema{
     struct Reconnect {let handle:String;let timeout:TimeInterval}
     struct Renew {let handle:String;let confirmed:Bool;let timeout:TimeInterval}
     struct Workbench {let handle:String;let request:AxisV2WorkbenchRead;let timeout:TimeInterval}
+    struct MaintenancePlan {let handle:String;let generation:Int64}
+    struct MaintenanceConfirm {let handle:String;let confirmed:Bool}
     private static func exact(_ value:Any?,_ keys:Set<String>)throws->[String:Any]{
         guard let map=value as? [String:Any],Set(map.keys)==keys else{throw AxisV2ChannelFailure.invalidInput}
         return map
@@ -149,6 +164,15 @@ enum AxisV2EnrollmentChannelSchema{
               let limit=AxisV2WorkbenchReadCoordinator.integer(m["limit"]),(1...50).contains(limit) else{throw AxisV2ChannelFailure.invalidInput}
         return Workbench(handle:try handle(m["handle"]),request:.history(s,before,Int(limit)),timeout:try timeout(m["timeoutMs"]))
     }
+    static func maintenancePlan(_ value:Any?)throws->MaintenancePlan{
+        let m=try exact(value,["handle","generation"])
+        guard let n=AxisV2WorkbenchReadCoordinator.integer(m["generation"]),n>0 else{throw AxisV2ChannelFailure.invalidInput}
+        return MaintenancePlan(handle:try handle(m["handle"]),generation:n)
+    }
+    static func maintenanceConfirm(_ value:Any?)throws->MaintenanceConfirm{
+        let m=try exact(value,["handle","confirmed"])
+        return MaintenanceConfirm(handle:try handle(m["handle"]),confirmed:try boolean(m["confirmed"]))
+    }
     static func renew(_ value:Any?)throws->Renew{
         let m=try exact(value,["handle","confirmed","timeoutMs"])
         return Renew(handle:try handle(m["handle"]),confirmed:try boolean(m["confirmed"]),timeout:try timeout(m["timeoutMs"]))
@@ -164,6 +188,11 @@ enum AxisV2EnrollmentBuildConfiguration{
         guard let enabled=flag as? NSNumber,CFGetTypeID(enabled)==CFBooleanGetTypeID(),enabled.boolValue
         else{throw AxisV2ChannelFailure.storageProfileUnavailable}
         return try privateGroup(group,bundleID:bundleID)
+    }
+    static func maintenanceGroup(productFlag:Any?,maintenanceFlag:Any?,group:Any?,bundleID:String?)throws->String{
+        guard let flag=maintenanceFlag as? NSNumber,CFGetTypeID(flag)==CFBooleanGetTypeID(),flag.boolValue
+        else{throw AxisV2ChannelFailure.storageProfileUnavailable}
+        return try productGroup(flag:productFlag,group:group,bundleID:bundleID)
     }
     static func privateGroup(_ value:Any?,bundleID:String?)throws->String{
         guard let group=value as? String,let bundleID,!bundleID.isEmpty,
@@ -205,6 +234,7 @@ enum AxisV2EnrollmentBuildConfiguration{
     let renew:(AxisV2SelectedLocator,TimeInterval)async throws->AxisRenewalVerifiedReceipt
     let saveRenewed:(AxisRenewalVerifiedReceipt)throws->AxisV2CredentialLocator
     var readWorkbench:((AxisV2SelectedLocator,AxisV2WorkbenchRead,Int64,Int64,Int64?,TimeInterval)async throws->AxisV2WorkbenchReadResult)? = nil
+    var maintenance:AxisV2GenerationMaintenance? = nil
 }
 
 @MainActor final class AxisV2EnrollmentChannelSession{
@@ -232,11 +262,21 @@ enum AxisV2EnrollmentBuildConfiguration{
         var workbenchSession:String?,nextBeforeSeq:Int64?
 
     }
+    private enum MaintenanceStage{case listing,listed,planning,cleanupReady,cleaning,recoveryPreparing,recoveryReady,recovering}
+    private struct MaintenanceActive{
+        let handle:String,coordinator:AxisV2GenerationMaintenance
+        var stage:MaintenanceStage
+        var flight:Flight?
+        var inventory:AxisV2CleanupInventory?
+        var cleanupPlan:AxisV2CredentialVault.CleanupPlan?
+        var recoveryPlan:AxisV2GenerationMaintenance.RecoveryPlan?
+    }
     private let factory:Factory
     private let deviceFactory:DeviceFactory?
     private let canStart:()->Bool
     private var active:Active?
     private var saved:SavedActive?
+    private var maintenance:MaintenanceActive?
     private var disposed=false
     init(factory:@escaping Factory,canStart:@escaping ()->Bool,deviceFactory:DeviceFactory?=nil){
         self.factory=factory;self.canStart=canStart;self.deviceFactory=deviceFactory
@@ -247,7 +287,7 @@ enum AxisV2EnrollmentBuildConfiguration{
     }
     func prepare(_ input:AxisV2EnrollmentChannelSchema.Prepare,completion:@escaping Completion){
         guard !disposed else{completion(.failure(.closed));return}
-        guard active==nil,saved==nil else{completion(.failure(.busy));return}
+        guard active==nil,saved==nil,maintenance==nil else{completion(.failure(.busy));return}
         guard canStart() else{completion(.failure(.foregroundRequired));return}
         let coordinator:AxisV2EnrollmentCoordinator,device:AxisV2DeviceDependencies?
         do{
@@ -362,7 +402,7 @@ enum AxisV2EnrollmentBuildConfiguration{
     }
     func prepareReconnect()throws->[String:Any]{
         guard !disposed else{throw AxisV2ChannelFailure.closed}
-        guard active==nil,saved==nil else{throw AxisV2ChannelFailure.busy}
+        guard active==nil,saved==nil,maintenance==nil else{throw AxisV2ChannelFailure.busy}
         guard canStart() else{throw AxisV2ChannelFailure.foregroundRequired}
         guard let deviceFactory else{throw AxisV2ChannelFailure.storageProfileUnavailable}
         let device:AxisV2DeviceDependencies,selected:AxisV2SelectedLocator
@@ -501,13 +541,166 @@ enum AxisV2EnrollmentBuildConfiguration{
         }catch{throw AxisV2ChannelFailure.selectionUnconfirmed}
         return Self.locatorMap(locator)
     }
+    private func maintenanceDevice()throws->AxisV2GenerationMaintenance{
+        guard !disposed else{throw AxisV2ChannelFailure.closed}
+        guard active==nil,saved==nil,maintenance==nil else{throw AxisV2ChannelFailure.busy}
+        guard canStart() else{throw AxisV2ChannelFailure.foregroundRequired}
+        guard let deviceFactory,let coordinator=try deviceFactory().maintenance else{throw AxisV2ChannelFailure.storageProfileUnavailable}
+        return coordinator
+    }
+    private static func maintenanceSelection(_ selection:AxisV2SelectedLocator,handle:String,status:String)->[String:Any]{
+        let l=selection.locator
+        return ["handle":handle,"scope":scope(l.scope),"actorId":l.actorId,"name":selection.name,"actorCreatedAt":l.actorCreatedAt,
+                "credentialIssuedAt":l.credentialIssuedAt,"expiresAt":selection.expiresAt,"generation":l.generation as Any? ?? NSNull(),"status":status]
+    }
+    private func beginMaintenance(_ handle:String,_ epoch:UUID)->Bool{
+        guard maintenance?.handle==handle,maintenance?.flight?.id==epoch else{return false}
+        guard canStart(),!Task.isCancelled else{failMaintenance(handle,epoch,error:.foregroundRequired);return false}
+        return true
+    }
+    private func failMaintenance(_ handle:String,_ epoch:UUID,error:AxisV2ChannelFailure){
+        guard let current=maintenance,current.handle==handle,let f=current.flight,f.id==epoch else{return}
+        maintenance=nil;f.callback(.failure(error))
+    }
+    private func detachMaintenance(_ current:MaintenanceActive){
+        maintenance=nil;current.flight?.task?.cancel()
+        let error:AxisV2ChannelFailure=current.stage == .cleaning ? .deleteUnknown:(current.stage == .recovering ? .selectionUnconfirmed:.cancelled)
+        current.flight?.callback(.failure(error))
+    }
+    func maintenanceList(completion:@escaping Completion){
+        let c:AxisV2GenerationMaintenance
+        do{c=try maintenanceDevice()}catch{completion(.failure(.redact(error)));return}
+        let handle=UUID().uuidString.lowercased(),epoch=UUID()
+        maintenance=MaintenanceActive(handle:handle,coordinator:c,stage:.listing,flight:Flight(id:epoch,callback:completion,task:nil))
+        let task=Task{[weak self] in
+            do{
+                guard let self,self.beginMaintenance(handle,epoch) else{return}
+                let inventory=try await c.inventory()
+                self.finishedMaintenanceList(handle,epoch,inventory:inventory)
+            }catch{self?.failMaintenance(handle,epoch,error:.redact(error))}
+        }
+        maintenance?.flight?.task=task
+    }
+    private func finishedMaintenanceList(_ handle:String,_ epoch:UUID,inventory:AxisV2CleanupInventory){
+        guard var current=maintenance,current.handle==handle,let f=current.flight,f.id==epoch else{return}
+        guard canStart(),!Task.isCancelled else{failMaintenance(handle,epoch,error:.foregroundRequired);return}
+        let l=inventory.current
+        current.stage = .listed;current.inventory=inventory;current.flight=nil;maintenance=current
+        f.callback(.success(["handle":handle,"scope":Self.scope(l.scope),"actorId":l.actorId,"currentGeneration":l.generation as Any? ?? NSNull(),
+            "storedCount":inventory.storedCount,"freeSlots":inventory.freeSlots,
+            "obsolete":inventory.obsolete.map{["generation":$0.generation,"credentialIssuedAt":$0.credentialIssuedAt]},"status":"listed"]))
+    }
+    func maintenancePlan(_ input:AxisV2EnrollmentChannelSchema.MaintenancePlan,completion:@escaping Completion){
+        guard !disposed else{completion(.failure(.closed));return}
+        guard var current=maintenance,current.handle==input.handle else{completion(.failure(.staleHandle));return}
+        guard current.flight==nil else{completion(.failure(.busy));return}
+        guard current.stage == .listed,let list=current.inventory,
+              let choice=list.obsolete.first(where:{$0.generation==input.generation}) else{completion(.failure(.cleanupDenied));return}
+        guard canStart() else{detachMaintenance(current);completion(.failure(.foregroundRequired));return}
+        let epoch=UUID(),c=current.coordinator
+        current.stage = .planning;current.flight=Flight(id:epoch,callback:completion,task:nil);maintenance=current
+        let task=Task{[weak self] in
+            do{
+                guard let self,self.beginMaintenance(input.handle,epoch) else{return}
+                let plan=try await c.prepareCleanup(targetGeneration:input.generation,expectedCurrent:list.current)
+                guard plan.current==list.current,plan.generation==choice.generation,plan.credentialIssuedAt==choice.credentialIssuedAt,
+                      plan.remainingStored==list.storedCount-1
+                else{throw AxisV2ChannelFailure.cleanupDenied}
+                self.finishedMaintenancePlan(input.handle,epoch,plan:plan)
+            }catch{self?.failMaintenance(input.handle,epoch,error:.redact(error))}
+        }
+        maintenance?.flight?.task=task
+    }
+    private func finishedMaintenancePlan(_ handle:String,_ epoch:UUID,plan:AxisV2CredentialVault.CleanupPlan){
+        guard var current=maintenance,current.handle==handle,let f=current.flight,f.id==epoch else{return}
+        guard canStart(),!Task.isCancelled,let gen=plan.current.generation else{failMaintenance(handle,epoch,error:.cleanupDenied);return}
+        current.stage = .cleanupReady;current.cleanupPlan=plan;current.flight=nil;maintenance=current
+        f.callback(.success(["handle":handle,"scope":Self.scope(plan.current.scope),"actorId":plan.current.actorId,"currentGeneration":gen,
+            "targetGeneration":plan.generation,"targetIssuedAt":plan.credentialIssuedAt,"freeSlotsAfter":AxisV2CredentialVault.capacity-plan.remainingStored,
+            "status":"cleanup_ready"]))
+    }
+    func maintenanceConfirm(_ input:AxisV2EnrollmentChannelSchema.MaintenanceConfirm,completion:@escaping Completion){
+        guard !disposed else{completion(.failure(.closed));return}
+        guard var current=maintenance,current.handle==input.handle else{completion(.failure(.staleHandle));return}
+        guard current.flight==nil else{completion(.failure(.busy));return}
+        guard current.stage == .cleanupReady,let plan=current.cleanupPlan else{completion(.failure(.staleHandle));return}
+        guard canStart() else{detachMaintenance(current);completion(.failure(.foregroundRequired));return}
+        guard input.confirmed else{detachMaintenance(current);completion(.failure(.consentDenied));return}
+        let epoch=UUID(),c=current.coordinator
+        current.stage = .cleaning;current.flight=Flight(id:epoch,callback:completion,task:nil);maintenance=current
+        let task=Task{[weak self] in
+            do{
+                guard let self,self.beginMaintenance(input.handle,epoch) else{return}
+                let result=try await c.cleanup(plan,confirmed:true)
+                self.finishedMaintenanceCleanup(input.handle,epoch,plan:plan,result:result)
+            }catch{self?.failMaintenance(input.handle,epoch,error:.redact(error))}
+        }
+        maintenance?.flight?.task=task
+    }
+    private func finishedMaintenanceCleanup(_ handle:String,_ epoch:UUID,plan:AxisV2CredentialVault.CleanupPlan,result:AxisV2CleanupResult){
+        guard let current=maintenance,current.handle==handle,let f=current.flight,f.id==epoch else{return}
+        guard canStart(),!Task.isCancelled,let gen=plan.current.generation else{failMaintenance(handle,epoch,error:.deleteUnknown);return}
+        let outcome:String,free:Int
+        switch result{case .deleted(let n):outcome="deleted";free=n;case .alreadyAbsent(let n):outcome="already_absent";free=n}
+        guard free==AxisV2CredentialVault.capacity-plan.remainingStored else{failMaintenance(handle,epoch,error:.deleteUnknown);return}
+        maintenance=nil
+        f.callback(.success(["handle":handle,"scope":Self.scope(plan.current.scope),"actorId":plan.current.actorId,"currentGeneration":gen,
+            "targetGeneration":plan.generation,"result":outcome,"freeSlots":free,"status":"cleanup_verified"]))
+    }
+    func recoveryPreview(completion:@escaping Completion){
+        let c:AxisV2GenerationMaintenance
+        do{c=try maintenanceDevice()}catch{completion(.failure(.redact(error)));return}
+        let handle=UUID().uuidString.lowercased(),epoch=UUID()
+        maintenance=MaintenanceActive(handle:handle,coordinator:c,stage:.recoveryPreparing,flight:Flight(id:epoch,callback:completion,task:nil))
+        let task=Task{[weak self] in
+            do{
+                guard let self,self.beginMaintenance(handle,epoch) else{return}
+                let plan=try await c.prepareRecovery()
+                self.finishedRecoveryPreview(handle,epoch,plan:plan)
+            }catch{self?.failMaintenance(handle,epoch,error:.redact(error))}
+        }
+        maintenance?.flight?.task=task
+    }
+    private func finishedRecoveryPreview(_ handle:String,_ epoch:UUID,plan:AxisV2GenerationMaintenance.RecoveryPlan){
+        guard var current=maintenance,current.handle==handle,let f=current.flight,f.id==epoch else{return}
+        guard canStart(),!Task.isCancelled else{failMaintenance(handle,epoch,error:.foregroundRequired);return}
+        current.stage = .recoveryReady;current.recoveryPlan=plan;current.flight=nil;maintenance=current
+        f.callback(.success(Self.maintenanceSelection(plan.candidate,handle:handle,status:"recovery_ready")))
+    }
+    func recoveryConfirm(_ input:AxisV2EnrollmentChannelSchema.MaintenanceConfirm,completion:@escaping Completion){
+        guard !disposed else{completion(.failure(.closed));return}
+        guard var current=maintenance,current.handle==input.handle else{completion(.failure(.staleHandle));return}
+        guard current.flight==nil else{completion(.failure(.busy));return}
+        guard current.stage == .recoveryReady,let plan=current.recoveryPlan else{completion(.failure(.staleHandle));return}
+        guard canStart() else{detachMaintenance(current);completion(.failure(.foregroundRequired));return}
+        guard input.confirmed else{detachMaintenance(current);completion(.failure(.consentDenied));return}
+        let epoch=UUID(),c=current.coordinator
+        current.stage = .recovering;current.flight=Flight(id:epoch,callback:completion,task:nil);maintenance=current
+        let task=Task{[weak self] in
+            do{
+                guard let self,self.beginMaintenance(input.handle,epoch) else{return}
+                let selected=try await c.recover(plan,confirmed:true)
+                guard selected==plan.candidate else{throw AxisV2ChannelFailure.selectionUnconfirmed}
+                self.finishedRecovery(input.handle,epoch,selected:selected)
+            }catch{self?.failMaintenance(input.handle,epoch,error:.redact(error))}
+        }
+        maintenance?.flight?.task=task
+    }
+    private func finishedRecovery(_ handle:String,_ epoch:UUID,selected:AxisV2SelectedLocator){
+        guard let current=maintenance,current.handle==handle,let f=current.flight,f.id==epoch else{return}
+        guard canStart(),!Task.isCancelled else{failMaintenance(handle,epoch,error:.selectionUnconfirmed);return}
+        maintenance=nil
+        var map=Self.maintenanceSelection(selected,handle:handle,status:"recovered");map["saved"]=true
+        f.callback(.success(map))
+    }
     func close(_ handle:String)throws{
         guard !disposed else{throw AxisV2ChannelFailure.closed}
         if let value=saved,value.handle==handle{detachSaved(value);return}
+        if let current=maintenance,current.handle==handle{detachMaintenance(current);return}
         guard let value=active,value.handle==handle else{throw AxisV2ChannelFailure.staleHandle}
         detach(value)
     }
-    func cancelActive(){if let value=active{detach(value)};if let value=saved{detachSaved(value)}}
+    func cancelActive(){if let value=active{detach(value)};if let value=saved{detachSaved(value)};if let current=maintenance{detachMaintenance(current)}}
     func shutdown(){disposed=true;cancelActive()}
     private func beginSaved(handle:String,epoch:UUID)->Bool{
         guard saved?.handle==handle,saved?.flight?.id==epoch else{return false}
@@ -578,7 +771,10 @@ enum AxisV2EnrollmentBuildConfiguration{
             let group=try Self.productGroup(),available={gate.canStart()},clock={Int64(Date().timeIntervalSince1970*1000)}
             let keys=try AxisSecureInstallationKeyStorage(appPrivateAccessGroup:group,protectedDataAvailable:available)
             let vault=try AxisV2CredentialVault(appPrivateAccessGroup:group,protectedDataAvailable:available,keyStore:keys,clock:clock)
-            return AxisV2DeviceDependencies(selection:AxisV2SelectionFileStore(available:available),clock:clock,
+            let selection=AxisV2SelectionFileStore(available:available)
+            let maintenance:AxisV2GenerationMaintenance? = (try? Self.maintenanceGroup())==group ?
+                AxisV2GenerationMaintenance(store:selection,vault:vault,clock:clock):nil
+            return AxisV2DeviceDependencies(selection:selection,clock:clock,
                 verify:{selected,timeout in
                     try await AxisV2ReconnectCoordinator(selected:selected,vault:vault,available:available).verify(timeout:timeout)
                 },renew:{selected,timeout in
@@ -589,7 +785,7 @@ enum AxisV2EnrollmentBuildConfiguration{
                 },readWorkbench:{selected,request,minSeq,minTime,generation,timeout in
                     try await AxisV2WorkbenchReadCoordinator(selected:selected,selection:AxisV2SelectionFileStore(available:available),vault:vault,available:available)
                         .read(request,minimumSequence:minSeq,minimumServerTime:minTime,expectedGeneration:generation,timeout:timeout)
-                })
+                },maintenance:maintenance)
         })
         channel.setMethodCallHandler{[weak self] call,reply in
             DispatchQueue.main.async{
@@ -628,6 +824,12 @@ enum AxisV2EnrollmentBuildConfiguration{
         try AxisV2EnrollmentBuildConfiguration.productGroup(flag:Bundle.main.object(forInfoDictionaryKey:"AxisV2ProductConnectionEnabled"),
                  group:Bundle.main.object(forInfoDictionaryKey:"AxisV2KeychainAccessGroup"),bundleID:Bundle.main.bundleIdentifier)
     }
+    private static func maintenanceGroup()throws->String{
+        try AxisV2EnrollmentBuildConfiguration.maintenanceGroup(
+            productFlag:Bundle.main.object(forInfoDictionaryKey:"AxisV2ProductConnectionEnabled"),
+            maintenanceFlag:Bundle.main.object(forInfoDictionaryKey:"AxisV2CredentialMaintenanceEnabled"),
+            group:Bundle.main.object(forInfoDictionaryKey:"AxisV2KeychainAccessGroup"),bundleID:Bundle.main.bundleIdentifier)
+    }
     private static func error(_ value:AxisV2ChannelFailure)->FlutterError{FlutterError(code:value.rawValue,message:nil,details:nil)}
     private func handle(_ call:FlutterMethodCall,reply:@escaping FlutterResult){
         let complete:AxisV2EnrollmentChannelSession.Completion={result in
@@ -638,6 +840,18 @@ enum AxisV2EnrollmentBuildConfiguration{
             case "availability":
                 try AxisV2EnrollmentChannelSchema.empty(call.arguments)
                 reply(["enabled":(try? Self.productGroup()) != nil])
+            case "maintenanceAvailability":
+                try AxisV2EnrollmentChannelSchema.empty(call.arguments)
+                reply(["enabled":(try? Self.maintenanceGroup()) != nil])
+            case "maintenanceList":
+                try AxisV2EnrollmentChannelSchema.empty(call.arguments)
+                session.maintenanceList(completion:complete)
+            case "maintenancePlan":session.maintenancePlan(try AxisV2EnrollmentChannelSchema.maintenancePlan(call.arguments),completion:complete)
+            case "maintenanceConfirm":session.maintenanceConfirm(try AxisV2EnrollmentChannelSchema.maintenanceConfirm(call.arguments),completion:complete)
+            case "recoveryPreview":
+                try AxisV2EnrollmentChannelSchema.empty(call.arguments)
+                session.recoveryPreview(completion:complete)
+            case "recoveryConfirm":session.recoveryConfirm(try AxisV2EnrollmentChannelSchema.maintenanceConfirm(call.arguments),completion:complete)
             case "prepareReconnect":
                 try AxisV2EnrollmentChannelSchema.empty(call.arguments)
                 reply(try session.prepareReconnect())

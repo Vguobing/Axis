@@ -75,8 +75,10 @@ private final class Items:AxisInstallationItemAPI{
 }
 private final class Wire:AxisNativeEnrollmentRequesting,@unchecked Sendable{
     var responses=[AxisPinnedRemoteResponse](),calls=[(String,String,String?)](),closed=0,expectedBearer:String?
+    var pauseAt:Int?,entered:AsyncStream<Void>.Continuation?,gate:AsyncStream<Void>?
     func request(method:String,path:String,body:Data?,bearer:String?,timeout:TimeInterval)async throws->AxisPinnedRemoteResponse{
         calls.append((method,path,bearer))
+        if calls.count==pauseAt{entered?.yield(());if let gate{for await _ in gate{break}}}
         guard !responses.isEmpty,bearer==nil || bearer==expectedBearer else{throw TestError.failed};return responses.removeFirst()
     }
     func close(){closed+=1}
@@ -88,6 +90,7 @@ private func response(_ v:[String:Any],status:Int=200)throws->AxisPinnedRemoteRe
     let root:URL,scope:AxisPinnedRemoteScope,keys=Keys(),items=Items()
     var time=at+1_000,hostGeneration:Int64=8,hostIssued=at,hostToken=token(8),wireCount=0
     var failAtWire:Int?,statusOverride:Int64?,wires=[Wire](),unlocked=true
+    var pauseAtWire:Int?,entered:AsyncStream<Void>.Continuation?,gate:AsyncStream<Void>?
     let fingerprint:String
     lazy var store=AxisV2SelectionFileStore(testDirectory:root.appendingPathComponent("selection",isDirectory:true),available:{[unowned self] in unlocked})
     lazy var vault=try! AxisV2CredentialVault(appPrivateAccessGroup:group,protectedDataAvailable:{[unowned self] in unlocked},
@@ -140,6 +143,7 @@ private func response(_ v:[String:Any],status:Int=200)throws->AxisPinnedRemoteRe
     }
     func makeStatusWire()->Wire{
         wireCount+=1;let wire=Wire();wire.expectedBearer=hostToken;wires.append(wire)
+        if pauseAtWire==wireCount{wire.pauseAt=1;wire.entered=entered;wire.gate=gate}
         wire.responses=try! pubs()+[response(["v":1,"actor":actor,"credentialIssuedAt":hostIssued,"expiresAt":hostIssued+86_400_000,
               "generation":statusOverride ?? hostGeneration],status:failAtWire==wireCount ? 401:200)]+pubs()
         return wire
@@ -159,6 +163,128 @@ private func response(_ v:[String:Any],status:Int=200)throws->AxisPinnedRemoteRe
            clock:{self.time},uptime:{1},nonce:{client}).renew(confirmed:true)
     }
 }
+@MainActor private func testMaintenanceChannel(root:URL)async throws{
+    func fixture(_ leaf:String,full:Bool=true,initialOnly:Bool=false)throws->Fixture{
+        try Fixture(root:root.appendingPathComponent(leaf,isDirectory:true),full:full,initialOnly:initialOnly)
+    }
+    func ask(_ start:(@escaping AxisV2EnrollmentChannelSession.Completion)->Void)async throws->[String:Any]{
+        let response=try await withCheckedThrowingContinuation{(c:CheckedContinuation<[String:Any]?,Error>) in
+            start{c.resume(with:$0.mapError{$0 as Error})}
+        }
+        guard let response else{throw TestError.failed};return response
+    }
+    func denyChannel(_ expected:AxisV2ChannelFailure,_ action:()async throws->Void)async throws{
+        do{try await action()}catch let e as AxisV2ChannelFailure{try check(e==expected,"channel \(expected) != \(e)");return};throw TestError.failed
+    }
+    func handle(_ m:[String:Any])throws->String{guard let h=m["handle"] as? String else{throw TestError.failed};return h}
+    var foreground=true
+    func session(_ f:Fixture,enabled:Bool=true)->AxisV2EnrollmentChannelSession{
+        AxisV2EnrollmentChannelSession(factory:{_,_ in throw TestError.failed},canStart:{foreground},deviceFactory:{
+            AxisV2DeviceDependencies(selection:f.store,clock:{f.time},verify:{_,_ in throw TestError.failed},
+                 renew:{_,_ in throw TestError.failed},saveRenewed:{_ in throw TestError.failed},maintenance:enabled ? f.maintenance:nil)
+        })
+    }
+    let f=try fixture("channel"),off=session(f,enabled:false)
+    try await denyChannel(.storageProfileUnavailable){_ = try await ask{off.maintenanceList(completion:$0)}}
+    try check(f.wireCount==0 && f.items.deletes==0,"disabled maintenance no I/O")
+    let group="FAKETEAM01.org.axis.fixture"
+    for flags:[Any?] in [[true,nil],[true,1],[true,false],[false,true]]{
+        try await denyChannel(.storageProfileUnavailable){_ = try AxisV2EnrollmentBuildConfiguration.maintenanceGroup(
+            productFlag:flags[0],maintenanceFlag:flags[1],group:group,bundleID:"org.axis.fixture")}
+    }
+    try check(try AxisV2EnrollmentBuildConfiguration.maintenanceGroup(productFlag:true,maintenanceFlag:true,group:group,bundleID:"org.axis.fixture")==group,"exact double flag")
+    let c=session(f)
+    let list=try await ask{c.maintenanceList(completion:$0)},h=try handle(list)
+    try check(Set(list.keys)==["handle","scope","actorId","currentGeneration","storedCount","freeSlots","obsolete","status"] &&
+          list["status"] as? String=="listed" && list["currentGeneration"] as? Int64==8 &&
+          list["storedCount"] as? Int==8 && list["freeSlots"] as? Int==0,"exact safe inventory map")
+    guard let rows=list["obsolete"] as? [[String:Any]] else{throw TestError.failed}
+    try check(rows.count==6 && rows.allSatisfy{Set($0.keys)==["generation","credentialIssuedAt"]} &&
+              rows.compactMap{$0["generation"] as? Int64}==[2,3,4,5,6,7],"known obsolete only, no slot/ref/data")
+    try await denyChannel(.busy){_ = try c.prepareReconnect()}
+    try await denyChannel(.invalidInput){_ = try AxisV2EnrollmentChannelSchema.maintenancePlan(["handle":h,"generation":true])}
+    try await denyChannel(.invalidInput){_ = try AxisV2EnrollmentChannelSchema.maintenancePlan(["handle":h,"generation":2,"slot":1])}
+    try await denyChannel(.cleanupDenied){_ = try await ask{c.maintenancePlan(AxisV2EnrollmentChannelSchema.MaintenancePlan(handle:h,generation:8),completion:$0)}}
+    let p=try await ask{c.maintenancePlan(AxisV2EnrollmentChannelSchema.MaintenancePlan(handle:h,generation:2),completion:$0)}
+    try check(Set(p.keys)==["handle","scope","actorId","currentGeneration","targetGeneration","targetIssuedAt","freeSlotsAfter","status"] &&
+              p["targetGeneration"] as? Int64==2 && p["targetIssuedAt"] as? Int64==at &&
+              p["freeSlotsAfter"] as? Int==1 && p["status"] as? String=="cleanup_ready" && f.items.deletes==0,"read-only exact plan")
+    let count=f.wireCount
+    try await denyChannel(.consentDenied){_ = try await ask{c.maintenanceConfirm(AxisV2EnrollmentChannelSchema.MaintenanceConfirm(handle:h,confirmed:false),completion:$0)}}
+    try check(f.wireCount==count && f.items.deletes==0,"decline no network/delete")
+    try await denyChannel(.staleHandle){_ = try await ask{c.maintenanceConfirm(AxisV2EnrollmentChannelSchema.MaintenanceConfirm(handle:h,confirmed:true),completion:$0)}}
+    let l2=try await ask{c.maintenanceList(completion:$0)},h2=try handle(l2)
+    _=try await ask{c.maintenancePlan(AxisV2EnrollmentChannelSchema.MaintenancePlan(handle:h2,generation:2),completion:$0)}
+    let outcome=try await ask{c.maintenanceConfirm(AxisV2EnrollmentChannelSchema.MaintenanceConfirm(handle:h2,confirmed:true),completion:$0)}
+    try check(Set(outcome.keys)==["handle","scope","actorId","currentGeneration","targetGeneration","result","freeSlots","status"] &&
+              outcome["result"] as? String=="deleted" && outcome["freeSlots"] as? Int==1 && outcome["status"] as? String=="cleanup_verified" &&
+              f.items.deletes==1,"one explicit cleanup with safe final metadata")
+    try await denyChannel(.staleHandle){_ = try await ask{c.maintenanceConfirm(AxisV2EnrollmentChannelSchema.MaintenanceConfirm(handle:h2,confirmed:true),completion:$0)}}
+    try check(f.items.deletes==1,"terminal handle cannot repeat")
+    let stale=try fixture("channel-stale-inventory"),staleChannel=session(stale)
+    let staleList=try await ask{staleChannel.maintenanceList(completion:$0)},staleHandle=try handle(staleList)
+    // A separate synthetic actor-slot change after listing must not silently
+    // change how much capacity the confirmation says will be recovered.
+    stale.items.rows.removeValue(forKey:stale.account(6))
+    try await denyChannel(.cleanupDenied){_ = try await ask{staleChannel.maintenancePlan(AxisV2EnrollmentChannelSchema.MaintenancePlan(handle:staleHandle,generation:2),completion:$0)}}
+    try check(stale.items.deletes==0,"changed inventory count denies stale plan")
+    print("PASS: guarded native maintenance list/plan/consent maps, exact known generation selection, one terminal delete")
+    let initial=try fixture("channel-initial",full:false,initialOnly:true),ic=session(initial)
+    let im=try await ask{ic.maintenanceList(completion:$0)},ih=try handle(im)
+    try check(im["currentGeneration"] is NSNull && (im["obsolete"] as? [[String:Any]])?.isEmpty==true && im["freeSlots"] as? Int==7,
+              "unknown local generation stays unknown and no deletion targets")
+    try ic.close(ih)
+    let race=try fixture("channel-race"),rc=session(race)
+    let rm=try await ask{rc.maintenanceList(completion:$0)},rh=try handle(rm)
+    _=try await ask{rc.maintenancePlan(AxisV2EnrollmentChannelSchema.MaintenancePlan(handle:rh,generation:2),completion:$0)}
+    let raceCount=race.wireCount
+    let cancelled=await withCheckedContinuation{(cont:CheckedContinuation<Result<[String:Any]?,AxisV2ChannelFailure>,Never>) in
+        rc.maintenanceConfirm(AxisV2EnrollmentChannelSchema.MaintenanceConfirm(handle:rh,confirmed:true)){cont.resume(returning:$0)}
+        foreground=false;rc.cancelActive()
+    }
+    if case .failure(.deleteUnknown)=cancelled{}else{throw TestError.failed}
+    foreground=true
+    try check(race.wireCount==raceCount && race.items.deletes==0,"cancel before task starts no dispatch; conservative unknown")
+    let new=try await ask{rc.maintenanceList(completion:$0)},newHandle=try handle(new)
+    try check(newHandle != rh,"fresh handle after cancellation")
+    try rc.close(newHandle)
+    // Cancel after the exact local delete, while the independent post-status
+    // GET is pending. Must report unknown, never completed or replayed.
+    let late=try fixture("channel-late-cancel"),lc=session(late)
+    let lm=try await ask{lc.maintenanceList(completion:$0)},lh=try handle(lm)
+    _=try await ask{lc.maintenancePlan(AxisV2EnrollmentChannelSchema.MaintenancePlan(handle:lh,generation:2),completion:$0)}
+    let entered=AsyncStream<Void>.makeStream(),gate=AsyncStream<Void>.makeStream()
+    late.pauseAtWire=late.wireCount+2;late.entered=entered.continuation;late.gate=gate.stream
+    let pending=Task{@MainActor in await withCheckedContinuation{(cont:CheckedContinuation<Result<[String:Any]?,AxisV2ChannelFailure>,Never>) in
+        lc.maintenanceConfirm(AxisV2EnrollmentChannelSchema.MaintenanceConfirm(handle:lh,confirmed:true)){cont.resume(returning:$0)}
+    }}
+    var iterator=entered.stream.makeAsyncIterator();_ = await iterator.next()
+    try check(late.items.deletes==1,"post-delete status in flight")
+    foreground=false;lc.cancelActive()
+    gate.continuation.yield(());gate.continuation.finish()
+    let cancelledLate=await pending.value
+    if case .failure(.deleteUnknown)=cancelledLate{}else{throw TestError.failed}
+    foreground=true
+    try await denyChannel(.staleHandle){_ = try await ask{lc.maintenanceConfirm(AxisV2EnrollmentChannelSchema.MaintenanceConfirm(handle:lh,confirmed:true),completion:$0)}}
+    try check(late.items.deletes==1 && late.items.rows.count==7,"no completion/replay after post-delete cancellation")
+    print("PASS: unknown-generation inventory safe, background before/after exact delete detaches handle without replay")
+    let recovery=try fixture("channel-recover",full:false),prior=try recovery.selectedCurrent(),recoverChannel=session(recovery)
+    try recovery.seed(slot:2,gen:3,n:3);recovery.hostGeneration=3;recovery.hostToken=token(3)
+    let preview=try await ask{recoverChannel.recoveryPreview(completion:$0)},ph=try handle(preview)
+    try check(Set(preview.keys)==["handle","scope","actorId","name","actorCreatedAt","credentialIssuedAt","expiresAt","generation","status"] &&
+              preview["generation"] as? Int64==3 && preview["actorId"] as? String==actor && preview["status"] as? String=="recovery_ready" &&
+              (try recovery.store.load())==prior,"read-only exact recovery preview")
+    try await denyChannel(.consentDenied){_ = try await ask{recoverChannel.recoveryConfirm(AxisV2EnrollmentChannelSchema.MaintenanceConfirm(handle:ph,confirmed:false),completion:$0)}}
+    try check(try recovery.store.load()==prior,"declined recovery leaves pointer unchanged")
+    let preview2=try await ask{recoverChannel.recoveryPreview(completion:$0)},ph2=try handle(preview2)
+    let recovered=try await ask{recoverChannel.recoveryConfirm(AxisV2EnrollmentChannelSchema.MaintenanceConfirm(handle:ph2,confirmed:true),completion:$0)}
+    try check(Set(recovered.keys)==["handle","scope","actorId","name","actorCreatedAt","credentialIssuedAt","expiresAt","generation","status","saved"] &&
+              recovered["saved"] as? Bool==true && recovered["status"] as? String=="recovered" && recovered["actorId"] as? String==actor &&
+              (try recovery.store.load())?.locator.generation==3 && recovery.items.deletes==0,"separately verified same actor recovery")
+    try await denyChannel(.staleHandle){_ = try await ask{recoverChannel.recoveryConfirm(AxisV2EnrollmentChannelSchema.MaintenanceConfirm(handle:ph2,confirmed:true),completion:$0)}}
+    print("PASS: recovery preview/confirm exact maps, decline/terminal replay reject; no credential deletion")
+}
+
 @main private struct Tests{
     @MainActor static func main()async throws{
         let root=URL(fileURLWithPath:NSTemporaryDirectory(),isDirectory:true).appendingPathComponent("axis-maintenance-"+UUID().uuidString,isDirectory:true)
@@ -279,5 +405,6 @@ private func response(_ v:[String:Any],status:Int=200)throws->AxisPinnedRemoteRe
         try await denied{_ = try await only.maintenance.prepareRecovery()}
         try check(only.wireCount==0 && FileManager.default.fileExists(atPath:onlyMarker.path),"marker-only no actor guess/network")
         print("PASS: exact committed initial pointer can recover without inferred generation; marker-only remains blocked")
+        try await testMaintenanceChannel(root:root)
     }
 }

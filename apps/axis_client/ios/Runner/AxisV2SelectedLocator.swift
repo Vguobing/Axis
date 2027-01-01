@@ -457,8 +457,16 @@ final class AxisV2SelectionFileStore:AxisV2SelectionStoring {
     private func verify(_ selected:AxisV2SelectedLocator,check:()throws->Bool)async throws->AxisV2LiveGenerationEvidence{
         try await vault.verifyLiveGeneration(selected.locator,selectionCheck:check,transport:wire(selected.locator.scope),uptime:uptime)
     }
-    func prepareCleanup(targetGeneration:Int64)async throws->AxisV2CredentialVault.CleanupPlan{
+    func inventory()async throws->AxisV2CleanupInventory{
         guard let selected=try store.load() else{throw AxisV2SelectionFailure.absent}
+        let evidence=try await verify(selected,check:{try store.load()==selected})
+        return try store.withCurrentSelection(selected){check in
+            try vault.cleanupInventory(evidence,selectionCheck:check)
+        }
+    }
+    func prepareCleanup(targetGeneration:Int64,expectedCurrent:AxisV2CredentialLocator?=nil)async throws->AxisV2CredentialVault.CleanupPlan{
+        guard let selected=try store.load() else{throw AxisV2SelectionFailure.absent}
+        guard expectedCurrent==nil || selected.locator==expectedCurrent else{throw AxisV2SelectionFailure.conflict}
         let evidence=try await verify(selected,check:{try store.load()==selected})
         return try store.withCurrentSelection(selected){check in
             try vault.cleanupPlan(evidence,targetGeneration:targetGeneration,selectionCheck:check)
