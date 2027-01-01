@@ -1,6 +1,6 @@
 {
   "name": "axis-local-host",
-  "version": "0.0.131",
+  "version": "0.0.132",
   "private": true,
   "type": "module",
   "engines": {"node": ">=24.0.0"},
