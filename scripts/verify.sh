@@ -48,6 +48,7 @@ if [[ "$(uname -s)" == Darwin ]]; then
   bash scripts/native-local-chat-receiver-ledger-test.sh
   bash scripts/native-local-chat-xpc-test.sh
   bash scripts/native-local-chat-xpc-fixture-test.sh
+  bash scripts/native-local-chat-real-receiver-test.sh
   bash scripts/native-portable-host-config-test.sh
   bash scripts/native-portable-host-resolver-test.sh
   bash scripts/native-portable-runtime-guard-test.sh
