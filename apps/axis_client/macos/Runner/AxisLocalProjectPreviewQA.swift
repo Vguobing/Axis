@@ -15,7 +15,12 @@ enum AxisLocalPreviewQA {
     static let purpose = "synthetic-read-only-powerbox"
     static let fixtureName = "README.md"
     static let fixtureText = "Axis synthetic preview\nOnly this fixture file is intended for the test.\n"
-    static let fixtureDigest = SHA256.hash(data:Data(fixtureText.utf8)).map{String(format:"%02x",$0)}.joined()
+    static let fixtureBytes = Data(fixtureText.utf8)
+    static let fixtureDigest = SHA256.hash(data:fixtureBytes).map{String(format:"%02x",$0)}.joined()
+    static func matchesFixtureText(_ text:String)->Bool {
+        let bytes=Data(text.utf8)
+        return bytes==fixtureBytes && SHA256.hash(data:bytes).map{String(format:"%02x",$0)}.joined()==fixtureDigest
+    }
     static func timeParts(_ value:String) -> (UInt64,UInt64)? {
         let parts=value.split(separator:".",omittingEmptySubsequences:false)
         guard parts.count==2,let sec=decimal(String(parts[0])),sec>0,

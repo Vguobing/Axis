@@ -9,7 +9,29 @@ const dec=s=>typeof s==='string'&&/^(0|[1-9][0-9]*)$/.test(s)&&s.length<=20;
 const ts=s=>typeof s==='string'&&/^[1-9][0-9]*\.(0|[1-9][0-9]*)$/.test(s)&&Number(s.split('.')[1])<1e9;
 const now=Math.floor(Date.now()/1000);
 if(!/^[A-Z0-9]{10}$/.test(team??'')||!hex(cdhash,40)||!hex(revision,40)||!dec(expiry)||Number(expiry)<=now||Number(expiry)>now+3600)process.exit(77);
-const d=JSON.parse(fs.readFileSync(scopePath,'utf8')),s=d.scope,r=d.rootIdentity,f=d.fileIdentity;
+// Reject an arbitrary pathname before any filesystem call. The only
+// accepted input is the canonical descriptor created by the private fixture.
+const scopeMatch=/^\/private\/tmp\/axis-local-preview-qa-([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\/public-scope\.json$/.exec(scopePath??'');
+if(!scopeMatch||scopeMatch[0]!==scopePath)process.exit(77);
+const base=scopePath.slice(0,-'/public-scope.json'.length);
+const rootBefore=fs.lstatSync(base,{bigint:true});
+if(!rootBefore.isDirectory()||rootBefore.isSymbolicLink()||rootBefore.uid!==BigInt(process.getuid())||(rootBefore.mode&0o777n)!==0o700n||
+   fs.realpathSync.native(base)!==base||fs.realpathSync.native(scopePath)!==scopePath)process.exit(77);
+const fd=fs.openSync(scopePath,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK);
+let raw;
+const identity=s=>[s.dev,s.ino,s.birthtimeNs,s.mtimeNs,s.ctimeNs,s.mode,s.uid,s.nlink,s.size].join(':');
+try {
+ const before=fs.fstatSync(fd,{bigint:true}), atPath=fs.lstatSync(scopePath,{bigint:true});
+ if(!before.isFile()||before.uid!==BigInt(process.getuid())||before.nlink!==1n||(before.mode&0o777n)!==0o600n||before.size<=0n||before.size>4096n||
+    identity(before)!==identity(atPath))process.exit(77);
+ const data=Buffer.alloc(Number(before.size)),extra=Buffer.alloc(1);
+ let offset=0;while(offset<data.length){const n=fs.readSync(fd,data,offset,data.length-offset,null);if(n<=0)process.exit(77);offset+=n;}
+ if(fs.readSync(fd,extra,0,1,null)!==0||identity(before)!==identity(fs.fstatSync(fd,{bigint:true}))||
+    identity(before)!==identity(fs.lstatSync(scopePath,{bigint:true}))||identity(rootBefore)!==identity(fs.lstatSync(base,{bigint:true})))process.exit(77);
+ raw=data.toString('utf8');if(!Buffer.from(raw,'utf8').equals(data))process.exit(77);
+} finally {fs.closeSync(fd);}
+const d=JSON.parse(raw),s=d.scope,r=d.rootIdentity,f=d.fileIdentity;
+if(JSON.stringify(d)!==raw||Object.keys(s??{}).length!==6||Object.keys(r??{}).length!==5||Object.keys(f??{}).length!==8||r?.path!==base+'/project')process.exit(77);
 const prefix='/private/tmp/axis-local-preview-qa-';
 if(!s||!r||!f||Object.keys(d).length!==3||!hex(s.runtimeId,64)||!hex(s.instanceId,64)||!hex(s.journalId,64)||!Number.isInteger(s.port)||s.port<1024||s.port>65535||!uuid(s.projectId)||!uuid(s.sessionId)||
  typeof r.path!=='string'||!r.path.startsWith(prefix)||!r.path.endsWith('/project')||!uuid(r.path.slice(prefix.length,-8))||!dec(r.device)||!dec(r.inode)||!ts(r.birthSeconds+'.'+r.birthNanos)||

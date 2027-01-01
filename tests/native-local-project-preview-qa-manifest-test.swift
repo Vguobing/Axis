@@ -6,6 +6,8 @@ import Darwin
 @main struct QAManifestTest {
     static func check(_ value: @autoclosure () -> Bool) { if !value(){fatalError("synthetic QA manifest assertion")} }
     static func main() {
+        check(AxisLocalPreviewQA.matchesFixtureText(AxisLocalPreviewQA.fixtureText))
+        check(!AxisLocalPreviewQA.matchesFixtureText(AxisLocalPreviewQA.fixtureText+" "))
         let key=Curve25519.Signing.PrivateKey(),pub=key.publicKey.rawRepresentation
         let runtime=String(repeating:"a",count:64),instance=String(repeating:"b",count:64),journal=String(repeating:"c",count:64)
         let project="12345678-1234-4123-8123-123456789012",session="abcdefab-abcd-4abc-8abc-abcdefabcdef"

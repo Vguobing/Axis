@@ -97,25 +97,35 @@ final class AxisLocalPreviewLease: @unchecked Sendable {
     }
     #if AXIS_LOCAL_PROJECT_PREVIEW_QA || AXIS_LOCAL_PROJECT_PREVIEW_QA_TEST
     func matchesQA(_ m: AxisLocalPreviewQA.Manifest) -> Bool { m.matchesRoot(displayPath,root) }
+    private func qaMembers(_ m:AxisLocalPreviewQA.Manifest) throws {
+        try validateRoot()
+        guard matchesQA(m) else{throw AxisLocalPreviewFailure.changed}
+        let scan=openat(fd,".",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK)
+        guard scan>=0 else{throw AxisLocalPreviewFailure.changed}
+        guard let stream=fdopendir(scan) else{close(scan);throw AxisLocalPreviewFailure.changed}
+        defer{closedir(stream)}
+        var names=Set<String>()
+        while true {
+            guard current() else{throw AxisLocalPreviewFailure.changed};errno=0
+            guard let entry=readdir(stream) else{if errno != 0{throw AxisLocalPreviewFailure.changed};break}
+            let name=withUnsafePointer(to:&entry.pointee.d_name){$0.withMemoryRebound(to:CChar.self,capacity:Int(MAXNAMLEN)+1){String(validatingUTF8:$0)}}
+            guard let name,[".","..",AxisLocalPreviewQA.fixtureName].contains(name),names.insert(name).inserted else{throw AxisLocalPreviewFailure.changed}
+        }
+        guard names==Set([".","..",AxisLocalPreviewQA.fixtureName]) else{throw AxisLocalPreviewFailure.changed}
+        var member=stat()
+        guard fstatat(fd,AxisLocalPreviewQA.fixtureName,&member,AT_SYMLINK_NOFOLLOW)==0,
+              m.matchesFile(AxisLocalPreviewQA.fixtureName,member),!previewHidden(member) else{throw AxisLocalPreviewFailure.changed}
+        try validateRoot()
+    }
     func qaListing(_ m:AxisLocalPreviewQA.Manifest) throws -> AxisLocalPreviewListing {
         do {
-            try validateRoot()
-            guard matchesQA(m) else{throw AxisLocalPreviewFailure.changed}
-            let scan=openat(fd,".",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK)
-            guard scan>=0 else{throw AxisLocalPreviewFailure.changed}
-            guard let stream=fdopendir(scan) else{close(scan);throw AxisLocalPreviewFailure.changed}
-            defer{closedir(stream)}
-            var names=Set<String>()
-            while true {
-                guard current() else{throw AxisLocalPreviewFailure.changed};errno=0
-                guard let entry=readdir(stream) else{if errno != 0{throw AxisLocalPreviewFailure.changed};break}
-                let name=withUnsafePointer(to:&entry.pointee.d_name){$0.withMemoryRebound(to:CChar.self,capacity:Int(MAXNAMLEN)+1){String(validatingUTF8:$0)}}
-                guard let name,[".","..",AxisLocalPreviewQA.fixtureName].contains(name),names.insert(name).inserted else{throw AxisLocalPreviewFailure.changed}
-            }
-            guard names==Set([".","..",AxisLocalPreviewQA.fixtureName]) else{throw AxisLocalPreviewFailure.changed}
+            // Raw member scans before AND after the generic bounded listing.
+            // This explicitly rejects extras including otherwise-hidden rows.
+            try qaMembers(m)
             let result=try listing()
             guard !result.limited,result.rows.count==1,let row=result.rows.first,row.readable,
                   m.matchesFile(row.name,row.evidence) else{throw AxisLocalPreviewFailure.changed}
+            try qaMembers(m)
             return result
         } catch {revoke();throw AxisLocalPreviewFailure.changed}
     }
@@ -123,7 +133,10 @@ final class AxisLocalPreviewLease: @unchecked Sendable {
         do {
             guard let actual=try qaListing(m).rows.first,previewSameFile(row.evidence,actual.evidence),row.name==actual.name else{throw AxisLocalPreviewFailure.changed}
             let text=try read(actual)
-            guard text==AxisLocalPreviewQA.fixtureText else{throw AxisLocalPreviewFailure.changed}
+            // Swift string equality allows Unicode canonical equivalence.
+            // Verify literal UTF-8 bytes AND actual SHA against the fixed fixture.
+            guard AxisLocalPreviewQA.matchesFixtureText(text),
+                  let after=try qaListing(m).rows.first,previewSameFile(actual.evidence,after.evidence) else{throw AxisLocalPreviewFailure.changed}
             return text
         } catch {revoke();throw AxisLocalPreviewFailure.changed}
     }
