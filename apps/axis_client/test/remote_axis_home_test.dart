@@ -302,6 +302,7 @@ final class _Fixture {
     bool english = false,
     Size size = const Size(390, 844),
     Duration pollInterval = Duration.zero,
+    int Function()? now,
   }) async {
     tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
@@ -339,11 +340,11 @@ final class _Fixture {
       home: RemoteAxisHome(
         english: english,
         pollInterval: pollInterval,
-        now: () => f.clock,
+        now: now ?? () => f.clock,
         credentialStore: credentials,
         outboxStore: outbox,
         sessionFactory: (scope) =>
-            RemoteSession(scope: scope, wire: wire, now: () => f.clock),
+            RemoteSession(scope: scope, wire: wire, now: now ?? () => f.clock),
       ),
     );
     await tester.pumpWidget(
@@ -372,7 +373,11 @@ final class _Fixture {
     }
   }
 
-  Future<void> pair(WidgetTester tester, {bool remember = false}) async {
+  Future<void> pair(
+    WidgetTester tester, {
+    bool remember = false,
+    bool expectConnected = true,
+  }) async {
     await openManual(tester);
     final input = find.byKey(const ValueKey('remote-invitation'));
     await tester.ensureVisible(input);
@@ -403,7 +408,10 @@ final class _Fixture {
     expect(pairButton.hitTestable(), findsOneWidget);
     await tester.tap(pairButton);
     await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey('composer')), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('composer')),
+      expectConnected ? findsOneWidget : findsNothing,
+    );
   }
 
   Future<void> send(WidgetTester tester, String body) async {
@@ -1065,11 +1073,15 @@ void main() {
         fixture.wire.calls.where((c) => c.path == f.pairPath),
         hasLength(1),
       );
-      expect(tester.widget<TextField>(field).controller!.text, isEmpty);
+      expect(field, findsNothing);
       await tester.ensureVisible(
         find.byKey(const ValueKey('remote-connection-notice')),
       );
-      expect(find.textContaining('Mac 已接受配对，但会话同步未完成'), findsOneWidget);
+      expect(find.textContaining('Mac 已接受配对，但会话同步时网络中断'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('remote-restore-temporary')),
+        findsOneWidget,
+      );
       expect(fixture.credentials.saves, 0);
     },
   );
@@ -1652,6 +1664,185 @@ void main() {
       expect(fixture.credentials.loads, 1);
       expect(find.byKey(const ValueKey('composer')), findsOneWidget);
       expect(tester.takeException(), isNull);
+    },
+  );
+
+  for (final code in ['network_denied', 'deadline']) {
+    testWidgets(
+      'accepted pairing then $code offers explicit same-receipt reconnect without another pair or save',
+      (tester) async {
+        final fixture = _Fixture();
+        await fixture.pump(tester);
+        final original = fixture.wire.onRequest!;
+        fixture.wire.onRequest = (call) => call.path.startsWith(f.statePath)
+            ? throw RemoteTransportException(code)
+            : original(call);
+        await fixture.pair(tester, remember: true, expectConnected: false);
+        final reconnect = find.byKey(
+          const ValueKey('remote-restore-temporary'),
+        );
+        expect(reconnect, findsOneWidget);
+        expect(find.textContaining('本次授权尚未保存'), findsOneWidget);
+        expect(fixture.credentials.saves, 0);
+        expect(fixture.credentials.loads, 0);
+        expect(fixture.credentials.forgets, 0);
+        expect(
+          fixture.wire.calls.where((c) => c.path == f.pairPath),
+          hasLength(1),
+        );
+        final count = fixture.wire.calls.length;
+        fixture.wire.onRequest = original;
+        await tester.pump(const Duration(seconds: 8));
+        expect(fixture.wire.calls.length, count);
+        await tester.ensureVisible(reconnect);
+        await tester.tap(reconnect);
+        await tester.tap(reconnect);
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('composer')), findsOneWidget);
+        final resumed = fixture.wire.calls.skip(count).toList();
+        expect(resumed, isNotEmpty);
+        expect(resumed.every((c) => c.method == 'GET'), isTrue);
+        expect(
+          resumed.where((c) => c.path.startsWith(f.statePath)).single.bearer,
+          f.token,
+        );
+        expect(fixture.credentials.saves, 0);
+        expect(fixture.credentials.loads, 0);
+        expect(fixture.credentials.forgets, 0);
+      },
+    );
+  }
+
+  for (final code in ['trust_denied', 'actor_denied', 'rejected']) {
+    testWidgets(
+      'accepted pairing then $code does not offer temporary reconnect',
+      (tester) async {
+        final fixture = _Fixture();
+        await fixture.pump(tester);
+        final original = fixture.wire.onRequest!;
+        fixture.wire.onRequest = (call) {
+          if (!call.path.startsWith(f.statePath)) return original(call);
+          if (code == 'rejected') {
+            return f.jsonReply(401, {'error': 'unauthorized'});
+          }
+          throw RemoteTransportException(code);
+        };
+        await fixture.pair(tester, remember: true, expectConnected: false);
+        expect(
+          find.byKey(const ValueKey('remote-restore-temporary')),
+          findsNothing,
+        );
+        expect(find.textContaining('不要重复原邀请'), findsOneWidget);
+        expect(fixture.credentials.saves, 0);
+        expect(fixture.credentials.forgets, 0);
+        expect(
+          fixture.wire.calls.where((c) => c.path == f.pairPath),
+          hasLength(1),
+        );
+      },
+    );
+  }
+
+  testWidgets(
+    'expired temporary receipt cannot use even a stale visible reconnect button',
+    (tester) async {
+      final fixture = _Fixture();
+      var now = f.clock;
+      await fixture.pump(tester, now: () => now);
+      final original = fixture.wire.onRequest!;
+      fixture.wire.onRequest = (call) => call.path.startsWith(f.statePath)
+          ? throw const RemoteTransportException('deadline')
+          : original(call);
+      await fixture.pair(tester, expectConnected: false);
+      final reconnect = find.byKey(const ValueKey('remote-restore-temporary'));
+      await tester.ensureVisible(reconnect);
+      final count = fixture.wire.calls.length;
+      now += 86400000;
+      // Do not rebuild first; test the action's own lifetime guard.
+      await tester.tap(reconnect);
+      await tester.pumpAndSettle();
+      expect(reconnect, findsNothing);
+      expect(find.textContaining('旧版授权已过期'), findsOneWidget);
+      expect(fixture.wire.calls.length, count);
+      expect(fixture.credentials.saves, 0);
+      expect(fixture.credentials.forgets, 0);
+    },
+  );
+
+  testWidgets(
+    'temporary recovery rejected by Mac clears memory and does not retry',
+    (tester) async {
+      final fixture = _Fixture();
+      await fixture.pump(tester);
+      final original = fixture.wire.onRequest!;
+      fixture.wire.onRequest = (call) => call.path.startsWith(f.statePath)
+          ? throw const RemoteTransportException('deadline')
+          : original(call);
+      await fixture.pair(tester, expectConnected: false);
+      final reconnect = find.byKey(const ValueKey('remote-restore-temporary'));
+      fixture.wire.onRequest = (call) => call.path.startsWith(f.statePath)
+          ? f.jsonReply(401, {'error': 'unauthorized'})
+          : original(call);
+      await tester.ensureVisible(reconnect);
+      await tester.tap(reconnect);
+      await tester.pumpAndSettle();
+      expect(reconnect, findsNothing);
+      expect(find.textContaining('Mac 拒绝原授权'), findsOneWidget);
+      expect(fixture.credentials.saves, 0);
+      expect(fixture.credentials.forgets, 0);
+      expect(
+        fixture.wire.calls.where((c) => c.path == f.pairPath),
+        hasLength(1),
+      );
+    },
+  );
+
+  testWidgets(
+    'late initial state failure after real background cannot revive the temporary receipt',
+    (tester) async {
+      final fixture = _Fixture();
+      await fixture.pump(tester);
+      final original = fixture.wire.onRequest!;
+      final gate = Completer<RemoteWireResponse>();
+      fixture.wire.onRequest = (call) =>
+          call.path.startsWith(f.statePath) ? gate.future : original(call);
+      await fixture.openManual(tester);
+      await tester.enterText(
+        find.byKey(const ValueKey('remote-invitation')),
+        _inviteText,
+      );
+      await tester.pumpAndSettle();
+      final pair = find.byKey(const ValueKey('remote-pair'));
+      await tester.ensureVisible(pair);
+      await tester.tap(pair);
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(
+        fixture.wire.calls.where((c) => c.path == f.pairPath),
+        hasLength(1),
+      );
+      expect(
+        fixture.wire.calls.where((c) => c.path.startsWith(f.statePath)),
+        hasLength(1),
+      );
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      await tester.pump(const Duration(milliseconds: 100));
+      gate.completeError(const RemoteTransportException('network_denied'));
+      await tester.pump(const Duration(milliseconds: 100));
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('remote-restore-temporary')),
+        findsNothing,
+      );
+      expect(find.byKey(const ValueKey('composer')), findsNothing);
+      expect(fixture.credentials.loads, 0);
+      expect(fixture.credentials.saves, 0);
+      expect(fixture.credentials.forgets, 0);
+      expect(
+        fixture.wire.calls.where((c) => c.path == f.pairPath),
+        hasLength(1),
+      );
     },
   );
 

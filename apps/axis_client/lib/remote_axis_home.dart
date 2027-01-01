@@ -647,14 +647,29 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
       }, now: _clock());
       try {
         await _acceptState(epoch, session, await session.state());
-      } catch (_) {
+      } catch (error) {
         if (_current(epoch, session)) {
+          // Pairing already returned an exact, validated receipt. A transient
+          // read failure must not force another actor-creating pairing. Keep
+          // only that receipt in foreground memory; explicit restore rechecks
+          // the same scope and actor before any access. No storage write/retry.
+          final canReconnect =
+              _foreground &&
+              record.isLiveAt(_clock()) &&
+              error is RemoteTransportException &&
+              (error.code == 'network_denied' || error.code == 'deadline');
+          if (canReconnect) _temporary = record;
           await _failed(
             epoch,
-            message: tr(
-              'Mac 已接受配对，但会话同步未完成。请在 Mac 检查设备列表；不要重复原邀请。',
-              'Mac accepted pairing, but session sync failed. Check the device list on Mac; do not repeat the invitation.',
-            ),
+            message: canReconnect
+                ? tr(
+                    'Mac 已接受配对，但会话同步时网络中断。本次授权尚未保存；保持应用在前台，手动「重新连接（本次授权）」，不必重新扫码。',
+                    'Mac accepted pairing, but the network interrupted session sync. This authorization has not been saved. Keep the app open and choose “Reconnect this authorization”; do not scan again.',
+                  )
+                : tr(
+                    'Mac 已接受配对，但会话同步未完成。请在 Mac 检查设备列表；不要重复原邀请。',
+                    'Mac accepted pairing, but session sync failed. Check the device list on Mac; do not repeat the invitation.',
+                  ),
           );
         }
         return;
@@ -759,6 +774,17 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
     };
   }
 
+  bool _restoreInvalidatesTemporary(Object error) =>
+      error is RemoteCredentialException ||
+      (error is RemoteTransportException &&
+          const {
+            'trust_denied',
+            'identity_denied',
+            'redirect_denied',
+            'actor_denied',
+            'response_denied',
+          }.contains(error.code));
+
   Future<void> _restore({required bool temporary}) async {
     if (_busy) return;
     _restoreFeedback = true;
@@ -792,6 +818,7 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
         return;
       }
       if (!record.isLiveAt(_clock())) {
+        if (temporary) _temporary = null;
         _say(_savedLoadFailure(const RemoteCredentialException('expired')));
         return;
       }
@@ -801,6 +828,9 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
         await session.open();
       } catch (error) {
         if (_current(epoch, session)) {
+          if (temporary && _restoreInvalidatesTemporary(error)) {
+            _temporary = null;
+          }
           await _failed(
             epoch,
             message: _restoreConnectionFailure(error, beforeBearer: true),
@@ -816,6 +846,7 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
         final state = await session.restoreCredentials(_LoadedRecord(record));
         if (!_current(epoch, session)) return;
         if (state != null && [401, 403, 409].contains(state.status)) {
+          if (temporary) _temporary = null;
           await _failed(
             epoch,
             message: tr(
@@ -829,6 +860,9 @@ class _RemoteAxisHomeState extends State<RemoteAxisHome>
         await _acceptState(epoch, session, state);
       } catch (error) {
         if (_current(epoch, session)) {
+          if (temporary && _restoreInvalidatesTemporary(error)) {
+            _temporary = null;
+          }
           await _failed(
             epoch,
             message: error is RemoteCredentialException
