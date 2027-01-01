@@ -35,17 +35,20 @@ struct AxisV2CredentialRecord: Equatable, Sendable {
     let credentialIssuedAt:Int64
     let expiresAt:Int64
     let bearer:String
+    // Legacy V2 records have no trustworthy generation; never infer one.
+    let generation:Int64?
     // All callers in this native module are trusted. No raw map/record from
     // Dart, QR, UserDefaults, or unverified HTTP may call the storage API.
-    fileprivate init(scope:AxisPinnedRemoteScope,actorId:String,fingerprint:String,actorCreatedAt:Int64,credentialIssuedAt:Int64,expiresAt:Int64,bearer:String) throws {
+    fileprivate init(scope:AxisPinnedRemoteScope,actorId:String,fingerprint:String,actorCreatedAt:Int64,credentialIssuedAt:Int64,expiresAt:Int64,bearer:String,generation:Int64?=nil) throws {
         guard v2Actor(actorId),v2Fingerprint(fingerprint),v2Bearer(bearer),
               (0...v2MaxIssued).contains(actorCreatedAt),(actorCreatedAt...v2MaxIssued).contains(credentialIssuedAt),
-              expiresAt==credentialIssuedAt+v2Lifetime else{throw AxisV2CredentialFailure.malformed}
+              expiresAt==credentialIssuedAt+v2Lifetime,generation.map({(1...9_007_199_254_740_991).contains($0)}) ?? true
+        else{throw AxisV2CredentialFailure.malformed}
         // Persisted records must be real private-LAN scopes, not test loopback.
         do {_ = try AxisPinnedRemoteScope(endpoint:scope.endpoint,tlsFingerprint:scope.tlsFingerprint,runtimeId:scope.runtimeId,journalId:scope.journalId)}
         catch{throw AxisV2CredentialFailure.scopeDenied}
         self.scope=scope;self.actorId=actorId;self.fingerprint=fingerprint;self.actorCreatedAt=actorCreatedAt
-        self.credentialIssuedAt=credentialIssuedAt;self.expiresAt=expiresAt;self.bearer=bearer
+        self.credentialIssuedAt=credentialIssuedAt;self.expiresAt=expiresAt;self.bearer=bearer;self.generation=generation
     }
     fileprivate func live(at now:Int64) throws {
         guard (0...9_007_199_254_740_991).contains(now),credentialIssuedAt<=now,now<expiresAt else{throw AxisV2CredentialFailure.expired}
@@ -53,21 +56,29 @@ struct AxisV2CredentialRecord: Equatable, Sendable {
     // Canonical all-ASCII bounded fixed-field encoding; no duplicate JSON keys,
     // arbitrary user/model labels, ambiguous numbers or generic object decoder.
     fileprivate func encode() -> Data {
-        Data(["axis/remote-credential/v2",scope.endpoint,scope.tlsFingerprint,scope.runtimeId,scope.journalId,actorId,fingerprint,
-              String(actorCreatedAt),String(credentialIssuedAt),String(expiresAt),bearer].joined(separator:"\n").utf8)
+        // Preserve byte-for-byte legacy V2. The new tagged encoding appends
+        // actual authenticated generation; old clients fail closed rather
+        // than silently interpret it as an older credential.
+        var fields=[generation==nil ? "axis/remote-credential/v2":"axis/remote-credential/v2-generation-v1",
+                    scope.endpoint,scope.tlsFingerprint,scope.runtimeId,scope.journalId,actorId,fingerprint,
+                    String(actorCreatedAt),String(credentialIssuedAt),String(expiresAt),bearer]
+        if let generation{fields.append(String(generation))}
+        return Data(fields.joined(separator:"\n").utf8)
     }
     fileprivate static func decode(_ data:Data) throws -> Self {
         guard (1...maxBytes).contains(data.count),data.allSatisfy({$0==10 || (32...126).contains($0)}),
               let text=String(data:data,encoding:.utf8) else{throw AxisV2CredentialFailure.malformed}
         let fields=text.components(separatedBy:"\n")
-        guard fields.count==11,fields[0]=="axis/remote-credential/v2" else{throw AxisV2CredentialFailure.malformed}
+        let legacy=fields.count==11 && fields[0]=="axis/remote-credential/v2"
+        let generated=fields.count==12 && fields[0]=="axis/remote-credential/v2-generation-v1"
+        guard legacy || generated else{throw AxisV2CredentialFailure.malformed}
         func integer(_ i:Int) throws -> Int64 {
             guard let n=Int64(fields[i]),String(n)==fields[i] else{throw AxisV2CredentialFailure.malformed};return n
         }
         let scope:AxisPinnedRemoteScope
         do{scope=try AxisPinnedRemoteScope(endpoint:fields[1],tlsFingerprint:fields[2],runtimeId:fields[3],journalId:fields[4])}
         catch{throw AxisV2CredentialFailure.scopeDenied}
-        let record=try Self(scope:scope,actorId:fields[5],fingerprint:fields[6],actorCreatedAt:integer(7),credentialIssuedAt:integer(8),expiresAt:integer(9),bearer:fields[10])
+        let record=try Self(scope:scope,actorId:fields[5],fingerprint:fields[6],actorCreatedAt:integer(7),credentialIssuedAt:integer(8),expiresAt:integer(9),bearer:fields[10],generation:generated ? integer(11):nil)
         guard record.encode()==data else{throw AxisV2CredentialFailure.malformed};return record
     }
 }
@@ -82,18 +93,20 @@ struct AxisV2CredentialLocator: Equatable, Sendable {
     let actorCreatedAt:Int64
     let credentialIssuedAt:Int64
     let slot:Int
-    init(scope:AxisPinnedRemoteScope,actorId:String,fingerprint:String,actorCreatedAt:Int64,credentialIssuedAt:Int64,slot:Int) throws {
+    let generation:Int64?
+    init(scope:AxisPinnedRemoteScope,actorId:String,fingerprint:String,actorCreatedAt:Int64,credentialIssuedAt:Int64,slot:Int,generation:Int64?=nil) throws {
         guard v2Actor(actorId),v2Fingerprint(fingerprint),(0...v2MaxIssued).contains(actorCreatedAt),
-              (actorCreatedAt...v2MaxIssued).contains(credentialIssuedAt),(0..<AxisV2CredentialVault.capacity).contains(slot)
+              (actorCreatedAt...v2MaxIssued).contains(credentialIssuedAt),(0..<AxisV2CredentialVault.capacity).contains(slot),
+              generation.map({(1...9_007_199_254_740_991).contains($0)}) ?? true
         else{throw AxisV2CredentialFailure.malformed}
         self.scope=scope;self.actorId=actorId;self.fingerprint=fingerprint;self.actorCreatedAt=actorCreatedAt
-        self.credentialIssuedAt=credentialIssuedAt;self.slot=slot
+        self.credentialIssuedAt=credentialIssuedAt;self.slot=slot;self.generation=generation
     }
     fileprivate init(_ record:AxisV2CredentialRecord,slot:Int) throws {
-        try self.init(scope:record.scope,actorId:record.actorId,fingerprint:record.fingerprint,actorCreatedAt:record.actorCreatedAt,credentialIssuedAt:record.credentialIssuedAt,slot:slot)
+        try self.init(scope:record.scope,actorId:record.actorId,fingerprint:record.fingerprint,actorCreatedAt:record.actorCreatedAt,credentialIssuedAt:record.credentialIssuedAt,slot:slot,generation:record.generation)
     }
     fileprivate func matches(_ record:AxisV2CredentialRecord) -> Bool {
-        scope==record.scope && actorId==record.actorId && fingerprint==record.fingerprint && actorCreatedAt==record.actorCreatedAt && credentialIssuedAt==record.credentialIssuedAt
+        scope==record.scope && actorId==record.actorId && fingerprint==record.fingerprint && actorCreatedAt==record.actorCreatedAt && credentialIssuedAt==record.credentialIssuedAt && generation==record.generation
     }
 }
 
@@ -177,6 +190,27 @@ struct AxisV2CredentialStorageConsent: Sendable {
     fileprivate func matches(_ evidence:AxisV2CredentialEvidence)->Bool{mode==evidence.mode && recordDigest==axisEnrollmentSHA256(evidence.record.encode())}
 }
 
+// Separate explicit consent for the exact selected previous locator and
+// actual attested generation. No broad remember flag or timestamp-only CAS.
+struct AxisV2RenewalStorageConsent:Sendable {
+    fileprivate let selection:AxisV2RenewalSelection
+    fileprivate let recordDigest:String
+    fileprivate let verifiedAt:Int64
+    init(receipt:AxisRenewalVerifiedReceipt,confirmed:Bool)throws{
+        guard confirmed else{throw AxisV2CredentialFailure.consentDenied}
+        let record=try Self.record(receipt)
+        selection=receipt.selection;recordDigest=axisEnrollmentSHA256(record.encode());verifiedAt=receipt.verifiedAt
+    }
+    fileprivate static func record(_ receipt:AxisRenewalVerifiedReceipt)throws->AxisV2CredentialRecord{
+        let l=receipt.selection.locator
+        return try AxisV2CredentialRecord(scope:l.scope,actorId:l.actorId,fingerprint:l.fingerprint,actorCreatedAt:l.actorCreatedAt,
+             credentialIssuedAt:receipt.issuedAt,expiresAt:receipt.expiresAt,bearer:receipt.bearer,generation:receipt.generation)
+    }
+    fileprivate func matches(receipt:AxisRenewalVerifiedReceipt,record:AxisV2CredentialRecord)->Bool{
+        selection==receipt.selection && verifiedAt==receipt.verifiedAt && recordDigest==axisEnrollmentSHA256(record.encode())
+    }
+}
+
 final class AxisV2CredentialVault {
     static let service="org.axis.remote-bearer-generations.v2"
     static let capacity=8
@@ -236,11 +270,21 @@ final class AxisV2CredentialVault {
             guard record.scope.runtimeId==scope.runtimeId,record.scope.journalId==scope.journalId,record.actorId==actor else{throw AxisV2CredentialFailure.scopeDenied}
             records.append(Entry(index:index,slot:slot,record:record))
         }
-        let sorted=records.sorted{$0.record.credentialIssuedAt<$1.record.credentialIssuedAt}
+        // Old records cannot be assigned a generation. Keep their existing
+        // strict timestamp order, then order authenticated records by actual
+        // generation. Mixed histories require nondecreasing issuance time;
+        // equal timestamps are allowed only where a known generation orders
+        // the new record, never between two legacy records.
+        let old=records.filter{$0.record.generation==nil}.sorted{$0.record.credentialIssuedAt<$1.record.credentialIssuedAt}
+        let known=records.filter{$0.record.generation != nil}.sorted{$0.record.generation!<$1.record.generation!}
+        let sorted=old+known
         if let first=sorted.first {
             guard sorted.allSatisfy({$0.record.fingerprint==first.record.fingerprint && $0.record.actorCreatedAt==first.record.actorCreatedAt}),
-                  Set(sorted.map{$0.record.credentialIssuedAt}).count==sorted.count,
-                  Set(sorted.map{$0.record.bearer}).count==sorted.count else{throw AxisV2CredentialFailure.conflict}
+                  Set(old.map{$0.record.credentialIssuedAt}).count==old.count,
+                  Set(known.compactMap{$0.record.generation}).count==known.count,
+                  Set(sorted.map{$0.record.bearer}).count==sorted.count,
+                  zip(sorted,sorted.dropFirst()).allSatisfy({$0.record.credentialIssuedAt<=$1.record.credentialIssuedAt})
+            else{throw AxisV2CredentialFailure.conflict}
         }
         return sorted
     }
@@ -295,7 +339,7 @@ final class AxisV2CredentialVault {
             try verifyKey(record);try fresh(evidence);return try same.locator()
         }
         if let previous=before.last {
-            guard evidence.mode == .rotate,let selected=consent.previous,selected.slot==previous.index,selected.matches(previous.record),
+            guard previous.record.generation==nil,evidence.mode == .rotate,let selected=consent.previous,selected.slot==previous.index,selected.matches(previous.record),
                   previous.record.fingerprint==record.fingerprint,previous.record.actorCreatedAt==record.actorCreatedAt,
                   previous.record.credentialIssuedAt<record.credentialIssuedAt,previous.record.bearer != record.bearer
             else{throw AxisV2CredentialFailure.priorDenied}
@@ -318,4 +362,47 @@ final class AxisV2CredentialVault {
             try fresh(evidence);return try saved.locator()
         }catch{throw AxisV2CredentialFailure.readbackFailed}
     }
+    // Explicit add-only renewed generation after independent authenticated
+    // status verification. Reopens via exact returned generation locator;
+    // caller must persist/re-read that selection and freshly authenticate on
+    // host before treating it as connected. No local selection writes here,
+    // no cleanup, no automatic retry or generation inference.
+    func saveRenewed(_ receipt:AxisRenewalVerifiedReceipt,consent:AxisV2RenewalStorageConsent)throws->AxisV2CredentialLocator {
+        lock.lock();defer{lock.unlock()}
+        let record=try AxisV2RenewalStorageConsent.record(receipt),selected=receipt.selection.locator
+        guard consent.matches(receipt:receipt,record:record) else{throw AxisV2CredentialFailure.consentDenied}
+        func fresh()throws{
+            let t=try now();try record.live(at:t)
+            guard receipt.issuedAt<=receipt.verifiedAt,receipt.verifiedAt<=t,t-receipt.verifiedAt<=30_000
+            else{throw AxisV2CredentialFailure.expired}
+        }
+        try fresh();try verifyKey(record)
+        let before=try consistentHistory(record.scope,record.actorId)
+        guard let previous=before.last,selected.slot==previous.index,selected.matches(previous.record),
+              receipt.selection.expiresAt==previous.record.expiresAt,
+              receipt.selection.previousBearerDigest==axisEnrollmentSHA256(Data(previous.record.bearer.utf8)),
+              previous.record.bearer != record.bearer,
+              previous.record.credentialIssuedAt<=record.credentialIssuedAt,
+              let generation=record.generation,generation>(previous.record.generation ?? 0)
+        else{throw AxisV2CredentialFailure.staleSelection}
+        guard let index=(0..<Self.capacity).first(where:{i in !before.contains(where:{$0.index==i})}) else{throw AxisV2CredentialFailure.capacity}
+        guard try consistentHistory(record.scope,record.actorId)==before else{throw AxisV2CredentialFailure.conflict}
+        try verifyKey(record);try fresh()
+        // Consume immediately before first potentially dispatched add. The
+        // same receipt cannot retry if Keychain returns uncertainty.
+        guard receipt.takeSaveDispatch() else{throw AxisV2CredentialFailure.addUnknown}
+        let tag=Self.account(scope:record.scope,actorId:record.actorId,slot:index)
+        let result=try slots.add(tag,data:record.encode())
+        guard result != errSecDuplicateItem else{throw AxisV2CredentialFailure.conflict}
+        guard result==errSecSuccess else{throw AxisV2CredentialFailure.addUnknown}
+        do{
+            let after=try consistentHistory(record.scope,record.actorId)
+            guard let saved=after.last,saved.index==index,saved.record==record,saved.slot.data==record.encode(),
+                  after.filter({$0.index != index})==before else{throw AxisV2CredentialFailure.readbackFailed}
+            try verifyKey(record)
+            guard try consistentHistory(record.scope,record.actorId)==after else{throw AxisV2CredentialFailure.readbackFailed}
+            try fresh();return try saved.locator()
+        }catch{throw AxisV2CredentialFailure.readbackFailed}
+    }
+
 }

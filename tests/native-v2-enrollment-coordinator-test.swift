@@ -35,7 +35,7 @@ private final class Keys:AxisInstallationKeyStorage{
     }
 }
 private final class Items:AxisInstallationItemAPI{
-    var rows=[String:[String:Any]](),queries=0,adds=0,nextAdd:OSStatus?
+    var rows=[String:[String:Any]](),queries=0,adds=0,nextAdd:OSStatus?,persistUnknown=true
     func copy(_ q:[String:Any])->(OSStatus,Any?){
         queries+=1
         guard let tag=q[kSecAttrAccount as String] as? String,
@@ -52,6 +52,7 @@ private final class Items:AxisInstallationItemAPI{
     func add(_ q:[String:Any])->OSStatus{
         adds+=1
         guard let tag=q[kSecAttrAccount as String] as? String,rows[tag]==nil else{return errSecDuplicateItem}
+        if let nextAdd,!persistUnknown{return nextAdd}
         var row=q;row[kSecAttrSynchronizable as String]=kCFBooleanFalse
         row[kSecValuePersistentRef as String]=Data(UUID().uuidString.utf8)
         row[kSecAttrCreationDate as String]=Date(timeIntervalSince1970:Double(at)/1000)
@@ -138,12 +139,13 @@ private func consent(_ i:AxisEnrollmentV2Invitation,_ scope:AxisPinnedRemoteScop
         "expiresAt":current+86_400_000,"revokedAt":NSNull()],"token":token(2),"credentialIssuedAt":current,"generation":generation+1]
     let credential:[String:Any]=["v":1,"actor":actorId,"credentialIssuedAt":current,"expiresAt":current+86_400_000,"generation":generation+1]
     var foreground=true
-    func make(ch:[String:Any]?=nil,r:[String:Any]?=nil,status:[String:Any]?=nil,health:[String:Any]?=nil,failAt:Int?=nil)throws->(AxisRemoteCredentialRenewal,Wire) {
+    func make(ch:[String:Any]?=nil,r:[String:Any]?=nil,status:[String:Any]?=nil,health:[String:Any]?=nil,failAt:Int?=nil,
+              selected:AxisV2CredentialLocator?=nil)throws->(AxisRemoteCredentialRenewal,Wire) {
         let wire=Wire()
         wire.responses=try [response(health ?? h),response(id),response(ch ?? challenge),response(r ?? receipt,code:201),
                             response(status ?? credential),response(h),response(id)]
         wire.failAt=failAt
-        return (AxisRemoteCredentialRenewal(locator:locator,vault:s.vault,keyStore:s.keys,transport:wire,foreground:{foreground},
+        return (AxisRemoteCredentialRenewal(locator:selected ?? locator,vault:s.vault,keyStore:s.keys,transport:wire,foreground:{foreground},
             clock:{s.clock.time},uptime:{s.clock.uptime},nonce:{client}),wire)
     }
     let (denied,deniedWire)=try make()
@@ -249,6 +251,85 @@ private func consent(_ i:AxisEnrollmentV2Invitation,_ scope:AxisPinnedRemoteScop
     try verify(startBody,["axis/remote-credential-renewal-start/v1"]+fields+[String(current+60_000)])
     try verify(endBody,["axis/remote-credential-renewal-finish/v1"]+fields+[axisEnrollmentSHA256(Data(host.utf8)),"4",String(generation),listener,String(current+60_000)])
     print("PASS: expired V2 selection, exact signed start/finish, independent bearer status, same actor, no storage or key creation")
+    // Consent and generation persistence are independently tested. Old
+    // generationless bytes remain unchanged, not parsed as a generation.
+    func storageDeny(_ expected:AxisV2CredentialFailure,_ action:()throws->Void)throws{
+        do{try action()}catch let e as AxisV2CredentialFailure{try check(e==expected);return}
+        throw Failure.invalid
+    }
+    try storageDeny(.consentDenied){_ = try AxisV2RenewalStorageConsent(receipt:verified,confirmed:false)}
+    let consented=try AxisV2RenewalStorageConsent(receipt:verified,confirmed:true)
+    s.keys.key=nil
+    try storageDeny(.keyUnavailable){_ = try s.vault.saveRenewed(verified,consent:consented)}
+    s.keys.key=originalKey
+    try check(s.items.adds==1)
+    let new=try s.vault.saveRenewed(verified,consent:consented)
+    try check(new.generation==generation+1 && new.actorId==locator.actorId && new.actorCreatedAt==locator.actorCreatedAt &&
+              new.fingerprint==locator.fingerprint && new.slot != locator.slot && s.items.adds==2 && s.items.rows.count==2)
+    for account in originalRows.keys {
+        try check(s.items.rows[account]?[kSecValueData as String] as? Data==originalRows[account]?[kSecValueData as String] as? Data)
+    }
+    // Reconstruct the vault object (same injected durable fixture rows) and
+    // ensure only the exact returned locator can restore a local candidate.
+    let reopened=try AxisV2CredentialVault(appPrivateAccessGroup:"FAKETEAM.org.axis.fixture",protectedDataAvailable:{true},
+         keyStore:s.keys,clock:{s.clock.time},items:s.items)
+    let saved=try reopened.loadSelected(new)
+    try check(saved.generation==generation+1 && saved.bearer==token(2) && saved.credentialIssuedAt==current)
+    try storageDeny(.staleSelection){_ = try reopened.loadSelected(locator)}
+    let generationless=try AxisV2CredentialLocator(scope:scope,actorId:actorId,fingerprint:locator.fingerprint,actorCreatedAt:at,
+                                        credentialIssuedAt:current,slot:new.slot)
+    try storageDeny(.staleSelection){_ = try reopened.loadSelected(generationless)}
+    try storageDeny(.staleSelection){_ = try reopened.saveRenewed(verified,consent:consented)}
+    try check(s.items.adds==2)
+    print("PASS: separately consented generation-aware add-only save, exact locator reopen, no legacy overwrite or retry")
+    // A known local generation is a real lower bound, never a timestamp
+    // substitute. Same-millisecond rotation can be valid.
+    let (rollback,rollbackWire)=try make(selected:new)
+    try await reject(.challengeDenied){_ = try await rollback.renew(confirmed:true)}
+    try check(rollbackWire.calls.count==3)
+    var nextChallenge=challenge;nextChallenge["currentGeneration"]=generation+1
+    var nextReceipt=receipt;nextReceipt["generation"]=generation+2;nextReceipt["token"]=token(3)
+    var nextStatus=credential;nextStatus["generation"]=generation+2
+    let (sameMillisecond,_)=try make(ch:nextChallenge,r:nextReceipt,status:nextStatus,selected:new)
+    let verifiedNext=try await sameMillisecond.renew(confirmed:true)
+    try storageDeny(.consentDenied){_ = try reopened.saveRenewed(verifiedNext,consent:consented)}
+    let nextConsent=try AxisV2RenewalStorageConsent(receipt:verifiedNext,confirmed:true)
+    let next=try reopened.saveRenewed(verifiedNext,consent:nextConsent)
+    try check(next.generation==generation+2 && next.credentialIssuedAt==new.credentialIssuedAt && next.slot != new.slot)
+    try check(try reopened.loadSelected(next).bearer==token(3))
+    try storageDeny(.staleSelection){_ = try reopened.loadSelected(new)}
+    try check(s.items.adds==3)
+    print("PASS: authenticated same-millisecond generations ordered correctly; downgraded challenge, stale locator and wrong consent rejected")
+    // Simulated add may have committed despite an error. Never retry or
+    // delete. Explicit selection recovery remains a separate product gate.
+    nextChallenge["currentGeneration"]=generation+2
+    nextReceipt["generation"]=generation+3;nextReceipt["token"]=token(4)
+    nextStatus["generation"]=generation+3
+    let (noWrite,_)=try make(ch:nextChallenge,r:nextReceipt,status:nextStatus,selected:next)
+    let verifiedNoWrite=try await noWrite.renew(confirmed:true)
+    let noWriteConsent=try AxisV2RenewalStorageConsent(receipt:verifiedNoWrite,confirmed:true)
+    s.items.nextAdd=errSecNotAvailable;s.items.persistUnknown=false
+    try storageDeny(.addUnknown){_ = try reopened.saveRenewed(verifiedNoWrite,consent:noWriteConsent)}
+    let newConsentOldReceipt=try AxisV2RenewalStorageConsent(receipt:verifiedNoWrite,confirmed:true)
+    try storageDeny(.addUnknown){_ = try reopened.saveRenewed(verifiedNoWrite,consent:newConsentOldReceipt)}
+    try check(s.items.adds==4 && s.items.rows.count==3)
+    // Only a new explicit host verification can yield a new receipt and
+    // attempt a different generation after an uncertain earlier save.
+    nextChallenge["currentGeneration"]=generation+3
+    nextReceipt["generation"]=generation+4;nextReceipt["token"]=token(5)
+    nextStatus["generation"]=generation+4
+    let (uncertainSave,_)=try make(ch:nextChallenge,r:nextReceipt,status:nextStatus,selected:next)
+    let verifiedUncertain=try await uncertainSave.renew(confirmed:true)
+    let uncertainConsent=try AxisV2RenewalStorageConsent(receipt:verifiedUncertain,confirmed:true)
+    s.items.nextAdd=errSecNotAvailable;s.items.persistUnknown=true
+    try storageDeny(.addUnknown){_ = try reopened.saveRenewed(verifiedUncertain,consent:uncertainConsent)}
+    try check(s.items.adds==5 && s.items.rows.count==4)
+    try storageDeny(.staleSelection){_ = try reopened.saveRenewed(verifiedUncertain,consent:uncertainConsent)}
+    try storageDeny(.staleSelection){_ = try reopened.loadSelected(next)}
+    try check(s.items.adds==5 && s.items.rows.count==4)
+    s.clock.time+=30_001
+    try storageDeny(.expired){_ = try reopened.saveRenewed(verifiedUncertain,consent:uncertainConsent)}
+    print("PASS: uncertain native add preserves exact slots and rejects replay; expired evidence cannot persist")
 }
 
 @main private struct Tests {

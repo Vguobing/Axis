@@ -1,6 +1,6 @@
 // Native, one-shot renewal protocol (ADR0011). Not registered in any Flutter
-// channel; no production caller until a generation-aware add-only vault and
-// explicit selection persistence exist. This returns verified evidence only,
+// channel; no production caller until explicit selection persistence and
+// full recovery exist. This returns verified evidence only,
 // never "connected" or "saved", and never touches real storage by itself.
 import Foundation
 import CryptoKit
@@ -96,6 +96,7 @@ struct AxisRenewalChallenge:Sendable {
               let host=AxisRenewalWire.nonce(m["hostNonce"]),let listener=AxisRenewalWire.nonce(m["listenerEpoch"]),
               let grant=AxisRenewalWire.integer(m["grantEpoch"]),grant>0,
               let generation=AxisRenewalWire.integer(m["currentGeneration"]),generation>0,generation<AxisRenewalWire.max,
+              generation>=(l.generation ?? 1),
               let expiry=AxisRenewalWire.integer(m["expiresAt"]),now>=0,now<start.clientExpiresAt,
               expiry>now,expiry-now<=AxisRenewalWire.ttl else{throw AxisRenewalFailure.challengeDenied}
         self.start=start;hostNonce=host;listenerEpoch=listener;grantEpoch=grant;currentGeneration=generation;expiresAt=expiry
@@ -113,7 +114,7 @@ struct AxisRenewalChallenge:Sendable {
     }
 }
 
-struct AxisRenewalVerifiedReceipt:Sendable {
+fileprivate struct AxisRenewalReceiptCandidate:Sendable {
     let selection:AxisV2RenewalSelection
     let name:String
     let generation:Int64
@@ -144,6 +145,33 @@ struct AxisRenewalVerifiedReceipt:Sendable {
               AxisRenewalWire.integer(m["credentialIssuedAt"])==issuedAt,
               AxisRenewalWire.integer(m["expiresAt"])==expiresAt,
               AxisRenewalWire.integer(m["generation"])==generation,issuedAt<=now,now<expiresAt else{throw AxisRenewalFailure.receiptUnverified}
+    }
+}
+
+// Cannot be constructed by Flutter or from an unchecked host receipt. This
+// type is issued only after the independent status GET and final scope/key
+// checks below. Evidence is short-lived, not a standing connection.
+struct AxisRenewalVerifiedReceipt:Sendable {
+    // Copies of one verified receipt share a single save dispatch latch.
+    // This prevents retrying an uncertain Keychain add even if no record
+    // appears afterwards. A fresh host verification is required.
+    private final class SaveLatch:@unchecked Sendable {
+        private let lock=NSLock()
+        private var consumed=false
+        func take()->Bool{lock.lock();defer{lock.unlock()};guard !consumed else{return false};consumed=true;return true}
+    }
+    private let saveLatch=SaveLatch()
+    func takeSaveDispatch()->Bool{saveLatch.take()}
+    let selection:AxisV2RenewalSelection
+    let name:String
+    let generation:Int64
+    let issuedAt:Int64
+    let expiresAt:Int64
+    let bearer:String
+    let verifiedAt:Int64
+    fileprivate init(candidate:AxisRenewalReceiptCandidate,verifiedAt:Int64) {
+        selection=candidate.selection;name=candidate.name;generation=candidate.generation;issuedAt=candidate.issuedAt
+        expiresAt=candidate.expiresAt;bearer=candidate.bearer;self.verifiedAt=verifiedAt
     }
 }
 
@@ -263,14 +291,16 @@ struct AxisRenewalVerifiedReceipt:Sendable {
             guard response.status==201 else{throw AxisRenewalFailure.outcomeUnknown}
         }catch{throw AxisRenewalFailure.outcomeUnknown}
         do{
-            let receipt=try AxisRenewalVerifiedReceipt(response.body,challenge:challenge,now:now())
+            let receipt=try AxisRenewalReceiptCandidate(response.body,challenge:challenge,now:now())
             let verified=try await request("GET","/api/remote/credential-v1",bearer:receipt.bearer,deadline:deadline)
             guard verified.status==200 else{throw AxisRenewalFailure.receiptUnverified}
-            try receipt.checkStatus(verified.body,now:now())
+            let verifiedAt=try now()
+            try receipt.checkStatus(verified.body,now:verifiedAt)
             try await preflight(deadline)
             guard try selected()==selection else{throw AxisRenewalFailure.receiptUnverified}
             _=try readKey()
-            return receipt
+            guard try now()<receipt.expiresAt else{throw AxisRenewalFailure.receiptUnverified}
+            return AxisRenewalVerifiedReceipt(candidate:receipt,verifiedAt:verifiedAt)
         }catch{throw AxisRenewalFailure.receiptUnverified}
     }
 }
