@@ -387,6 +387,196 @@ void main() {
   }
 
   testWidgets(
+    'competing preview requests cannot open or cancel the active native sheet',
+    (tester) async {
+      final calls = <String>[];
+      final shown = Completer<Map<String, String>>();
+      var chooses = 0;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call.method);
+        switch (call.method) {
+          case 'choose':
+            chooses++;
+            if (chooses == 1) return {'handle': handle};
+            if (chooses == 2 && !shown.isCompleted) {
+              throw PlatformException(code: 'unavailable');
+            }
+            return null;
+          case 'show':
+            return shown.future;
+          case 'cancelAll':
+            return null;
+        }
+        throw StateError('unexpected call');
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      Future<LocalProjectPreviewOutcome> act() =>
+          const NativeLocalProjectPreview().open(
+            english: false,
+            isCurrent: () => true,
+            verifyCurrent: () async => true,
+          );
+      final first = act();
+      await tester.pump();
+      expect(calls, ['choose', 'show']);
+      final second = await act();
+      expect(second, LocalProjectPreviewOutcome.failed);
+      final overlapCalls = List<String>.of(calls);
+      final proof = await platformVerify(messenger, {'handle': handle});
+      shown.complete({'state': 'closed'});
+      expect(await first, LocalProjectPreviewOutcome.closed);
+      expect(overlapCalls, ['choose', 'show']);
+      expect(proof, isTrue);
+      expect(calls, ['choose', 'show', 'cancelAll']);
+      expect(await act(), LocalProjectPreviewOutcome.cancelled);
+      expect(calls, ['choose', 'show', 'cancelAll', 'choose', 'cancelAll']);
+    },
+  );
+
+  testWidgets('preview ownership persists until native cancellation settles', (
+    tester,
+  ) async {
+    final calls = <String>[];
+    final cancellation = Completer<void>();
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call.method);
+      switch (call.method) {
+        case 'choose':
+          return null;
+        case 'cancelAll':
+          await cancellation.future;
+          return null;
+      }
+      throw StateError('unexpected call');
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    Future<LocalProjectPreviewOutcome> act() =>
+        const NativeLocalProjectPreview().open(
+          english: false,
+          isCurrent: () => true,
+          verifyCurrent: () async => true,
+        );
+    final first = act();
+    await tester.pump();
+    expect(calls, ['choose', 'cancelAll']);
+    expect(await act(), LocalProjectPreviewOutcome.failed);
+    expect(calls, ['choose', 'cancelAll']);
+    cancellation.complete();
+    expect(await first, LocalProjectPreviewOutcome.cancelled);
+    expect(await act(), LocalProjectPreviewOutcome.cancelled);
+    expect(calls, ['choose', 'cancelAll', 'choose', 'cancelAll']);
+  });
+
+  testWidgets(
+    'unknown native cancellation blocks re-entry until explicit acknowledged revoke',
+    (tester) async {
+      final calls = <String>[];
+      var cancels = 0;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call.method);
+        switch (call.method) {
+          case 'choose':
+            return {'handle': handle};
+          case 'show':
+            throw PlatformException(code: 'unavailable');
+          case 'cancelAll':
+            cancels++;
+            if (cancels == 1) throw PlatformException(code: 'unavailable');
+            if (cancels == 2) return {'state': 'unknown'};
+            return null;
+        }
+        throw StateError('unexpected call');
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      const native = NativeLocalProjectPreview();
+      Future<LocalProjectPreviewOutcome> act() => native.open(
+        english: false,
+        isCurrent: () => true,
+        verifyCurrent: () async => true,
+      );
+      expect(await act(), LocalProjectPreviewOutcome.failed);
+      expect(calls, ['choose', 'show', 'cancelAll']);
+      expect(await act(), LocalProjectPreviewOutcome.failed);
+      expect(calls, ['choose', 'show', 'cancelAll']);
+      await native.cancelAll(); // malformed reply cannot clear the barrier
+      expect(await act(), LocalProjectPreviewOutcome.failed);
+      expect(calls, ['choose', 'show', 'cancelAll', 'cancelAll']);
+      await native.cancelAll(); // actual nil acknowledgment permits next visit
+      expect(await act(), LocalProjectPreviewOutcome.failed);
+      expect(calls, [
+        'choose',
+        'show',
+        'cancelAll',
+        'cancelAll',
+        'cancelAll',
+        'choose',
+        'show',
+        'cancelAll',
+      ]);
+    },
+  );
+
+  testWidgets(
+    'late cancellation from an active open cannot clear its unknown cleanup',
+    (tester) async {
+      final calls = <String>[];
+      final shown = Completer<Map<String, String>>();
+      final activeCancel = Completer<void>();
+      var chooses = 0, cancels = 0;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call.method);
+        switch (call.method) {
+          case 'choose':
+            return ++chooses == 1 ? {'handle': handle} : null;
+          case 'show':
+            return shown.future;
+          case 'cancelAll':
+            cancels++;
+            if (cancels == 1) await activeCancel.future;
+            if (cancels == 2) throw PlatformException(code: 'unavailable');
+            return null;
+        }
+        throw StateError('unexpected call');
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      const native = NativeLocalProjectPreview();
+      Future<LocalProjectPreviewOutcome> act() => native.open(
+        english: false,
+        isCurrent: () => true,
+        verifyCurrent: () async => true,
+      );
+      final first = act();
+      await tester.pump();
+      final earlier = native.cancelAll();
+      await tester.pump();
+      expect(calls, ['choose', 'show', 'cancelAll']);
+      expect(await act(), LocalProjectPreviewOutcome.failed);
+      expect(calls, ['choose', 'show', 'cancelAll']);
+      shown.complete({'state': 'closed'});
+      // A reported closed sheet is not a confirmed cleanup if the revoke
+      // itself is unobservable. Do not label this visit "closed".
+      expect(await first, LocalProjectPreviewOutcome.failed);
+      expect(await act(), LocalProjectPreviewOutcome.failed);
+      expect(calls, ['choose', 'show', 'cancelAll', 'cancelAll']);
+      activeCancel.complete(); // Earlier cancellation must not unlock.
+      await earlier;
+      expect(await act(), LocalProjectPreviewOutcome.failed);
+      expect(calls, ['choose', 'show', 'cancelAll', 'cancelAll']);
+      await native.cancelAll(); // Newly issued outside the open.
+      expect(await act(), LocalProjectPreviewOutcome.cancelled);
+      expect(calls, [
+        'choose',
+        'show',
+        'cancelAll',
+        'cancelAll',
+        'cancelAll',
+        'choose',
+        'cancelAll',
+      ]);
+    },
+  );
+
+  testWidgets(
     'native chooser cancel and malformed handle do not open a file sheet',
     (tester) async {
       final calls = <String>[];

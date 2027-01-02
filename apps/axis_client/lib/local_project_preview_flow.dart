@@ -18,6 +18,11 @@ enum LocalProjectPreviewOutcome { closed, cancelled, changed, failed }
 final class NativeLocalProjectPreview {
   const NativeLocalProjectPreview();
   static const channel = MethodChannel('axis/local-project-preview-v1');
+  // The method channel owns one native chooser/sheet and one verification
+  // handler across all Dart callers. Keep exclusive ownership through cleanup.
+  static bool _openInProgress = false;
+  static bool _cleanupUncertain = false;
+  static int _pendingCancellations = 0;
   Future<bool> availability() async {
     try {
       final value = await channel
@@ -29,13 +34,65 @@ final class NativeLocalProjectPreview {
     }
   }
 
-  Future<void> cancelAll() async {
+  Future<bool> _cancelNative({required bool settlesBarrier}) async {
+    _pendingCancellations++;
+    var confirmed = false;
     try {
-      await channel.invokeMethod<void>('cancelAll');
-    } catch (_) {}
+      // Only the native nil reply confirms that the chooser and lease were
+      // revoked. Errors or unexpected responses leave cleanup uncertain.
+      confirmed = await channel.invokeMethod<Object?>('cancelAll') == null;
+    } catch (_) {
+      // A lost response is not evidence that no native sheet remains.
+    } finally {
+      if (settlesBarrier) _cleanupUncertain = !confirmed;
+      _pendingCancellations--;
+    }
+    return confirmed;
+  }
+
+  Future<void> cancelAll() async {
+    // A cancellation issued during an open is not its final cleanup proof.
+    // Only the owning open or a new cancellation outside any open may settle
+    // the barrier. Keep all pending cancellations out of the next visit.
+    await _cancelNative(settlesBarrier: !_openInProgress);
   }
 
   Future<LocalProjectPreviewOutcome> open({
+    required bool english,
+    required bool Function() isCurrent,
+    required Future<bool> Function() verifyCurrent,
+    Map<String, Object>? qaScope,
+  }) async {
+    // A competing caller must not install/clear another verification handler
+    // or cancel another caller's sheet, even if native rejects its chooser.
+    if (_openInProgress || _cleanupUncertain || _pendingCancellations != 0) {
+      return LocalProjectPreviewOutcome.failed;
+    }
+    _openInProgress = true;
+    var cleanupConfirmed = false;
+    late LocalProjectPreviewOutcome outcome;
+    try {
+      outcome = await _openOwned(
+        english: english,
+        isCurrent: isCurrent,
+        verifyCurrent: verifyCurrent,
+        qaScope: qaScope,
+      );
+    } finally {
+      try {
+        channel.setMethodCallHandler(null);
+      } finally {
+        try {
+          cleanupConfirmed = await _cancelNative(settlesBarrier: true);
+        } finally {
+          _openInProgress = false;
+        }
+      }
+    }
+    return cleanupConfirmed ? outcome : LocalProjectPreviewOutcome.failed;
+  }
+
+  Future<LocalProjectPreviewOutcome> _openOwned({
     required bool english,
     required bool Function() isCurrent,
     required Future<bool> Function() verifyCurrent,
@@ -93,9 +150,6 @@ final class NativeLocalProjectPreview {
       return isCurrent()
           ? LocalProjectPreviewOutcome.failed
           : LocalProjectPreviewOutcome.changed;
-    } finally {
-      channel.setMethodCallHandler(null);
-      await cancelAll();
     }
   }
 }
