@@ -54,6 +54,52 @@ final class RemoteVerifiedV2 {
   final bool renewalCapable;
 }
 
+/// Exact observation of the isolated credential-only loopback fixture.
+/// The trusted caller must supply responses from an already verified pinned
+/// transport. This parses public metadata only: no actor, credential, actual
+/// permission, proof or dispatch. Its distinct type cannot be passed as a
+/// RemoteVerifiedV2 or used by the ordinary enrollment/workbench routes.
+final class RemoteCredentialOnlyV2FixtureObservation {
+  factory RemoteCredentialOnlyV2FixtureObservation.fromPinnedResponses({
+    required RemoteScope nativeVerifiedScope,
+    required int healthStatus,
+    required String health,
+    required int identityStatus,
+    required String identity,
+  }) {
+    final h = RemoteV2WireValues.decode(health),
+        i = RemoteV2WireValues.decode(identity);
+    final capabilities = h['capabilities'];
+    if (healthStatus != 200 ||
+        identityStatus != 200 ||
+        nativeVerifiedScope.host != '127.0.0.1' ||
+        !RemoteV2WireValues.keys(h, {'ok', 'transport', 'capabilities'}) ||
+        h['ok'] != true ||
+        h['transport'] != 'synthetic-remote-tls-v2' ||
+        capabilities is! List ||
+        capabilities.length != 3 ||
+        capabilities[0] != 'enrollment-v2' ||
+        capabilities[1] != 'credential-renewal-v1' ||
+        capabilities[2] != 'credential-only-v1' ||
+        !RemoteV2WireValues.keys(i, {
+          'runtimeId',
+          'journalId',
+          'tlsFingerprint',
+        }) ||
+        i['runtimeId'] != nativeVerifiedScope.runtimeId ||
+        i['journalId'] != nativeVerifiedScope.journalId ||
+        i['tlsFingerprint'] != nativeVerifiedScope.tlsFingerprint) {
+      RemoteV2WireValues.invalid();
+    }
+    return RemoteCredentialOnlyV2FixtureObservation._(nativeVerifiedScope);
+  }
+  const RemoteCredentialOnlyV2FixtureObservation._(this.scope);
+  final RemoteScope scope;
+  bool get enrollmentAdvertised => true;
+  bool get renewalAdvertised => true;
+  bool get historyAdvertised => false;
+}
+
 final class RemoteCredentialV2 {
   factory RemoteCredentialV2.parse(
     String raw, {

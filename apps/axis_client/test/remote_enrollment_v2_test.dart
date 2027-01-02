@@ -92,6 +92,84 @@ RemoteV2EnrollmentAttempt attempt(
   prior: prior,
 );
 void main() {
+  test(
+    'credential-only fixture observation is exact and never ordinary authority',
+    () {
+      final loopback = RemoteScope.fromJson({
+        ...scope.toJson(),
+        'endpoint': 'https://127.0.0.1:8044',
+      }, allowTestLoopback: true);
+      const profile = [
+        'enrollment-v2',
+        'credential-renewal-v1',
+        'credential-only-v1',
+      ];
+      final info = <String, dynamic>{
+        'ok': true,
+        'transport': 'synthetic-remote-tls-v2',
+        'capabilities': profile,
+      };
+      RemoteCredentialOnlyV2FixtureObservation observe({
+        String? h,
+        String? i,
+        int hStatus = 200,
+        int iStatus = 200,
+        RemoteScope? s,
+      }) => RemoteCredentialOnlyV2FixtureObservation.fromPinnedResponses(
+        nativeVerifiedScope: s ?? loopback,
+        healthStatus: hStatus,
+        health: h ?? jsonEncode(info),
+        identityStatus: iStatus,
+        identity: i ?? identity,
+      );
+      expect(
+        () => verify(h: jsonEncode(info), s: loopback),
+        throwsFormatException,
+      );
+      final observed = observe();
+      expect(observed.scope, loopback);
+      expect(observed.enrollmentAdvertised, isTrue);
+      expect(observed.renewalAdvertised, isTrue);
+      expect(observed.historyAdvertised, isFalse);
+      expect(observed, isNot(isA<RemoteVerifiedV2>()));
+      for (final bad in [
+        ['history-v1', 'enrollment-v2', 'credential-renewal-v1'],
+        ['history-v1', ...profile],
+        ['credential-renewal-v1', 'enrollment-v2', 'credential-only-v1'],
+        ['enrollment-v2', 'credential-renewal-v1'],
+        [...profile, 'unknown'],
+        ['enrollment-v2', 'enrollment-v2', 'credential-only-v1'],
+        ['enrollment-v2', 'credential-renewal-v1', 1],
+      ]) {
+        expect(
+          () => observe(h: jsonEncode({...info, 'capabilities': bad})),
+          throwsFormatException,
+        );
+      }
+      for (final bad in [
+        jsonEncode({...info, 'ok': 1}),
+        jsonEncode({...info, 'transport': 'synthetic-remote-tls-v1'}),
+        jsonEncode({...info, 'token': 'never'}),
+        jsonEncode(info).replaceFirst('"ok":true', '"ok":true,"ok":true'),
+        jsonEncode(info)
+            .replaceFirst('"capabilities"', '"capabilities":[],"capabilities"'),
+      ]) {
+        expect(() => observe(h: bad), throwsFormatException);
+      }
+      expect(() => observe(s: scope), throwsFormatException);
+      expect(() => observe(hStatus: 201), throwsFormatException);
+      expect(() => observe(iStatus: 403), throwsFormatException);
+      for (final bad in [
+        identity.replaceFirst(loopback.journalId, 'd' * 64),
+        identity.replaceFirst(loopback.tlsFingerprint, 'd' * 64),
+        identity.replaceFirst(loopback.runtimeId, 'd' * 64),
+        jsonEncode({...jsonDecode(identity), 'extra': true}),
+      ]) {
+        expect(() => observe(i: bad), throwsFormatException);
+      }
+    },
+  );
+
   test('Node fixed P-256 vector: identical transcript digest and installation fingerprint', () {
     // Node enrollmentTranscript with generator point for synthetic scalar=1.
     expect(

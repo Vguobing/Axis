@@ -241,6 +241,26 @@ void main() {
     await expectLater(s.open(), error('scope_denied'));
     expect(w.bearers.whereType<String>(), isEmpty);
   });
+  test(
+    'exact credential-only fixture never authorizes a workbench read',
+    () async {
+      final w = Wire()
+        ..h = reply({
+          ...health,
+          'capabilities': [
+            'enrollment-v2',
+            'credential-renewal-v1',
+            'credential-only-v1',
+          ],
+        });
+      final s = session(w);
+      await expectLater(s.open(), error('capability_denied'));
+      expect(w.paths, ['/api/health', '/api/remote/identity']);
+      expect(w.bearers.whereType<String>(), isEmpty);
+      expect(s.isClosed, isTrue);
+      expect(s.isActorVerified, isFalse);
+    },
+  );
   test('expiry before and between preflight, read and publication; post-read journal mismatch', () async {
     final w = Wire(), s = session(w, now: () => at + 86400000);
     await expectLater(s.open(), error('credential_expired'));

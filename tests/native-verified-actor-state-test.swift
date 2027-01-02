@@ -55,6 +55,12 @@ private func full(_ r:AxisNativeEnrollmentReceipt,_ snapshot:AxisPinnedRemoteRes
         try check(f.calls.map(\.path)==["/api/health","/api/remote/identity","/api/state?sessionId=s-1","/api/health","/api/remote/identity"])
         try check(f.calls.allSatisfy{$0.method=="GET" && $0.body==nil} && f.calls.compactMap(\.bearer)==[token] && f.closed==1)
         try await reject(.stateDenied){_ = try await verifier.verify()}
+        // Even exact new fixture advertisement cannot authorize an ordinary
+        // workbench state read or disclose an existing bearer.
+        let onlyHealth=try response(["ok":true,"transport":"synthetic-remote-tls-v2","capabilities":["enrollment-v2","credential-renewal-v1","credential-only-v1"]])
+        let credentialOnly=Fake();credentialOnly.responses=[onlyHealth]
+        try await reject(.capabilityDenied){_ = try await make(r,credentialOnly).verify()}
+        try check(credentialOnly.calls.map(\.path)==["/api/health"] && credentialOnly.calls.compactMap(\.bearer).isEmpty && credentialOnly.closed==1)
         let renewalHealth=try response(["ok":true,"transport":"synthetic-remote-tls-v2","capabilities":["history-v1","enrollment-v2","credential-renewal-v1"]])
         let newReceipt=AxisNativeEnrollmentReceipt(scope:r.scope,actorId:r.actorId,name:r.name,bearer:r.bearer,
                             createdAt:r.createdAt,credentialIssuedAt:r.credentialIssuedAt,expiresAt:r.expiresAt,capabilityProfile:.renewal)

@@ -55,6 +55,31 @@ private func session(_ i:AxisEnrollmentV2Invitation,_ f:Fake,_ time:Time=Time())
 }
 @main private struct Tests {
     static func main() async throws {
+        let loop = try AxisPinnedRemoteScope(endpoint:"https://127.0.0.1:8789",tlsFingerprint:String(repeating:"a",count:64),runtimeId:String(repeating:"b",count:64),journalId:String(repeating:"c",count:64),allowTestLoopback:true)
+        let loopInvitation=try invitation(scope:loop)
+        let exact=["enrollment-v2","credential-renewal-v1","credential-only-v1"]
+        let info:[String:Any]=["ok":true,"transport":"synthetic-remote-tls-v2","capabilities":exact]
+        let fixtureHealth=try response(info),fixtureIdentity=try identity(loopInvitation)
+        let ordinary=Fake();ordinary.responses=[fixtureHealth,fixtureIdentity]
+        try await reject(.capabilityDenied){_ = try await session(loopInvitation,ordinary).prepare()}
+        try check(ordinary.calls.count==1 && ordinary.calls[0].method=="GET" && ordinary.calls[0].bearer==nil && ordinary.calls[0].body==nil,"ordinary session cannot consume credential-only profile")
+        try check(AxisV2CapabilityProfile(exact)==nil,"ordinary capability parser remains closed")
+        let observation=try AxisCredentialOnlyV2FixtureObservation(nativeVerifiedScope:loop,health:fixtureHealth,identity:fixtureIdentity)
+        try check(observation.scope==loop && observation.enrollmentAdvertised && observation.renewalAdvertised && !observation.historyAdvertised,"exact credential-only fixture observation")
+        let wrongProfiles:[[Any]]=[["history-v1","enrollment-v2","credential-renewal-v1"],["history-v1"]+exact,["credential-renewal-v1","enrollment-v2","credential-only-v1"],["enrollment-v2","credential-renewal-v1"],["enrollment-v2","credential-renewal-v1","credential-only-v1","unknown"],["enrollment-v2","enrollment-v2","credential-only-v1"],["enrollment-v2","credential-renewal-v1",1]]
+        for caps in wrongProfiles {
+            try await reject(.capabilityDenied){_ = try AxisCredentialOnlyV2FixtureObservation(nativeVerifiedScope:loop,health:response(["ok":true,"transport":"synthetic-remote-tls-v2","capabilities":caps]),identity:fixtureIdentity)}
+        }
+        for bad in [try response(info,code:201),try response(["ok":1,"transport":"synthetic-remote-tls-v2","capabilities":exact]),try response(info.merging(["token":"never"],uniquingKeysWith:{a,_ in a})),try response(["ok":true,"transport":"synthetic-remote-tls-v1","capabilities":exact])] {
+            try await reject(.capabilityDenied){_ = try AxisCredentialOnlyV2FixtureObservation(nativeVerifiedScope:loop,health:bad,identity:fixtureIdentity)}
+        }
+        let repeated=AxisPinnedRemoteResponse(status:200,body:Data(#"{"ok":true,"ok":true,"transport":"synthetic-remote-tls-v2","capabilities":["enrollment-v2","credential-renewal-v1","credential-only-v1"]}"#.utf8))
+        try await reject(.capabilityDenied){_ = try AxisCredentialOnlyV2FixtureObservation(nativeVerifiedScope:loop,health:repeated,identity:fixtureIdentity)}
+        try await reject(.scopeDenied){_ = try AxisCredentialOnlyV2FixtureObservation(nativeVerifiedScope:invitation().scope,health:fixtureHealth,identity:fixtureIdentity)}
+        for bad in [try response(["runtimeId":loop.runtimeId,"journalId":String(repeating:"d",count:64),"tlsFingerprint":loop.tlsFingerprint]),try response(["runtimeId":loop.runtimeId,"journalId":loop.journalId,"tlsFingerprint":loop.tlsFingerprint,"extra":true]),AxisPinnedRemoteResponse(status:403,body:fixtureIdentity.body)]{
+            try await reject(.scopeDenied){_ = try AxisCredentialOnlyV2FixtureObservation(nativeVerifiedScope:loop,health:fixtureHealth,identity:bad)}
+        }
+        print("PASS: exact loopback credential-only fixture observation; ordinary enrollment and workbench admission unchanged")
         let i=try invitation(), p=try proof(i), a=try approval(i), f=Fake()
         f.responses=try [health(),identity(i),health(),identity(i),paired(i)]
         let s=session(i,f)

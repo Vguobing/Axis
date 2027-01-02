@@ -144,6 +144,36 @@ enum AxisEnrollmentJSON {
     }
 }
 
+// Exact separate profile for the disposable credential-only loopback host.
+// Only a trusted caller who has already verified the pinned transport may
+// supply these responses. This observation performs no I/O, proves no actor
+// or credential and confers no authority to enroll, renew or read workbench.
+// It is intentionally *not* AxisV2CapabilityProfile; existing enrollment,
+// receipt, reconnect and actor-state flows continue to reject this profile.
+struct AxisCredentialOnlyV2FixtureObservation: Sendable {
+    let scope: AxisPinnedRemoteScope
+    var enrollmentAdvertised: Bool { true }
+    var renewalAdvertised: Bool { true }
+    var historyAdvertised: Bool { false }
+    init(nativeVerifiedScope: AxisPinnedRemoteScope, health: AxisPinnedRemoteResponse,
+         identity: AxisPinnedRemoteResponse) throws {
+        guard nativeVerifiedScope.host == "127.0.0.1" else { throw AxisNativeEnrollmentFailure.scopeDenied }
+        guard health.status == 200, let h = try? AxisEnrollmentJSON.decode(health.body),
+              Set(h.keys) == ["ok","transport","capabilities"],
+              let ok = h["ok"] as? NSNumber, CFGetTypeID(ok) == CFBooleanGetTypeID(), ok.boolValue,
+              h["transport"] as? String == "synthetic-remote-tls-v2",
+              h["capabilities"] as? [String] == ["enrollment-v2","credential-renewal-v1","credential-only-v1"]
+        else { throw AxisNativeEnrollmentFailure.capabilityDenied }
+        guard identity.status == 200, let i = try? AxisEnrollmentJSON.decode(identity.body),
+              Set(i.keys) == ["runtimeId","journalId","tlsFingerprint"],
+              i["runtimeId"] as? String == nativeVerifiedScope.runtimeId,
+              i["journalId"] as? String == nativeVerifiedScope.journalId,
+              i["tlsFingerprint"] as? String == nativeVerifiedScope.tlsFingerprint
+        else { throw AxisNativeEnrollmentFailure.scopeDenied }
+        self.scope = nativeVerifiedScope
+    }
+}
+
 protocol AxisNativeEnrollmentRequesting: AnyObject, Sendable {
     func request(method: String, path: String, body: Data?, bearer: String?, timeout: TimeInterval) async throws -> AxisPinnedRemoteResponse
     func close()
