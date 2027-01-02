@@ -63,6 +63,22 @@ class ProviderUsageBar extends StatelessWidget {
       TextSpan(text: '  ${e.summary(english, now)}'),
     ],
   );
+  TextSpan _compactCatalogueSpan(
+    ProviderUsageEntry e,
+    DateTime now,
+    TextStyle style,
+    Color fg,
+  ) => TextSpan(
+    style: style.copyWith(color: fg),
+    children: [
+      TextSpan(
+        text: _title(e),
+        style: const TextStyle(fontWeight: FontWeight.w600),
+      ),
+      TextSpan(text: '  ${e.status(english, now)}'),
+    ],
+  );
+
   double _measure(BuildContext context, InlineSpan span) {
     final painter = TextPainter(
       text: span,
@@ -125,6 +141,51 @@ class ProviderUsageBar extends StatelessWidget {
                       ) +
                       (entries.length * 4);
                   final chart = group(true) <= available;
+                  // The ordinary desktop currently has exactly one verified
+                  // local catalogue. Do not replace its identity with a "+1"
+                  // roster when a narrow sidebar cannot fit the full sentence.
+                  // Keep the same inspection action and full truthful tooltip.
+                  if (entries.length == 1 &&
+                      !synthetic &&
+                      entries.single.measure is CatalogueUsage &&
+                      group(false) > available) {
+                    if (available < 24) return const SizedBox.shrink();
+                    final e = entries.single;
+                    final compactWidth =
+                        _measure(
+                          ctx,
+                          _compactCatalogueSpan(
+                            e,
+                            now,
+                            style,
+                            colors.onSurface,
+                          ),
+                        ) +
+                        14 +
+                        5 +
+                        14 +
+                        2;
+                    final iconOnly = compactWidth > available;
+                    return Align(
+                      alignment: AlignmentDirectional.centerStart,
+                      child: SizedBox(
+                        width: iconOnly
+                            ? available.clamp(0.0, 34.0).toDouble()
+                            : compactWidth,
+                        height: height - 3,
+                        child: _chip(
+                          ctx,
+                          e,
+                          now,
+                          false,
+                          style,
+                          colors,
+                          compactCatalogue: true,
+                          iconOnly: iconOnly,
+                        ),
+                      ),
+                    );
+                  }
                   final shown = <UsageEntryKey>{};
                   if (group(chart) <= available) {
                     shown.addAll(entries.map((e) => e.key));
@@ -228,8 +289,10 @@ class ProviderUsageBar extends StatelessWidget {
     DateTime now,
     bool chart,
     TextStyle style,
-    ColorScheme colors,
-  ) {
+    ColorScheme colors, {
+    bool compactCatalogue = false,
+    bool iconOnly = false,
+  }) {
     final percent = entry.percentAt(now),
         selected = entry.key == currentRouteKey;
     final low = percent != null && percent <= 20,
@@ -237,12 +300,14 @@ class ProviderUsageBar extends StatelessWidget {
             entry.stateAt(now) == UsageReadingState.fresh &&
             entry.measure is PrepaidBalanceUsage &&
             (entry.measure as PrepaidBalanceUsage).apiAvailable == false;
-    final background = low || unavailable
+    final warning =
+        low || unavailable || (compactCatalogue && entry.warningAt(now));
+    final background = warning
         ? colors.tertiaryContainer
         : selected
         ? colors.primaryContainer
         : Colors.transparent;
-    final fg = low || unavailable
+    final fg = warning
         ? colors.onTertiaryContainer
         : selected
         ? colors.onPrimaryContainer
@@ -254,35 +319,22 @@ class ProviderUsageBar extends StatelessWidget {
             'Ollama catalogue · Chat not connected · Inspect details',
           )
         : _tr(english, '查看详情', 'Inspect details');
-    return Semantics(
-      selected: selected,
-      child: Tooltip(
-        message:
-            '${entry.title(english)} · ${entry.summary(english, now)} · $detailHint',
-        child: TextButton(
-          key: ValueKey(
-            'axis-${entry.widgetId.startsWith('local-model-usage') ? entry.widgetId : 'usage-${entry.widgetId}'}',
-          ),
-          style: TextButton.styleFrom(
-            backgroundColor: background,
-            foregroundColor: fg,
-            minimumSize: const Size(0, 24),
-            padding: const EdgeInsets.symmetric(horizontal: 7),
-            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(5),
-            ),
-          ),
-          onPressed: () {
-            if (_currentEntry(entry.key) != null) onInspect(entry.key);
-          },
-          child: Row(
+    final description =
+        '${entry.title(english)} · ${entry.summary(english, now)} · $detailHint';
+    final Widget content = iconOnly
+        ? FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Icon(_icon(entry), size: 14, color: fg),
+          )
+        : Row(
             mainAxisSize: MainAxisSize.min,
             children: [
               Icon(_icon(entry), size: 14, color: fg),
               const SizedBox(width: 5),
               Text.rich(
-                _span(entry, now, style, fg),
+                compactCatalogue
+                    ? _compactCatalogueSpan(entry, now, style, fg)
+                    : _span(entry, now, style, fg),
                 maxLines: 1,
                 softWrap: false,
               ),
@@ -299,7 +351,38 @@ class ProviderUsageBar extends StatelessWidget {
                 ),
               ],
             ],
+          );
+    return Semantics(
+      selected: selected,
+      child: Tooltip(
+        excludeFromSemantics: compactCatalogue,
+        message: description,
+        child: TextButton(
+          key: ValueKey(
+            'axis-${entry.widgetId.startsWith('local-model-usage') ? entry.widgetId : 'usage-${entry.widgetId}'}',
           ),
+          style: TextButton.styleFrom(
+            backgroundColor: background,
+            foregroundColor: fg,
+            minimumSize: const Size(0, 24),
+            padding: iconOnly
+                ? EdgeInsets.zero
+                : const EdgeInsets.symmetric(horizontal: 7),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(5),
+            ),
+          ),
+          onPressed: () {
+            if (_currentEntry(entry.key) != null) onInspect(entry.key);
+          },
+          child: compactCatalogue
+              ? Semantics(
+                  label: description,
+                  excludeSemantics: true,
+                  child: content,
+                )
+              : content,
         ),
       ),
     );

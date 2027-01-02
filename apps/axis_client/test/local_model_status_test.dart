@@ -268,6 +268,152 @@ void main() {
     },
   );
 
+  testWidgets(
+    'narrow verified catalogue keeps its identifiable inspection action',
+    (tester) async {
+      final semantics = tester.ensureSemantics();
+      final api = Fake(initialFresh: true);
+      final controller = LocalModelStatusController();
+      controller.bind(api, api.localInventoryScope!, () => true);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Center(
+              child: SizedBox(
+                width: 120,
+                child: LocalModelStatusBar(
+                  controller: controller,
+                  english: true,
+                  onModelPreferences: () {},
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(api.calls, ['status']);
+      expect(chip.hitTestable(), findsOneWidget);
+      expect(find.byKey(const ValueKey('axis-usage-overflow')), findsNothing);
+      expect(
+        find.ancestor(
+          of: chip,
+          matching: find.byWidgetPredicate(
+            (widget) =>
+                widget is Tooltip &&
+                (widget.message ?? '').contains('Quota unknown') &&
+                (widget.message ?? '').contains('Chat not connected'),
+          ),
+        ),
+        findsOneWidget,
+      );
+      expect(tester.getSize(chip).width, lessThanOrEqualTo(104));
+      final data = tester.getSemantics(chip).getSemanticsData();
+      expect('${data.label} ${data.tooltip}', contains('Quota unknown'));
+      expect(data.hasAction(SemanticsAction.tap), isTrue);
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pumpAndSettle();
+      var focused = false;
+      FocusManager.instance.primaryFocus?.context?.visitAncestorElements((
+        element,
+      ) {
+        if (element.widget.key == const ValueKey('axis-local-model-usage')) {
+          focused = true;
+          return false;
+        }
+        return true;
+      });
+      expect(focused, isTrue);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(find.text('alpha:7b'), findsOneWidget);
+      expect(find.text('Remaining quota: unknown'), findsOneWidget);
+      expect(api.calls, ['status']);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+      controller.dispose();
+      await tester.pump();
+      semantics.dispose();
+    },
+  );
+
+  testWidgets(
+    'Chinese catalogue at 150 percent text scale retains named icon at 70px and never creates a zero-width action',
+    (tester) async {
+      final semantics = tester.ensureSemantics();
+      final api = Fake(initialFresh: true);
+      final controller = LocalModelStatusController();
+      final width = ValueNotifier<double>(70);
+      controller.bind(api, api.localInventoryScope!, () => true);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => MediaQuery(
+                data: MediaQuery.of(context)
+                    .copyWith(textScaler: const TextScaler.linear(1.5)),
+                child: Center(
+                  child: ValueListenableBuilder(
+                    valueListenable: width,
+                    builder: (_, width, _) => SizedBox(
+                      width: width,
+                      child: LocalModelStatusBar(
+                        controller: controller,
+                        english: false,
+                        onModelPreferences: () {},
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(chip.hitTestable(), findsOneWidget);
+      expect(tester.getSize(chip).width, lessThanOrEqualTo(54));
+      expect(
+        find.descendant(of: chip, matching: find.byType(Icon)),
+        findsOneWidget,
+      );
+      expect(find.byKey(const ValueKey('axis-usage-overflow')), findsNothing);
+      final data = tester.getSemantics(chip).getSemanticsData();
+      expect(data.label, contains('本机'));
+      expect(data.label, contains('额度未知'));
+      expect(data.label, contains('对话未接入'));
+      expect(data.hasAction(SemanticsAction.tap), isTrue);
+      final mouse = await tester.createGesture(
+        kind: ui.PointerDeviceKind.mouse,
+      );
+      await mouse.addPointer(location: const Offset(2, 2));
+      await mouse.moveTo(tester.getCenter(chip));
+      await tester.pump(const Duration(seconds: 2));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Ollama 目录 · 对话未接入'), findsOneWidget);
+      await mouse.moveTo(const Offset(2, 2));
+      await tester.pumpAndSettle();
+      await mouse.removePointer();
+      for (final narrow in [16.0, 0.0]) {
+        width.value = narrow;
+        await tester.pumpAndSettle();
+        expect(chip, findsNothing);
+        expect(find.byKey(const ValueKey('axis-usage-overflow')), findsNothing);
+        expect(tester.takeException(), isNull);
+      }
+      width.value = 180;
+      await tester.pumpAndSettle();
+      expect(chip.hitTestable(), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      expect(api.calls, ['status']);
+      await tester.pumpWidget(const SizedBox());
+      controller.dispose();
+      width.dispose();
+      await tester.pump();
+      semantics.dispose();
+    },
+  );
+
   test(
     'same target/scope rebind never authorizes an old detail token',
     () async {
