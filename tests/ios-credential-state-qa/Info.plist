@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>CFBundleIdentifier</key><string>com.axis.qa.credentialPersistence.6b3d875d</string>
+  <key>CFBundleExecutable</key><string>AxisCredentialPersistenceQA</string>
+  <key>CFBundleName</key><string>AxisCredentialPersistenceQA</string>
+  <key>CFBundleDisplayName</key><string>Axis 合成记录只读 QA</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>1.0</string>
+  <key>CFBundleVersion</key><string>4</string>
+  <key>LSRequiresIPhoneOS</key><true/>
+  <key>MinimumOSVersion</key><string>15.0</string>
+  <key>AxisCredentialPersistenceQAGroup</key><string>$(AXIS_QA_ACCESS_GROUP)</string>
+  <key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>
+  <key>UIDeviceFamily</key><array><integer>1</integer></array>
+  <key>UIApplicationSceneManifest</key><dict>
+    <key>UIApplicationSupportsMultipleScenes</key><false/>
+    <key>UISceneConfigurations</key><dict>
+      <key>UIWindowSceneSessionRoleApplication</key><array><dict>
+        <key>UISceneClassName</key><string>UIWindowScene</string>
+        <key>UISceneConfigurationName</key><string>AxisCredentialStateQA</string>
+        <key>UISceneDelegateClassName</key><string>AxisCredentialStateQAScene</string>
+      </dict></array>
+    </dict>
+  </dict>
+  <key>UILaunchScreen</key><dict/>
+</dict></plist>
