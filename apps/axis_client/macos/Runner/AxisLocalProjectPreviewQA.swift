@@ -8,7 +8,11 @@ import CryptoKit
 import Darwin
 
 enum AxisLocalPreviewQA {
-    static let identifier = "com.axis.qa.localProjectPreview.20270101.v1"
+    static let identifier = AxisLocalPreviewQAPublisher.bundleIdentifier
+    private static let identifierPrefix = "com.axis.qa.localProjectPreview."
+    private static var configuredIdentity: Bool {
+        identifier.hasPrefix(identifierPrefix) && uuid(String(identifier.dropFirst(identifierPrefix.count)))
+    }
     static let domain = "axis/native-local-file-preview-qa/v1"
     static let name = "axis-local-preview-qa-public-manifest"
     static let maxBytes = 2048
@@ -80,7 +84,7 @@ enum AxisLocalPreviewQA {
     // Pure parser: canonical ASCII LF lines, exact ordering/count, no JSON
     // duplicates or alternate encodings. Signature covers every byte.
     static func parse(_ bytes: Data, key: Data, now: UInt64) -> Manifest? {
-        guard bytes.count > 64, bytes.count <= maxBytes, key.count == 32, key.contains(where:{$0 != 0}),
+        guard configuredIdentity,bytes.count > 64, bytes.count <= maxBytes, key.count == 32, key.contains(where:{$0 != 0}),
               let publicKey = try? Curve25519.Signing.PublicKey(rawRepresentation:key) else{return nil}
         let payload = bytes.dropLast(64), signature = bytes.suffix(64)
         guard publicKey.isValidSignature(signature,for:payload),
@@ -116,7 +120,7 @@ enum AxisLocalPreviewQA {
         return result.contains(where:{$0 != 0}) ? result : nil
     }
     private static func coarseBundle() -> Bool {
-        guard Bundle.main.bundleIdentifier==identifier,
+        guard configuredIdentity,Bundle.main.bundleIdentifier==identifier,
               let revision=Bundle.main.object(forInfoDictionaryKey:"AxisSourceRevision") as? String,hex(revision,40) else{return false}
         return AxisLocalPreviewAvailability.exactBoolean(Bundle.main.object(forInfoDictionaryKey:"AxisLocalProjectPreviewQAEnabled"))==true
     }

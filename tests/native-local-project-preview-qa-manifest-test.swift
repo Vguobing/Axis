@@ -26,6 +26,18 @@ import Darwin
         check(AxisLocalPreviewQA.parse(bytes,key:Data(repeating:0,count:32),now:1000)==nil)
         check(AxisLocalPreviewQA.parse(bytes,key:Curve25519.Signing.PrivateKey().publicKey.rawRepresentation,now:1000)==nil)
         check(AxisLocalPreviewQA.parse(bytes,key:pub,now:2000)==nil)
+        // A correctly signed manifest for a different candidate, even with
+        // the same QA prefix, may not provision this compiled identity.
+        let qaPrefix="com.axis.qa.localProjectPreview."
+        guard AxisLocalPreviewQA.identifier.hasPrefix(qaPrefix),
+              AxisLocalPreviewQA.uuid(String(AxisLocalPreviewQA.identifier.dropFirst(qaPrefix.count))) else {
+            print("FAIL: compiled QA identity uses the already-consumed fixed bundle identifier")
+            exit(1)
+        }
+        var otherID=fixed;otherID[1]="com.axis.qa.localProjectPreview.abcdefab-abcd-4abc-8abc-abcdefabcdef"
+        check(AxisLocalPreviewQA.parse(signed(otherID),key:pub,now:1000)==nil)
+        var oldID=fixed;oldID[1]="com.axis.qa.localProjectPreview.20270101.v1"
+        check(AxisLocalPreviewQA.parse(signed(oldID),key:pub,now:1000)==nil)
         var tampered=bytes;tampered[0] ^= 1
         check(AxisLocalPreviewQA.parse(tampered,key:pub,now:1000)==nil)
         for (index,value) in [(0,"other"),(1,"com.axis.local.axisClient"),(2,"real"),(3,"wrong"),(4,"wrong"),(6,"wrong"),(9,"80"),(10,"axis-demo"),(12,"/Users/real/project"),(15,"03.4"),(16,"999999"),(17,"other.txt"),(24,String(repeating:"a",count:64))] {
