@@ -13,8 +13,8 @@
 3. 使用 `node scripts/local-project-preview-qa-payload.mjs <fixture public-scope.json> <approved Team> <actual cdhash> <source revision> <expiry epoch seconds> <exact QA_BUNDLE_ID>` 生成 canonical LF payload（期限 ≤1h）；仅接受新建 fixture 的 canonical `/private/tmp/axis-local-preview-qa-UUID/public-scope.json`，校验目录 owner/0700、文件 owner/0600/独占 regular/no-follow/≤4096 字节及前后元数据；由 staging 独立 publisher 私钥离线 Ed25519 签此确切内容，追加64 raw signature bytes。仅在完成 Apple final signing 后操作，绝不重写 bundle/Info。真实私钥、证书、合成 token 不入Git。
 4. 使用实际签好的 QA App 自己的公开配置模式 `--provision-local-preview-qa-manifest <payload+signature lowercase hex>`。自身核对 publisher签名、actual Team/ID/CDHash、source revision、strict nested bundle、允许 entitlements；只向其 exact UID 真实home 下 OS-own QA container Data 内原子独占保存公开 config。已有文件拒绝，不从 shell 写/删已有容器。配置模式退出不启动 Flutter UI。
 5. 另明确批准后启动这个独立 QA App，输入**本次 synthetic token**（不是用户真实令牌），真实 host HMAC 完整核对；本人仅选合成 project 文件夹。native gate 复核 root 0700、文件清单只有 README.md，固定 fixture 身份/大小/mtime/ctime/实际UTF8字节和SHA/固定完整文本（读取前后两次完整成员校验，拒额外隐藏文件），不读或展示其他文件。实际 AppKit 视觉/键盘和关闭撤销验收；证据仅脱敏状态，不输出真实内容或令牌。停 fixture 并由其 own cleanup 清理合成临时目录，不删除保护容器。
-6. 任一签名、配置、scope、文本合同异常停止而非扩大权限。QA 通过不意味着正式产品已开放；正式开发版需独立发布者政策/实际用户许可和兼容审查。
+6. 任一签名、配置、scope、文本合同异常停止而非扩大权限。若预览返回 `failed`，独立界面不会声称权限已经撤销，阻止下一次预览并提示关闭独立验证程序；只有收到撤销确认的 `closed` / `cancelled` / `changed` 才能重新核实合成主机。QA 通过不意味着正式产品已开放；正式开发版需独立发布者政策/实际用户许可和兼容审查。
 
 ## 合成验证
 
-`scripts/native-local-project-preview-qa-manifest-test.sh` 验证新 Ed25519 domain canonical parser/wrong key/tamper/expiry/purpose/ID/合成路径文件合同；`flutter test --no-pub test/local_project_preview_qa_test.dart test/local_project_preview_test.dart` 验证真实临时 loopback HMAC host 和 ordinary widget/通道回归。两者不等于 Apple 实签或真实 PowerBox。
+`scripts/native-local-project-preview-qa-manifest-test.sh` 验证新 Ed25519 domain canonical parser/wrong key/tamper/expiry/purpose/ID/合成路径文件合同；`flutter test --no-pub test/local_project_preview_qa_status_test.dart test/local_project_preview_qa_test.dart test/local_project_preview_test.dart` 验证真实临时 loopback HMAC host 和 ordinary widget/通道回归。两者不等于 Apple 实签或真实 PowerBox。

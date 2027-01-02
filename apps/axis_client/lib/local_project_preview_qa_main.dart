@@ -16,6 +16,30 @@ void main() => runApp(
   ),
 );
 
+// A failed open is deliberately ambiguous: the native revocation response may
+// have been lost. Only definite outcomes returned after acknowledged cleanup
+// allow another independently verified visit in this disposable QA app.
+({String message, bool requiresExit}) localPreviewQACompletion(
+  LocalProjectPreviewOutcome outcome,
+) => switch (outcome) {
+  LocalProjectPreviewOutcome.closed => (
+    message: '预览已关闭，本次文件权限撤销已确认。',
+    requiresExit: false,
+  ),
+  LocalProjectPreviewOutcome.cancelled => (
+    message: '本次选择已取消，文件权限撤销已确认。',
+    requiresExit: false,
+  ),
+  LocalProjectPreviewOutcome.changed => (
+    message: '本次预览已停止，文件权限撤销已确认。',
+    requiresExit: false,
+  ),
+  LocalProjectPreviewOutcome.failed => (
+    message: '无法确认本次文件权限已撤销。请关闭此独立验证程序；不会开启下一次预览。',
+    requiresExit: true,
+  ),
+};
+
 class _QA extends StatefulWidget {
   const _QA();
   @override
@@ -28,6 +52,7 @@ class _QAState extends State<_QA> {
   LocalPreviewQAScope? _scope;
   LocalPreviewQAVerifier? _verified;
   bool _busy = false;
+  bool _mustQuit = false;
   String _status = '正在检查独立签名配置…';
   int _epoch = 0;
   @override
@@ -55,7 +80,7 @@ class _QAState extends State<_QA> {
 
   Future<void> _verify() async {
     final scope = _scope;
-    if (scope == null || _busy) return;
+    if (scope == null || _busy || _mustQuit) return;
     final verifier = LocalPreviewQAVerifier(scope, _token.text.trim());
     _token.clear();
     final epoch = ++_epoch;
@@ -78,7 +103,7 @@ class _QAState extends State<_QA> {
 
   Future<void> _preview() async {
     final verifier = _verified, scope = _scope;
-    if (verifier == null || scope == null || _busy) return;
+    if (verifier == null || scope == null || _busy || _mustQuit) return;
     final epoch = ++_epoch;
     setState(() {
       _busy = true;
@@ -96,9 +121,9 @@ class _QAState extends State<_QA> {
       setState(() {
         _busy = false;
         _verified = null;
-        _status = result == LocalProjectPreviewOutcome.closed
-            ? '预览已关闭，本次文件权限已经撤销。'
-            : '本次预览已停止，没有保留文件授权。';
+        final completion = localPreviewQACompletion(result);
+        _mustQuit = completion.requiresExit;
+        _status = completion.message;
       });
     }
   }
@@ -132,7 +157,10 @@ class _QAState extends State<_QA> {
                 const Text('仅合成数据。此程序不连接正式项目、模型或手机，不记住目录权限。'),
                 const SizedBox(height: 24),
                 Text(_status),
-                if (_scope != null && _verified == null && !_busy) ...[
+                if (_scope != null &&
+                    _verified == null &&
+                    !_busy &&
+                    !_mustQuit) ...[
                   const SizedBox(height: 16),
                   TextField(
                     controller: _token,
@@ -146,7 +174,7 @@ class _QAState extends State<_QA> {
                   const SizedBox(height: 12),
                   FilledButton(onPressed: _verify, child: const Text('核实测试主机')),
                 ],
-                if (_verified != null && !_busy) ...[
+                if (_verified != null && !_busy && !_mustQuit) ...[
                   const SizedBox(height: 16),
                   FilledButton(
                     onPressed: _preview,
