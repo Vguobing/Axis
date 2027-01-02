@@ -20,4 +20,21 @@ assert root.find(".//customObject[@id='" + action.attrib["target"] + "']").attri
 for title,selector in [("Copy","copy:"),("Paste","paste:"),("Cut","cut:"),("Undo","undo:")]:
     assert root.find(".//menuItem[@title='" + title + "']/connections/action").attrib["selector"] == selector
 print("Real native MainMenu XIB: explicit Axis Cmd+Q target, existing Edit menu intact: PASS")
+# Cmd+F must be a direct workspace action rather than the native Find panel.
+# Keep native Find commands clickable and preserve Cmd+Shift/Option/Ctrl variants.
+search_item = root.find(".//menuItem[@title='Search Workspace…']")
+assert search_item is not None and search_item.get("keyEquivalent") == "f", "Missing native workspace Cmd+F menu action"
+assert search_item.find("modifierMask").attrib == {"key": "keyEquivalentModifierMask", "command": "YES"}
+search_action = search_item.find("connections/action")
+assert search_action.get("selector") == "focusWorkspaceSearch:"
+assert root.find(".//customObject[@id='" + search_action.get("target") + "']").get("customClass") == "AppDelegate"
+native_find = root.find(".//menuItem[@title='Find…']")
+assert not native_find.get("keyEquivalent") and native_find.find("connections/action").get("selector") == "performFindPanelAction:"
+find_replace = root.find(".//menuItem[@title='Find and Replace…']")
+assert find_replace.get("keyEquivalent") == "f" and find_replace.find("modifierMask").get("option") == "YES"
+fullscreen = root.find(".//menuItem[@title='Enter Full Screen']")
+assert fullscreen.get("keyEquivalent") == "f" and fullscreen.find("modifierMask").get("control") == "YES"
+settings = root.find(".//menuItem[@title='Settings…']")
+assert settings.get("keyEquivalent") == "," and settings.find("connections/action").get("selector") == "openPreferences:"
+print("Native workspace search owns plain Cmd+F, other Find, fullscreen, Settings and Edit commands preserved: PASS")
 PY

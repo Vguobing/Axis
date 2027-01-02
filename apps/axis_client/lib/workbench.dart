@@ -621,6 +621,51 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
     setState(() {});
   }
 
+  static const _nativeWorkspaceSearch = MethodChannel('axis/workspace-search');
+  static _AxisWorkbenchState? _nativeSearchOwner;
+
+  // There is one active macOS workbench per engine. The explicit native
+  // Edit menu command reaches its existing action even if no Flutter child
+  // owns keyboard focus. The owner check prevents a stale State's disposal
+  // from removing the replacement workbench's handler.
+  void _attachNativeSearch() {
+    if (!widget.integratedMacChrome) return;
+    _nativeSearchOwner = this;
+    _nativeWorkspaceSearch.setMethodCallHandler((call) async {
+      if (_nativeSearchOwner != this ||
+          !mounted ||
+          !widget.integratedMacChrome ||
+          call.method != 'focus' ||
+          call.arguments != null ||
+          ModalRoute.of(context)?.isCurrent != true) {
+        return false;
+      }
+      final fieldValue = _workspaceEditorValue;
+      final composition = fieldValue.composing;
+      final pressed = HardwareKeyboard.instance.logicalKeysPressed;
+      if ((composition.isValid && !composition.isCollapsed) ||
+          pressed.contains(LogicalKeyboardKey.altGraph) ||
+          pressed.contains(LogicalKeyboardKey.process)) {
+        return false;
+      }
+      _markFirstUseEngaged();
+      focusSearch();
+      return true;
+    });
+  }
+
+  void _detachNativeSearch() {
+    if (_nativeSearchOwner != this) return;
+    _nativeSearchOwner = null;
+    _nativeWorkspaceSearch.setMethodCallHandler(null);
+  }
+
+  TextEditingValue get _workspaceEditorValue => composerFocus.hasFocus
+      ? composer.value
+      : searchFocus.hasFocus
+      ? searchController.value
+      : const TextEditingValue();
+
   void focusSearch() {
     _changeWorkspaceLayout(
       _layout.copyWith(leftOpen: true),
@@ -632,7 +677,11 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
       conversationsExpanded = true;
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && searchFocus.context != null) searchFocus.requestFocus();
+      if (mounted &&
+          ModalRoute.of(context)?.isCurrent == true &&
+          searchFocus.context != null) {
+        searchFocus.requestFocus();
+      }
     });
   }
 
@@ -1022,6 +1071,7 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
   void initState() {
     super.initState();
     _attachWorkspaceSettings();
+    _attachNativeSearch();
     draftSession = selected;
     messageScroll.addListener(_scheduleLatestPosition);
     if (widget.integratedMacChrome) {
@@ -1039,6 +1089,13 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
   @override
   void didUpdateWidget(covariant AxisWorkbench oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.integratedMacChrome != widget.integratedMacChrome) {
+      if (widget.integratedMacChrome) {
+        _attachNativeSearch();
+      } else {
+        _detachNativeSearch();
+      }
+    }
     settleCandidateMessage();
     if (oldWidget.workspaceSettings != widget.workspaceSettings) {
       oldWidget.workspaceSettings?.detach(this);
@@ -1100,6 +1157,7 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
 
   @override
   void dispose() {
+    _detachNativeSearch();
     widget.workspaceSettings?.detach(this);
     _firstUseWindow?.cancel();
     composerFocus.removeListener(_markEditorFocus);
@@ -3973,11 +4031,7 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
     }
     if (event is KeyDownEvent) _markFirstUseEngaged();
     final keyboard = HardwareKeyboard.instance;
-    final fieldValue = composerFocus.hasFocus
-        ? composer.value
-        : searchFocus.hasFocus
-        ? searchController.value
-        : const TextEditingValue();
+    final fieldValue = _workspaceEditorValue;
     if (textInputOwnsComposition(
       fieldValue,
       event,

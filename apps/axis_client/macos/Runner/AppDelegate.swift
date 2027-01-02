@@ -265,6 +265,27 @@ class AppDelegate: FlutterAppDelegate {
     channel.invokeMethod("open", arguments: nil)
   }
 
+  /// An explicit native menu action owns Cmd+F. AppKit can resolve a menu
+  /// equivalent before Flutter's focused-widget key handler (even when a
+  /// generic native Find panel is unavailable). Send this navigation intent
+  /// to the same live workspace action; never inject a keyboard event.
+  @IBAction func focusWorkspaceSearch(_ sender: Any?) {
+    guard NSApp.isActive, let window = mainFlutterWindow,
+          NSApp.keyWindow === window, window.isVisible, !window.isMiniaturized,
+          window.attachedSheet == nil, NSApp.modalWindow == nil,
+          let controller = window.contentViewController as? FlutterViewController else { return }
+    if let event = NSApp.currentEvent, event.type == .keyDown, event.isARepeat {
+      return
+    }
+    // Dart owns the current Route and text composition guards. No host
+    // request, session mutation, or global event monitor is performed here.
+    let channel = FlutterMethodChannel(
+      name: "axis/workspace-search",
+      binaryMessenger: controller.engine.binaryMessenger
+    )
+    channel.invokeMethod("focus", arguments: nil)
+  }
+
   override func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
     return true
   }

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui' show PointerDeviceKind, SemanticsAction;
 
 import 'package:axis_client/workbench.dart';
@@ -161,7 +162,114 @@ Future<void> shortcut(WidgetTester tester, LogicalKeyboardKey key) async {
   await tester.pumpAndSettle();
 }
 
+Future<Object?> dispatchNativeWorkspaceSearch({
+  String method = 'focus',
+  Object? arguments,
+}) async {
+  final response = Completer<ByteData?>();
+  const codec = StandardMethodCodec();
+  await TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+      .handlePlatformMessage(
+        'axis/workspace-search',
+        codec.encodeMethodCall(MethodCall(method, arguments)),
+        response.complete,
+      );
+  final result = await response.future;
+  return result == null ? null : codec.decodeEnvelope(result);
+}
+
 void main() {
+  testWidgets(
+    'native workspace search focuses narrow offline workspace without a focused editor',
+    (tester) async {
+      await fixture(
+        tester,
+        const Size(600, 600),
+        integratedMacChrome: true,
+        fresh: false,
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('axis-native-compact-approvals')),
+      );
+      await tester.pumpAndSettle();
+      final search = find.byKey(const ValueKey('workspace-search'));
+      expect(search, findsNothing);
+      expect(await dispatchNativeWorkspaceSearch(method: 'unknown'), isFalse);
+      expect(
+        await dispatchNativeWorkspaceSearch(arguments: {'unexpected': true}),
+        isFalse,
+      );
+      expect(search, findsNothing);
+      expect(await dispatchNativeWorkspaceSearch(), isTrue);
+      await tester.pumpAndSettle();
+      expect(search, findsOneWidget);
+      expect(tester.widget<TextField>(search).focusNode!.hasFocus, isTrue);
+      await tester.pumpWidget(const MaterialApp(home: SizedBox()));
+      await tester.pumpAndSettle();
+      expect(await dispatchNativeWorkspaceSearch(), isNull);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'native workspace search preserves composing draft and current modal route',
+    (tester) async {
+      await fixture(tester, const Size(600, 600), integratedMacChrome: true);
+      final field = find.byKey(const ValueKey('composer'));
+      final composer = tester.widget<TextField>(field);
+      await tester.tap(field);
+      await tester.pumpAndSettle();
+      const composing = TextEditingValue(
+        text: '中文',
+        selection: TextSelection.collapsed(offset: 2),
+        composing: TextRange(start: 0, end: 2),
+      );
+      tester.testTextInput.updateEditingValue(composing);
+      await tester.pump();
+      expect(await dispatchNativeWorkspaceSearch(), isFalse);
+      await tester.pumpAndSettle();
+      expect(composer.focusNode!.hasFocus, isTrue);
+      expect(composer.controller!.value, composing);
+      tester.testTextInput.updateEditingValue(
+        composing.copyWith(composing: TextRange.empty),
+      );
+      await tester.pumpAndSettle();
+      final context = tester.element(field);
+      unawaited(
+        showDialog<void>(
+          context: context,
+          builder: (_) => const AlertDialog(title: Text('独立测试弹窗')),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(await dispatchNativeWorkspaceSearch(), isFalse);
+      await tester.pumpAndSettle();
+      expect(find.text('独立测试弹窗'), findsOneWidget);
+      expect(find.byKey(const ValueKey('workspace-search')), findsNothing);
+      Navigator.of(tester.element(find.text('独立测试弹窗'))).pop();
+      await tester.pumpAndSettle();
+      expect(await dispatchNativeWorkspaceSearch(), isTrue);
+      await tester.pumpAndSettle();
+      final search = find.byKey(const ValueKey('workspace-search'));
+      final searchField = tester.widget<TextField>(search);
+      expect(searchField.focusNode!.hasFocus, isTrue);
+      tester.testTextInput.updateEditingValue(composing);
+      await tester.pump();
+      expect(await dispatchNativeWorkspaceSearch(), isFalse);
+      await tester.pumpAndSettle();
+      expect(searchField.focusNode!.hasFocus, isTrue);
+      expect(searchField.controller!.value, composing);
+      tester.testTextInput.updateEditingValue(
+        composing.copyWith(composing: TextRange.empty),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('axis-native-compact-chat')));
+      await tester.pumpAndSettle();
+      expect(tester.widget<TextField>(field).controller!.text, '中文');
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets(
     'narrow native Mac navigation is compact and truthful when offline',
     (tester) async {
