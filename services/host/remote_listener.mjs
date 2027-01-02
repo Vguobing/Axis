@@ -3,7 +3,7 @@ import { createPrivateKey, X509Certificate } from 'node:crypto';
 import { Fault } from './store.mjs';
 import { validateRemoteEndpoint } from './remote_pairing.mjs';
 import { createRemoteStoreBridge } from './remote_store_bridge.mjs';
-import { createRemoteStoreBridgeV2 } from './remote_store_bridge_v2.mjs';
+import { createRemoteStoreBridgeV2,assertCredentialOnlyFixtureProfile,prepareCredentialOnlyFixtureProfile } from './remote_store_bridge_v2.mjs';
 import { migrateRemoteDeviceIdentityV2, migrateRemoteCredentialRenewalFixture, assertRemoteIdentitySchemaVersion, REMOTE_RENEWAL_FIXTURE_VERSION } from './remote_device_identity_registry.mjs';
 import { certificateFingerprint, closeRemoteTransport } from './remote_transport.mjs';
 
@@ -73,10 +73,11 @@ function listen(server,address,port){
   });
 }
 
-export function createRemoteListenerManager({store,certificateProvider,networkInterfaces=os.networkInterfaces,allowTestLoopback=false,checkIntervalMs=1000,certificateTimeoutMs=3000,enableEnrollmentV2=false,backupBeforeV2Migration,enableRenewalFixture=false,backupBeforeRenewalMigration,renewalRuntimeCurrent}){
+export function createRemoteListenerManager({store,certificateProvider,networkInterfaces=os.networkInterfaces,allowTestLoopback=false,checkIntervalMs=1000,certificateTimeoutMs=3000,enableEnrollmentV2=false,backupBeforeV2Migration,enableRenewalFixture=false,credentialOnlyFixture=false,backupBeforeRenewalMigration,renewalRuntimeCurrent}){
   if(!store||typeof certificateProvider!=='function'||typeof networkInterfaces!=='function'||typeof allowTestLoopback!=='boolean'||!Number.isInteger(checkIntervalMs)||checkIntervalMs<25||checkIntervalMs>5000||!Number.isInteger(certificateTimeoutMs)||certificateTimeoutMs<25||certificateTimeoutMs>10000||typeof enableEnrollmentV2!=='boolean'||(enableEnrollmentV2&&typeof backupBeforeV2Migration!=='function'))throw new TypeError('Invalid remote listener configuration');
   if(typeof enableRenewalFixture!=='boolean'||(enableRenewalFixture&&(!enableEnrollmentV2||!allowTestLoopback||store.remoteCredentialRenewalFixture!==true||
     typeof backupBeforeRenewalMigration!=='function'||typeof renewalRuntimeCurrent!=='function')))throw TypeError('Invalid renewal fixture configuration');
+  if(typeof credentialOnlyFixture!=='boolean'||(credentialOnlyFixture&&enableRenewalFixture!==true))throw new TypeError('Invalid credential-only fixture configuration');
   let current=null,providerFlight=null,retired=false,shutdownFailed=false,lastReason='not_started',v2PreparedSchema=null,renewalPrepared=false;
   function fixtureCurrent(){
     if(!enableRenewalFixture)return false;
@@ -113,13 +114,19 @@ export function createRemoteListenerManager({store,certificateProvider,networkIn
     if(current||providerFlight)reject(409,'remote_listener_busy','Stop the remote listener before preparing renewal');
     if(v2PreparedSchema===null)reject(409,'remote_v2_not_prepared','Prepare V2 first');
     renewalPrepared=false;
+    // Only explicit preparation of a fresh isolated runtime creates the
+    // profile. Once v10 exists, a missing or changed marker is never repaired.
+    const before=store.db.prepare('PRAGMA user_version').get().user_version;
+    if(before===REMOTE_RENEWAL_FIXTURE_VERSION)assertCredentialOnlyFixtureProfile(store.db,store.journalId,credentialOnlyFixture);
     migrateRemoteCredentialRenewalFixture(store,{backupBeforeMigration:backupBeforeRenewalMigration});
+    if(credentialOnlyFixture&&before!==REMOTE_RENEWAL_FIXTURE_VERSION)prepareCredentialOnlyFixtureProfile(store);
+    assertCredentialOnlyFixtureProfile(store.db,store.journalId,credentialOnlyFixture);
     renewalPrepared=true;
     return Object.freeze({prepared:true,renewalFixture:true});
   }
   function versionAllowed(binding){
     if(binding.renewalFixture===true){
-      try{assertRemoteIdentitySchemaVersion(store.db);return fixtureCurrent()&&renewalPrepared&&
+      try{assertRemoteIdentitySchemaVersion(store.db);assertCredentialOnlyFixtureProfile(store.db,store.journalId,credentialOnlyFixture);return fixtureCurrent()&&renewalPrepared&&
         store.db.prepare('PRAGMA user_version').get().user_version===REMOTE_RENEWAL_FIXTURE_VERSION;}
       catch{return false;}
     }
@@ -243,7 +250,7 @@ export function createRemoteListenerManager({store,certificateProvider,networkIn
         if(!unchanged(slot))unavailable();
         const cert=certInfo(material,binding.address);
         const bridgeFactory=binding.pairingVersion===2?createRemoteStoreBridgeV2:createRemoteStoreBridge;
-        slot.bridge=bridgeFactory({store,key:cert.key,certificate:cert.certificate,getScope:()=>getScope(slot),allowTestLoopback,...(binding.renewalFixture===true?{enableRenewalFixture:true}:{})});
+        slot.bridge=bridgeFactory({store,key:cert.key,certificate:cert.certificate,getScope:()=>getScope(slot),allowTestLoopback,...(binding.renewalFixture===true?{enableRenewalFixture:true,credentialOnlyFixture}:{})});
         // Recheck after private certificate provider and immediately before bind.
         if(slot.cancelled||!unchanged(slot))unavailable();
         await listen(slot.bridge.server,binding.address,binding.port);

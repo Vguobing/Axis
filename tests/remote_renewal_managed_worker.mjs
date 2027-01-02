@@ -9,7 +9,7 @@ process.on('message',async data=>{
     try{
       if(!Number.isSafeInteger(data.at)||!['create','resume'].includes(data.mode))throw Error();
       at=data.at;
-      const opts={fixtureOnly:true,clock:()=>at};
+      const opts={fixtureOnly:true,clock:()=>at,...(Object.hasOwn(data,'credentialOnlyFixture')?{credentialOnlyFixture:data.credentialOnlyFixture}:{})};
       host=data.mode==='create'?startRemoteCredentialRenewalFixture(opts):resumeRemoteCredentialRenewalFixture({...opts,descriptor:data.descriptor});
       await once(host.server,'axis-ready');
       await send({kind:'ready',root:host.root,localPort:host.server.address().port,descriptor:host.resumeDescriptor});

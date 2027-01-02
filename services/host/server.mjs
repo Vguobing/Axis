@@ -16,6 +16,7 @@ import { readRemoteDeviceAuthorizationsV2 } from './remote_device_list_v2.mjs';
 import { createRemoteListenerManager } from './remote_listener.mjs';
 import { assertRemoteIdentitySchemaVersion,REMOTE_RENEWAL_FIXTURE_VERSION } from './remote_device_identity_registry.mjs';
 import { loadOrCreateRemoteCertificate } from './remote_certificate.mjs';
+import { assertCredentialOnlyFixtureProfile } from './remote_store_bridge_v2.mjs';
 // A trusted injection alone is insufficient: the server independently checks
 // disposable fixture path/identity before opening a host DB, then privately
 // associates that exact controller with the store and identity it created.
@@ -26,6 +27,7 @@ const renewalFixtureDenied=()=>Object.assign(Error('Remote renewal fixture unava
 const renewalMarkerName='.axis-renewal-fixture-v1';
 const identityFields=['root','token','database','lock','marker'];
 const descriptorKeys=['v','path',...identityFields,'runtimeId','journalId','permit'];
+const credentialOnlyDescriptorKeys=[...descriptorKeys,'profile'];
 const fixtureExact=(v,keys)=>v!==null&&typeof v==='object'&&[Object.prototype,null].includes(Object.getPrototypeOf(v))&&
   Reflect.ownKeys(v).length===keys.length&&keys.every(k=>Object.hasOwn(Object.getOwnPropertyDescriptor(v,k)??{},'value'));
 const fixtureHex=v=>typeof v==='string'&&v.length===64&&/^[0-9a-f]{64}$/.test(v);
@@ -44,8 +46,10 @@ function fixturePath(root){
     /^axis-remote-renewal-managed-[A-Za-z0-9]{6}$/.exec(path.basename(root))?.[0]!==path.basename(root))throw renewalFixtureDenied();
   return root;
 }
-const descriptorEvidence=d=>JSON.stringify([d.v,d.path,...identityFields.map(k=>[d[k].dev,d[k].ino]),d.runtimeId,d.journalId]);
-const permitProof=d=>createHmac('sha256',Buffer.from(d.permit,'base64url')).update('axis/managed-renewal-resume/v1\n'+descriptorEvidence(d)).digest('hex');
+// Preserve exact v1 evidence for the wider isolated fixture. Credential-only
+// descriptors have a distinct version, domain and explicit profile.
+const descriptorEvidence=d=>JSON.stringify([d.v,d.path,...identityFields.map(k=>[d[k].dev,d[k].ino]),d.runtimeId,d.journalId,...(d.v===2?[d.profile]:[])]);
+const permitProof=d=>createHmac('sha256',Buffer.from(d.permit,'base64url')).update('axis/managed-renewal-resume/v'+d.v+'\n'+descriptorEvidence(d)).digest('hex');
 function readFixedPrivateText(file,expected,maxBytes){
   const fd=fs.openSync(file,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW);
   try{
@@ -90,8 +94,9 @@ function checkFixtureLayout(root,{resume=false}={}){
   if(resume&&(!names.includes('remote-tls-v1')||['admin-token','axis.sqlite','.host-lock.sqlite',renewalMarkerName].some(n=>!names.includes(n))||
     ['axis.pre-enrollment-v2-','axis.pre-renewal-v1-'].some(p=>backupNames.filter(n=>n.startsWith(p)).length!==1)))throw renewalFixtureDenied();
 }
-function checkResumeDescriptor(d,{layout=true}={}){
-  if(!fixtureExact(d,descriptorKeys)||d.v!==1||!fixtureHex(d.runtimeId)||!fixtureHex(d.journalId)||
+function checkResumeDescriptor(d,{layout=true,credentialOnlyFixture=false}={}){
+  if(typeof credentialOnlyFixture!=='boolean'||!fixtureExact(d,credentialOnlyFixture?credentialOnlyDescriptorKeys:descriptorKeys)||
+     d.v!==(credentialOnlyFixture?2:1)||(credentialOnlyFixture&&d.profile!=='credential-only')||!fixtureHex(d.runtimeId)||!fixtureHex(d.journalId)||
      typeof d.permit!=='string'||d.permit.length!==43||Buffer.from(d.permit,'base64url').toString('base64url')!==d.permit)throw renewalFixtureDenied();
   const root=fixturePath(d.path),current=fixedFixtureEvidence(root);
   if(identityFields.some(k=>!samePrivateIdentity(d[k],current[k])))throw renewalFixtureDenied();
@@ -100,18 +105,18 @@ function checkResumeDescriptor(d,{layout=true}={}){
   if(layout)checkFixtureLayout(root,{resume:true});
   return root;
 }
-function issueResumeDescriptor(root,identity){
+function issueResumeDescriptor(root,identity,credentialOnlyFixture){
   const file=path.join(root,renewalMarkerName),fd=fs.openSync(file,'wx',0o600);
   try{
-    const descriptor=Object.freeze({v:1,path:root,...fixedFixtureEvidence(root),runtimeId:identity.runtimeId,journalId:identity.journalId,
+    const descriptor=Object.freeze({v:credentialOnlyFixture?2:1,...(credentialOnlyFixture?{profile:'credential-only'}:{}),path:root,...fixedFixtureEvidence(root),runtimeId:identity.runtimeId,journalId:identity.journalId,
       permit:randomBytes(32).toString('base64url')});
     fs.writeFileSync(fd,permitProof(descriptor),'utf8');fs.fsyncSync(fd);
     const dir=fs.openSync(root,'r');try{fs.fsyncSync(dir);}finally{fs.closeSync(dir);}
     return descriptor;
   }finally{fs.closeSync(fd);}
 }
-function verifyResumeMetadata(descriptor){
-  const root=checkResumeDescriptor(descriptor),token=tokenText(root,descriptor.token);
+function verifyResumeMetadata(descriptor,credentialOnlyFixture){
+  const root=checkResumeDescriptor(descriptor,{credentialOnlyFixture}),token=tokenText(root,descriptor.token);
   if(runtimeIdentity(token)!==descriptor.runtimeId)throw renewalFixtureDenied();
   const db=new DatabaseSync(path.join(root,'axis.sqlite'),{readOnly:true});
   try{
@@ -120,6 +125,9 @@ function verifyResumeMetadata(descriptor){
     if(db.prepare('PRAGMA user_version').get().user_version!==REMOTE_RENEWAL_FIXTURE_VERSION||journal!==descriptor.journalId||
        db.prepare('PRAGMA journal_mode').get().journal_mode!=='wal'||db.prepare('PRAGMA quick_check').get().quick_check!=='ok'||
        db.prepare('PRAGMA foreign_key_check').get()!==undefined)throw renewalFixtureDenied();
+    // Read-only verification before opening the managed store; never create or
+    // repair the profile based on a surviving descriptor.
+    try{assertCredentialOnlyFixtureProfile(db,journal,credentialOnlyFixture);}catch{throw renewalFixtureDenied();}
   }finally{db.close();}
   // The two pre-DDL backups must still describe the same exact journal.
   // Resume never regenerates them or runs a schema migration.
@@ -133,7 +141,7 @@ function verifyResumeMetadata(descriptor){
         backup.prepare("SELECT value FROM axis_metadata WHERE key='journal_id'").get()?.value!==descriptor.journalId)throw renewalFixtureDenied();
     }finally{backup.close();}
   }
-  if(checkResumeDescriptor(descriptor)!==root)throw renewalFixtureDenied();
+  if(checkResumeDescriptor(descriptor,{credentialOnlyFixture})!==root)throw renewalFixtureDenied();
   return token;
 }
 
@@ -181,7 +189,8 @@ export function createServer(storeOrProvider,{identity:identityProvider=()=>null
     throw TypeError('Invalid directory project admin configuration');
   const enableRenewalFixture=remoteRenewalAdmission?.marker===RENEWAL_FIXTURE_ADMISSION&&
     typeof remoteRenewalAdmission.current==='function'&&enableEnrollmentV2;
-  if(remoteRenewalAdmission!==null&&!enableRenewalFixture)throw renewalFixtureDenied();
+  if(remoteRenewalAdmission!==null&&(!enableRenewalFixture||typeof remoteRenewalAdmission.credentialOnlyFixture!=='boolean'))throw renewalFixtureDenied();
+  const credentialOnlyFixture=enableRenewalFixture&&remoteRenewalAdmission.credentialOnlyFixture===true;
   function renewalCurrent(store,identity){
     try{return enableRenewalFixture&&remoteRenewalAdmission.current(store,identity)===true;}catch{return false;}
   }
@@ -277,6 +286,17 @@ export function createServer(storeOrProvider,{identity:identityProvider=()=>null
       // Never sign an identity for a journal other than the actual open store.
       if(identity?.journalId!=null&&identity.journalId!==store.journalId)
         throw new Fault(503,'journal_identity_mismatch','Host journal identity could not be confirmed');
+      // Credential-only local control is not a workbench, even for the
+      // trusted fixture administrator. Exact control/public routes only.
+      if(credentialOnlyFixture){
+        const localPublic=m==='GET'&&(req.url==='/api/health'||/^\/api\/host\/identity\?challenge=[0-9a-f]{64}$/.test(req.url));
+        const localStop=m==='POST'&&req.url==='/api/host/stop';
+        const localControl=m==='POST'&&/^\/api\/host\/remote\/(status|interfaces|stop|invite|revoke|prepare-v2|devices-v2|prepare-renewal-v1|start-renewal-v1|grant-renewal-v1|disable-renewal-v1|grant-status-renewal-v1|renewal-devices-v1)$/.test(req.url);
+        if(!(localPublic||localStop||localControl))throw new Fault(403,'route_denied','Credential-only fixture route denied');
+        if(!localStop&&!renewalCurrent(store,identity))throw new Fault(503,'scope_unavailable','Credential-only fixture unavailable');
+        if(req.url==='/api/health')return reply(res,200,{ok:true,protocol:1,mode:'credential-only-fixture',host:'127.0.0.1',
+          capabilities:['host-proof-v1','journal-proof-v1','remote-control-v1','remote-control-v2','remote-device-list-v2','remote-credential-renewal-fixture-v1','remote-credential-only-fixture-v1']});
+      }
       // Separate canonical recovery fixture lane. Raw namespace aliases never
       // fall through to ordinary host routes. Lookup is authenticated but
       // does not create any mutation claim or native/provider activity.
@@ -553,7 +573,9 @@ function startManaged({runtimeDir,port=8788,instanceId,enableEnrollmentV2=false,
         store.remoteCredentialRenewalFixture!==true||store.db.location('main')!==path.join(runtime,'axis.sqlite')||
         !sameFixtureFile(fixtureDB,fixtureFile('axis.sqlite'))||!sameFixtureFile(fixtureToken,fixtureFile('admin-token')))return false;
       assertRemoteIdentitySchemaVersion(store.db);
-      return !!renewalFixture.descriptor&&checkResumeDescriptor(renewalFixture.descriptor,{layout:false})===runtime&&
+      const version=store.db.prepare('PRAGMA user_version').get().user_version,credentialOnlyFixture=renewalFixture.credentialOnlyFixture;
+      assertCredentialOnlyFixtureProfile(store.db,store.journalId,credentialOnlyFixture&&version===REMOTE_RENEWAL_FIXTURE_VERSION);
+      return !!renewalFixture.descriptor&&checkResumeDescriptor(renewalFixture.descriptor,{layout:false,credentialOnlyFixture})===runtime&&
         runtimeIdentity(tokenText(runtime,renewalFixture.descriptor.token))===identity.runtimeId&&
         store.db.prepare("SELECT value FROM axis_metadata WHERE key='journal_id'").get()?.value===identity.journalId;
     }catch{return false;}
@@ -578,7 +600,7 @@ function startManaged({runtimeDir,port=8788,instanceId,enableEnrollmentV2=false,
     // address and its certificate is generated only after explicit proof.
     if(!remote)remote=createRemoteListenerManager({store,certificateProvider:({address})=>loadOrCreateRemoteCertificate({runtime,host:address,allowTestLoopback:!!renewalFixture}),
       enableEnrollmentV2,...(enableEnrollmentV2?{backupBeforeV2Migration:actualStore=>backupMigration('axis.pre-enrollment-v2-',actualStore)}:{}),
-      ...(renewalFixture?{allowTestLoopback:true,enableRenewalFixture:true,backupBeforeRenewalMigration:actualStore=>backupMigration('axis.pre-renewal-v1-',actualStore),
+      ...(renewalFixture?{allowTestLoopback:true,enableRenewalFixture:true,credentialOnlyFixture:renewalFixture.credentialOnlyFixture,backupBeforeRenewalMigration:actualStore=>backupMigration('axis.pre-renewal-v1-',actualStore),
         renewalRuntimeCurrent:()=>fixtureCurrent()}:{})});
     return remote;
   };
@@ -592,7 +614,7 @@ function startManaged({runtimeDir,port=8788,instanceId,enableEnrollmentV2=false,
       remoteClose=closeOutcome(async()=>{const result=await remote.close();return result?.state==='closed';},'Axis remote shutdown could not be confirmed');
     }
   };
-  const server=createServer(()=>store,{identity:()=>identity,onStopBegin:beginClosing,onStop:()=>server.close(),remoteManager,enableEnrollmentV2,...(renewalFixture?{remoteRenewalAdmission:{marker:RENEWAL_FIXTURE_ADMISSION,current:fixtureCurrent}}:{}),localModelInventoryAdmin:modelInventory,nativeModelController,nativeModelClock,providerAccountController,providerAccountClock});
+  const server=createServer(()=>store,{identity:()=>identity,onStopBegin:beginClosing,onStop:()=>server.close(),remoteManager,enableEnrollmentV2,...(renewalFixture?{remoteRenewalAdmission:{marker:RENEWAL_FIXTURE_ADMISSION,current:fixtureCurrent,credentialOnlyFixture:renewalFixture.credentialOnlyFixture}}:{}),localModelInventoryAdmin:modelInventory,nativeModelController,nativeModelClock,providerAccountController,providerAccountClock});
   const closeLocal=server.close.bind(server);
   server.close=(...args)=>{beginClosing();return closeLocal(...args);};
   const lifecycleEvidence=()=>identity?.journalId?Object.freeze({instanceId:identity.instanceId,runtimeId:identity.runtimeId,
@@ -632,7 +654,7 @@ function startManaged({runtimeDir,port=8788,instanceId,enableEnrollmentV2=false,
       if(renewalFixture&&(renewalFixture.current()!==true||runtimeDir!==renewalFixture.root||
         (renewalFixture.mode==='create'&&fs.readdirSync(runtimeDir).length!==0)))throw renewalFixtureDenied();
       const resuming=renewalFixture?.mode==='resume';
-      if(resuming)checkResumeDescriptor(renewalFixture.descriptor);
+      if(resuming)checkResumeDescriptor(renewalFixture.descriptor,{credentialOnlyFixture:renewalFixture.credentialOnlyFixture});
       const dir=privateDirectory(runtimeDir,{create:!resuming});
       if(fixtureRoot){
         const s=fs.lstatSync(dir);
@@ -647,7 +669,7 @@ function startManaged({runtimeDir,port=8788,instanceId,enableEnrollmentV2=false,
       if(fixtureRoot&&fs.existsSync(path.join(dir,'axis.sqlite')))throw providerRuntimeDenied();
       const tokenPath=path.join(dir,'admin-token');
       let token;
-      if(resuming)token=verifyResumeMetadata(renewalFixture.descriptor);
+      if(resuming)token=verifyResumeMetadata(renewalFixture.descriptor,renewalFixture.credentialOnlyFixture);
       else{
         try{fs.writeFileSync(tokenPath,randomBytes(32).toString('base64url')+'\n',{flag:'wx',mode:0o600});}
         catch(e){if(e.code!=='EEXIST'||renewalFixture)throw e;}
@@ -668,8 +690,8 @@ function startManaged({runtimeDir,port=8788,instanceId,enableEnrollmentV2=false,
       if(renewalFixture){
         if(resuming){
           if(identity.runtimeId!==renewalFixture.descriptor.runtimeId||identity.journalId!==renewalFixture.descriptor.journalId||
-             checkResumeDescriptor(renewalFixture.descriptor)!==dir)throw renewalFixtureDenied();
-        }else renewalFixture.descriptor=issueResumeDescriptor(dir,identity);
+             checkResumeDescriptor(renewalFixture.descriptor,{credentialOnlyFixture:renewalFixture.credentialOnlyFixture})!==dir)throw renewalFixtureDenied();
+        }else renewalFixture.descriptor=issueResumeDescriptor(dir,identity,renewalFixture.credentialOnlyFixture);
         if(!fixtureCurrent())throw renewalFixtureDenied();
       }
       if(providerAccountController)providerFixtureStarts.set(providerAccountController,{server,store,identity});
@@ -685,9 +707,9 @@ function startManaged({runtimeDir,port=8788,instanceId,enableEnrollmentV2=false,
 // axis-closed. The owner can then remove only this disposable root.
 export function startRemoteCredentialRenewalFixture(options={}){
   if(!options||![Object.prototype,null].includes(Object.getPrototypeOf(options))||
-     Reflect.ownKeys(options).some(k=>!['fixtureOnly','port','clock'].includes(k)||!Object.hasOwn(Object.getOwnPropertyDescriptor(options,k),'value')))throw renewalFixtureDenied();
-  const {fixtureOnly,port=0,clock=Date.now}=options;
-  if(fixtureOnly!==true||typeof clock!=='function'||!Number.isSafeInteger(port)||port<0||port>65535||(port>0&&port<1024)||
+     Reflect.ownKeys(options).some(k=>!['fixtureOnly','port','clock','credentialOnlyFixture'].includes(k)||!Object.hasOwn(Object.getOwnPropertyDescriptor(options,k),'value')))throw renewalFixtureDenied();
+  const {fixtureOnly,port=0,clock=Date.now,credentialOnlyFixture=false}=options;
+  if(fixtureOnly!==true||typeof credentialOnlyFixture!=='boolean'||typeof clock!=='function'||!Number.isSafeInteger(port)||port<0||port>65535||(port>0&&port<1024)||
      typeof process.getuid!=='function')throw renewalFixtureDenied();
   const root=fs.mkdtempSync(path.join(fs.realpathSync.native(tmpdir()),'axis-remote-renewal-managed-'));
   const stat=fs.lstatSync(root,{bigint:true});
@@ -696,7 +718,7 @@ export function startRemoteCredentialRenewalFixture(options={}){
       (s.mode&0o777n)===0o700n&&s.dev===stat.dev&&s.ino===stat.ino;}catch{return false;}
   };
   if(!current())throw renewalFixtureDenied();
-  const fixture={root,clock,current,mode:'create',descriptor:null};
+  const fixture={root,clock,current,mode:'create',descriptor:null,credentialOnlyFixture};
   const host=startManaged({runtimeDir:root,port,enableEnrollmentV2:true,localModelInventoryAdmin:null},fixture);
   return Object.freeze({server:host.server,root,get store(){return host.store;},get resumeDescriptor(){return fixture.descriptor;}});
 }
@@ -705,16 +727,16 @@ export function startRemoteCredentialRenewalFixture(options={}){
 // no recreation of missing DB/token/marker/lock or implicit listener start.
 export function resumeRemoteCredentialRenewalFixture(options={}){
   if(!options||![Object.prototype,null].includes(Object.getPrototypeOf(options))||
-     Reflect.ownKeys(options).some(k=>!['fixtureOnly','port','clock','descriptor'].includes(k)||!Object.hasOwn(Object.getOwnPropertyDescriptor(options,k),'value')))throw renewalFixtureDenied();
-  const {fixtureOnly,port=0,clock=Date.now,descriptor:input}=options;
-  if(fixtureOnly!==true||typeof clock!=='function'||!Number.isSafeInteger(port)||port<0||port>65535||(port>0&&port<1024)||
+     Reflect.ownKeys(options).some(k=>!['fixtureOnly','port','clock','descriptor','credentialOnlyFixture'].includes(k)||!Object.hasOwn(Object.getOwnPropertyDescriptor(options,k),'value')))throw renewalFixtureDenied();
+  const {fixtureOnly,port=0,clock=Date.now,descriptor:input,credentialOnlyFixture=false}=options;
+  if(fixtureOnly!==true||typeof credentialOnlyFixture!=='boolean'||typeof clock!=='function'||!Number.isSafeInteger(port)||port<0||port>65535||(port>0&&port<1024)||
      typeof process.getuid!=='function')throw renewalFixtureDenied();
-  const root=checkResumeDescriptor(input);
+  const root=checkResumeDescriptor(input,{credentialOnlyFixture});
   // Clone the data-only descriptor, preventing caller mutation while the
   // local bind/lock callback is pending.
   const descriptor=Object.freeze({...input,...Object.fromEntries(identityFields.map(k=>[k,Object.freeze({...input[k]})]))});
-  const current=()=>{try{return checkResumeDescriptor(descriptor,{layout:false})===root;}catch{return false;}};
-  const fixture={root,clock,current,mode:'resume',descriptor};
+  const current=()=>{try{return checkResumeDescriptor(descriptor,{layout:false,credentialOnlyFixture})===root;}catch{return false;}};
+  const fixture={root,clock,current,mode:'resume',descriptor,credentialOnlyFixture};
   const host=startManaged({runtimeDir:root,port,enableEnrollmentV2:true,localModelInventoryAdmin:null},fixture);
   return Object.freeze({server:host.server,root,get store(){return host.store;},get resumeDescriptor(){return descriptor;}});
 }

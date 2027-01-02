@@ -70,6 +70,18 @@ function credentialOnlyProfile(store,requested,{initializing=false}={}){
     !noBusiness()||!noLegacy())throw Error('credential_only_fixture_required');
 }
 
+// Managed disposable fixture admission shares the exact durable profile
+// validation with the HTTPS bridge. The read-only variant cannot regenerate
+// missing indicators; the initialization variant still requires a fresh v10
+// fixture and the original transaction guard.
+export function assertCredentialOnlyFixtureProfile(db,journalId,requested){
+  if(typeof requested!=='boolean')throw Error('credential_only_fixture_required');
+  credentialOnlyProfile({db,journalId,remoteCredentialRenewalFixture:true},requested);
+}
+export function prepareCredentialOnlyFixtureProfile(store){
+  credentialOnlyProfile(store,true,{initializing:true});
+}
+
 export function createRemoteStoreBridgeV2({store,key,certificate,getScope,allowTestLoopback=false,enableRenewalFixture=false,credentialOnlyFixture=false}){
   if(typeof credentialOnlyFixture!=='boolean'||(credentialOnlyFixture&&enableRenewalFixture!==true))throw Error('credential_only_fixture_required');
   if(typeof enableRenewalFixture!=='boolean'||(enableRenewalFixture&&allowTestLoopback!==true)||
