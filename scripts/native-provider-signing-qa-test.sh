@@ -3,6 +3,7 @@
 # is typechecked, not compiled to an executable, signed, installed or launched.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+python3 -B tests/prepare-provider-signing-qa-source.test.py
 qa=$(mktemp -d /tmp/axis-provider-signing-qa-test.XXXXXX)
 trap 'rm -rf "$qa"' EXIT
 sources=(services/host/native/AxisProviderSigningQA.swift services/host/native/AxisProviderSigningQACandidate.swift)

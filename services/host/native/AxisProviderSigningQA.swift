@@ -14,14 +14,17 @@ private func qaMatch(_ p:String,_ s:String)->Bool{
 private func qaHash(_ d:Data)->String{SHA256.hash(data:d).map{String(format:"%02x",$0)}.joined()}
 enum AxisProviderSigningQAError:Error{case denied,storage,invalid}
 struct AxisProviderSigningQAScope:Equatable{
-    static let bundle="com.axis.local.providerSigningQA"
+    static let candidatePrefix="com.axis.qa.providerSigning."
+    static func isCandidateBundle(_ bundle:String)->Bool{
+        bundle.hasPrefix(candidatePrefix) && qaMatch(qaUUID,String(bundle.dropFirst(candidatePrefix.count)))
+    }
     static let service="com.axis.local.provider-signing-qa.v1"
     let group:String,identity:String
     // Native candidate derives all inputs from self signing metadata. Fake
     // test scope does not confer actual system authority.
-    init(team:String,codeHash:Data,uid:UInt32)throws{
-        guard qaMatch("[A-Z0-9]{10}",team),[20,32].contains(codeHash.count) else{throw AxisProviderSigningQAError.denied}
-        group=team+"."+Self.bundle
+    init(bundle:String,team:String,codeHash:Data,uid:UInt32)throws{
+        guard Self.isCandidateBundle(bundle),qaMatch("[A-Z0-9]{10}",team),[20,32].contains(codeHash.count) else{throw AxisProviderSigningQAError.denied}
+        group=team+"."+bundle
         identity=qaHash(Data(("axis/provider-signing-qa/v1\n"+group+"\n"+String(uid)+"\n"+qaHash(codeHash)).utf8))
     }
 }

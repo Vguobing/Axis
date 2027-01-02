@@ -8,9 +8,11 @@ private func expectThrow(_ label:String,_ body:()throws->Void){
 }
 private let r1="11111111-1111-4111-8111-111111111111",r2="22222222-2222-4222-8222-222222222222"
 private let r3="33333333-3333-4333-8333-333333333333",r4="44444444-4444-4444-8444-444444444444"
+private let candidateA="com.axis.qa.providerSigning.11111111-1111-4111-8111-111111111111"
+private let candidateB="com.axis.qa.providerSigning.22222222-2222-4222-8222-222222222222"
 private let bytes=Data("SYNTHETIC-DUMMY-32-BYTES-TEST!!!".utf8)
 private func scope(_ fill:UInt8=1)throws->AxisProviderSigningQAScope{
-    try AxisProviderSigningQAScope(team:"FAKETEAM01",codeHash:Data(repeating:fill,count:20),uid:getuid())
+    try AxisProviderSigningQAScope(bundle:candidateA,team:"FAKETEAM01",codeHash:Data(repeating:fill,count:20),uid:getuid())
 }
 private final class Fake:AxisProviderSigningQAItems{
     var item:[String:Any]?,adds=0,reads=0,deletes=0
@@ -23,7 +25,7 @@ private final class Fake:AxisProviderSigningQAItems{
         expect(Set(q.keys)==base.union(extra),"exact fields")
         expect(q[kSecClass as String] as? String==kSecClassGenericPassword as String,"class")
         expect(q[kSecUseDataProtectionKeychain as String] as? Bool==true,"DP")
-        expect(q[kSecAttrAccessGroup as String] as? String=="FAKETEAM01.com.axis.local.providerSigningQA","distinct QA group")
+        expect(q[kSecAttrAccessGroup as String] as? String=="FAKETEAM01."+candidateA,"distinct QA group")
         expect(q[kSecAttrService as String] as? String==AxisProviderSigningQAScope.service,"exact distinct service")
         expect(q[kSecAttrSynchronizable as String] as? Bool==false,"non sync")
         expect(UUID(uuidString:q[kSecAttrAccount as String] as? String ?? "") != nil,"unique account")
@@ -57,6 +59,14 @@ private func stage(_ path:String,_ mode:AxisProviderSigningQAMarkerStore.Mode,_ 
 }
 @main struct Test{
     static func main()throws{
+        let a=try scope()
+        let b=try AxisProviderSigningQAScope(bundle:candidateB,team:"FAKETEAM01",codeHash:Data(repeating:1,count:20),uid:getuid())
+        expect(a.group=="FAKETEAM01."+candidateA && b.group=="FAKETEAM01."+candidateB && a.identity != b.identity,"new candidate exact isolated group")
+        for invalid in ["com.axis.local.providerSigningQA","com.axis.local.axisClient","com.axis.qa.providerSigning.unconfigured",candidateA.uppercased(),candidateA+".other","com.axis.qa.providerSigning.11111111-1111-1111-8111-111111111111"] {
+            expectThrow("not a fresh canonical candidate") {
+                _=try AxisProviderSigningQAScope(bundle:invalid,team:"FAKETEAM01",codeHash:Data(repeating:1,count:20),uid:getuid())
+            }
+        }
         expect(bytes.count==32,"exact test bytes")
         // A formatter must not accidentally label a nonmatching result as
         // proof (e.g. a stored terminal/cleaned on the add operation).
@@ -94,7 +104,7 @@ private func stage(_ path:String,_ mode:AxisProviderSigningQAMarkerStore.Mode,_ 
             let fake=Fake()
             try stage(args[2],.open,fake,r3){q,s in
                 guard let marker=s.current else{Darwin._exit(74)}
-                fake.item=[kSecAttrAccessGroup as String:"FAKETEAM01.com.axis.local.providerSigningQA",
+                fake.item=[kSecAttrAccessGroup as String:"FAKETEAM01."+candidateA,
                            kSecAttrService as String:AxisProviderSigningQAScope.service,kSecAttrAccount as String:marker.account,
                            kSecAttrAccessible as String:kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
                            kSecAttrSynchronizable as String:false,kSecValueData as String:bytes]
@@ -222,6 +232,7 @@ private func stage(_ path:String,_ mode:AxisProviderSigningQAMarkerStore.Mode,_ 
         print("PASS: unexpected preexisting marker refuses add before side effect")
 
         expectThrow("foreign candidate scope"){_=try AxisProviderSigningQAMarkerStore(path:live,mode:.open,scope:scope(2))}
+        expectThrow("other candidate must never reopen old marker"){_=try AxisProviderSigningQAMarkerStore(path:live,mode:.open,scope:b)}
         let copied=path("copied")
         try FileManager.default.copyItem(atPath:live,toPath:copied)
         expectThrow("copied marker directory identity"){_=try AxisProviderSigningQAMarkerStore(path:copied,mode:.open,scope:scope())}
@@ -233,7 +244,7 @@ private func stage(_ path:String,_ mode:AxisProviderSigningQAMarkerStore.Mode,_ 
         expectThrow("malformed marker no keychain"){_=try AxisProviderSigningQAMarkerStore(path:copied,mode:.open,scope:scope())}
         let linked=path("linked");try FileManager.default.createSymbolicLink(atPath:linked,withDestinationPath:live)
         expectThrow("symlink directory denial"){_=try AxisProviderSigningQAMarkerStore(path:linked,mode:.open,scope:scope())}
-        expectThrow("wrong team syntax"){_=try AxisProviderSigningQAScope(team:"bad",codeHash:Data(repeating:0,count:20),uid:getuid())}
+        expectThrow("wrong team syntax"){_=try AxisProviderSigningQAScope(bundle:candidateA,team:"bad",codeHash:Data(repeating:0,count:20),uid:getuid())}
         print("PASS: foreign identity, copied/missing/corrupt marker, symlink and concurrent process deny")
     }
 }

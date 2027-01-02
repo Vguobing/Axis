@@ -11,26 +11,35 @@ import OSLog
 
 private enum AxisSigningQACandidatePreflight{
     private static let feature="AxisProviderSigningQAEnabled",teamKey="AxisProviderSigningQATeamID"
-    private static let bundle=AxisProviderSigningQAScope.bundle
+    // Exact identity compiled only in the disposable, prepared source copy.
+    // A macro build of the repository template remains inert.
+    private static let bundle="com.axis.qa.providerSigning.unconfigured"
+    private static let preparedTeam="UNCONFIGURED"
+    private static let preparedRevision="UNCONFIGURED_REVISION"
+    private static let revisionKey="AxisSourceRevision"
     private static func flag(_ x:Any?)->Bool?{
         guard let n=x as? NSNumber,CFGetTypeID(n)==CFBooleanGetTypeID() else{return nil};return n.boolValue
     }
     static func selfScope()->AxisProviderSigningQAScope?{
-        guard getuid()>0,getuid()==geteuid(),Bundle.main.bundleIdentifier==bundle,flag(Bundle.main.object(forInfoDictionaryKey:feature))==true else{return nil}
+        guard AxisProviderSigningQAScope.isCandidateBundle(bundle),getuid()>0,getuid()==geteuid(),
+              preparedRevision.count==40,preparedRevision.allSatisfy({"0123456789abcdef".contains($0)}),
+              Bundle.main.bundleIdentifier==bundle,flag(Bundle.main.object(forInfoDictionaryKey:feature))==true,
+              Bundle.main.object(forInfoDictionaryKey:revisionKey) as? String==preparedRevision else{return nil}
         var code:SecCode?,staticCode:SecStaticCode?,info:CFDictionary?
         guard SecCodeCopySelf([],&code)==errSecSuccess,let code,
               SecCodeCheckValidity(code,[],nil)==errSecSuccess,
               SecCodeCopyStaticCode(code,[],&staticCode)==errSecSuccess,let staticCode,
               SecCodeCopySigningInformation(staticCode,SecCSFlags(rawValue:kSecCSSigningInformation),&info)==errSecSuccess,
               let dict=info as? [String:Any],dict[kSecCodeInfoIdentifier as String] as? String==bundle,
-              let team=dict[kSecCodeInfoTeamIdentifier as String] as? String,
+              let team=dict[kSecCodeInfoTeamIdentifier as String] as? String,team==preparedTeam,
               let unique=dict[kSecCodeInfoUnique as String] as? Data,
-              let scope=try? AxisProviderSigningQAScope(team:team,codeHash:unique,uid:getuid()),
+              let scope=try? AxisProviderSigningQAScope(bundle:bundle,team:team,codeHash:unique,uid:getuid()),
               let n=dict[kSecCodeInfoFlags as String] as? NSNumber,
               CFGetTypeID(n)==CFNumberGetTypeID(),!CFNumberIsFloatType(n),
               let plist=dict[kSecCodeInfoPList as String] as? [String:Any],
               plist["CFBundleIdentifier"] as? String==bundle,flag(plist[feature])==true,
-              plist[teamKey] as? String==team,Bundle.main.object(forInfoDictionaryKey:teamKey) as? String==team
+              plist[teamKey] as? String==team,Bundle.main.object(forInfoDictionaryKey:teamKey) as? String==team,
+              plist[revisionKey] as? String==preparedRevision
         else{return nil}
         let flags=SecCodeSignatureFlags(rawValue:n.uint32Value)
         guard flags.contains(.runtime),!flags.contains(.adhoc) else{return nil}
@@ -87,12 +96,13 @@ private struct AxisSigningQASystemItems:AxisProviderSigningQAItems{
     static func main(){
         // No arbitrary argv, env, profile or group choice. No app UI,
         // marker or SecItem call unless self metadata exact QA gate passes.
-        guard CommandLine.arguments.count==1,let scope=AxisSigningQACandidatePreflight.selfScope() else{return}
+        guard CommandLine.arguments.count==1,let scope=AxisSigningQACandidatePreflight.selfScope(),
+              let bundle=Bundle.main.bundleIdentifier else{return}
         let app=NSApplication.shared;app.setActivationPolicy(.regular);app.activate(ignoringOtherApps:true)
         // Diagnostic only: fixed vocabulary is useful even if a modal
         // cannot be observed. It conveys no authority, identity or secrets.
         // No log before exact self preflight and no operation based on logs.
-        let logger=Logger(subsystem:"com.axis.local.providerSigningQA",category:"observation")
+        let logger=Logger(subsystem:bundle,category:"observation")
         func observe(_ receipt:AxisProviderSigningQAReceipt){
             logger.notice("\(receipt.text,privacy:.public)")
         }
@@ -103,10 +113,13 @@ private struct AxisSigningQASystemItems:AxisProviderSigningQAItems{
         }
         // Only distinct QA sandbox's fixed native Application Support leaf.
         guard let support=FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask).first else{show(.unavailable);return}
-        let directory=support.appendingPathComponent("Axis-Provider-Signing-QA-v1",isDirectory:true)
+        guard support.path.hasSuffix("/Library/Containers/"+bundle+"/Data/Library/Application Support") else{show(.unavailable);return}
+        let directory=support.appendingPathComponent("Axis-Provider-Signing-QA-v1-"+bundle,isDirectory:true)
         func canonicalDirectory()->String?{
             guard let p=Darwin.realpath(support.path,nil) else{return nil};defer{free(p)}
-            return String(cString:p)+"/"+directory.lastPathComponent
+            let physical=String(cString:p)
+            guard physical.hasSuffix("/Library/Containers/"+bundle+"/Data/Library/Application Support") else{return nil}
+            return physical+"/"+directory.lastPathComponent
         }
         func ask(_ action:AxisProviderSigningQAAction)->Bool{
             observe(.awaitingConsent(action))
