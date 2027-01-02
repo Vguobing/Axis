@@ -36,4 +36,14 @@ static inline bool axis_observe_available_memory(uint64_t *total,uint64_t *avail
     // wired, or purgeable separately. Model policy still reserves 2 GiB OS.
     return axis_memory_from_pages(ram,page,vm.free_count,vm.inactive_count,total,available);
 }
+// TASK_VM_INFO may report success with an older/shorter structure. Only a
+// reply that actually includes phys_footprint can serve as resource evidence.
+// A zero (unreported/impossible for a live task) or oversized reply is unknown,
+// not evidence that inference is safely under its unchanged memory budget.
+static inline bool axis_task_footprint_within_limit(uint64_t limit){
+    task_vm_info_data_t vm={0};mach_msg_type_number_t count=TASK_VM_INFO_COUNT;
+    const size_t min_count=(offsetof(task_vm_info_data_t,phys_footprint)+sizeof(vm.phys_footprint)+sizeof(natural_t)-1)/sizeof(natural_t);
+    return limit>0&&task_info(mach_task_self(),TASK_VM_INFO,(task_info_t)&vm,&count)==KERN_SUCCESS&&
+      count>=min_count&&count<=TASK_VM_INFO_COUNT&&vm.phys_footprint>0&&vm.phys_footprint<=limit;
+}
 #endif

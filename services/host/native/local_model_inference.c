@@ -51,9 +51,7 @@ bool axis_hash_model_fd(int fd,const struct stat *expected){
 // This is not a hard macOS allocation ceiling; preflight remains mandatory.
 static bool memory_safe_during_run(void){
     uint64_t ram=0,available=0;if(!axis_available_memory(&ram,&available)||available<AXIS_OS_RESERVE)return false;
-    task_vm_info_data_t vm={0};mach_msg_type_number_t count=TASK_VM_INFO_COUNT;
-    if(task_info(mach_task_self(),TASK_VM_INFO,(task_info_t)&vm,&count)!=KERN_SUCCESS)return false;
-    return vm.phys_footprint<=AXIS_MODEL_BYTES+AXIS_MODEL_WORKSPACE;
+    return axis_task_footprint_within_limit(AXIS_MODEL_BYTES+AXIS_MODEL_WORKSPACE);
 }
 static bool progress(float p,void *ctx){(void)p;bool (*guard)(void)=ctx;return guard&&guard()&&memory_safe_during_run();}
 static bool abort_decode(void *ctx){bool (*guard)(void)=ctx;return !guard||!guard()||!memory_safe_during_run();}

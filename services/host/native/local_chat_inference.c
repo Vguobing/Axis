@@ -3,6 +3,7 @@
 // without changing legacy fixed42 QA, template, results, or runtime behavior.
 #include "local_chat_inference.h"
 #include "local_model_inference.h"
+#include "local_model_memory.h"
 #include "no_network_proxy_env.h"
 #include <CommonCrypto/CommonDigest.h>
 #include <CoreFoundation/CoreFoundation.h>
@@ -59,8 +60,7 @@ static bool hard_budget(void){
 }
 static bool memory_safe(void){
     uint64_t ram=0,available=0;if(!axis_available_memory(&ram,&available)||available<AXIS_OS_RESERVE)return false;
-    task_vm_info_data_t vm={0};mach_msg_type_number_t count=TASK_VM_INFO_COUNT;
-    return task_info(mach_task_self(),TASK_VM_INFO,(task_info_t)&vm,&count)==KERN_SUCCESS&&vm.phys_footprint<=AXIS_MODEL_BYTES+AXIS_MODEL_WORKSPACE;
+    return axis_task_footprint_within_limit(AXIS_MODEL_BYTES+AXIS_MODEL_WORKSPACE);
 }
 static bool current(struct run_guard *g){return g&&g->authority&&g->authority(g->context)&&hard_budget()&&current_fd(g)&&axis_proxy_environment_empty();}
 static bool progress(float p,void *ctx){(void)p;return current(ctx)&&memory_safe();}
