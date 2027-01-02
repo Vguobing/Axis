@@ -74,6 +74,51 @@ struct AxisCredentialScopeTest {
     let bookmark = storeDir.appendingPathComponent("local-admin.bookmark")
     let fileMode = try fm.attributesOfItem(atPath: bookmark.path)[.posixPermissions] as? NSNumber
     try check(fileMode?.intValue == 0o600)
+    // Legacy bookmarks cannot authorize automatic entry; an independently
+    // verified runtime/journal must bind the exact same capability first.
+    try check(store.automaticScope() == nil)
+    try check(try store.restoreAutomatic(expected: file) == nil)
+    // Same fixed synthetic HMAC as services/host/lifecycle.mjs/runtimeIdentity.
+    try check(AxisCredentialBookmarkStore.runtimeIdentity(token) == "e53dcb95fcccb1ce603d26d7bf3712e936015943acab707c276d5cd91b3516f0")
+    let digest = AxisCredentialBookmarkStore.digest(syntheticInvalidBookmark)
+    let scopedKey = AxisCredentialBookmarkStore.automaticScopeKey(token, bookmark: digest)
+    let savedScope = AxisCredentialBookmarkStore.AutomaticScope.bound(
+      bookmark: digest, runtime: AxisCredentialBookmarkStore.runtimeIdentity(token),
+      journal: String(repeating: "b", count: 64), key: scopedKey)
+    try check(savedScope.authentic(scopedKey))
+    try check(!savedScope.authentic(AxisCredentialBookmarkStore.automaticScopeKey(String(repeating: "B", count: 43), bookmark: digest)))
+    let tampered = AxisCredentialBookmarkStore.AutomaticScope.parse(Data(String(data: savedScope.encoded, encoding: .utf8)!.replacingOccurrences(of: savedScope.journal, with: String(repeating: "c", count: 64)).utf8))
+    try check(tampered != nil && !tampered!.authentic(scopedKey))
+    try store.bindAutomaticScope(savedScope)
+    let scopeFile = storeDir.appendingPathComponent("local-admin-auto-entry-v1")
+    try check((try fm.attributesOfItem(atPath: scopeFile.path)[.posixPermissions] as? NSNumber)?.intValue == 0o600)
+    try check(!String(data: try Data(contentsOf: scopeFile), encoding: .utf8)!.contains(token))
+    try check(AxisCredentialBookmarkStore(directory: storeDir).automaticScope() == savedScope)
+    let changedScope = AxisCredentialBookmarkStore.AutomaticScope.bound(bookmark: savedScope.bookmark,
+      runtime: savedScope.runtime, journal: String(repeating: "c", count: 64), key: scopedKey)
+    var refused = false
+    do { try store.bindAutomaticScope(changedScope) } catch { refused = true }
+    try check(refused && store.automaticScope() == savedScope)
+    try fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: scopeFile.path)
+    try check(store.automaticScope() == nil)
+    try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: scopeFile.path)
+    try Data([7,8,9]).write(to: bookmark)
+    try check(store.automaticScope() == nil)
+    var staleRefused = false
+    do {
+      try store.bindAutomaticScope(.bound(bookmark: AxisCredentialBookmarkStore.digest(Data([7,8,9])), runtime: savedScope.runtime, journal: savedScope.journal, key: scopedKey))
+    } catch { staleRefused = true }
+    try check(staleRefused)
+    try Data(syntheticInvalidBookmark).write(to: bookmark)
+    try check(store.automaticScope() == savedScope)
+    // New explicit authorization, even to identical bookmark bytes, invalidates
+    // the original automatic scope before replacing the capability.
+    try store.save(syntheticInvalidBookmark)
+    try check(store.automaticScope() == nil && !fm.fileExists(atPath: scopeFile.path))
+    try store.bindAutomaticScope(savedScope)
+    do { _ = try store.restoreAutomatic(expected: file); throw AxisCredentialFileError.unsafe }
+    catch let failure as AxisBookmarkFailure { try check(failure == .resolve || failure == .stale) }
+    print("Automatic scope persists only for exact bookmark/identity, replacement clears scope: PASS")
     do {
       _ = try store.restore(expected: file)
       throw AxisCredentialFileError.unsafe
@@ -82,6 +127,7 @@ struct AxisCredentialScopeTest {
       try check(store.hasBookmark)
     }
     try check(store.forget())
+    try check(!fm.fileExists(atPath: scopeFile.path))
     try check(try store.restore(expected: file) == nil)
     try store.save(syntheticInvalidBookmark)
     try fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: bookmark.path)

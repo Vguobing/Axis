@@ -280,6 +280,9 @@ class _AxisHomeState extends State<AxisHome> {
   static const localHostChannel = MethodChannel('axis/local-host');
   static const credentialChannel = MethodChannel('axis/credential');
   bool rememberedCredential = false;
+  late bool automaticEntryChecking = automaticEntryEligible;
+  int automaticEntryGeneration = 0;
+  AxisApi? automaticEntryTarget;
   String credentialNotice = '';
   int credentialStatusGeneration = 0;
   bool recoverySupported = false, historySupported = false;
@@ -752,6 +755,211 @@ class _AxisHomeState extends State<AxisHome> {
       widget.credentialProvider == null &&
       widget.requireManagedHostProof;
 
+  static const automaticEndpoint = 'http://127.0.0.1:8788';
+  bool get automaticEntryEligible =>
+      nativeRemember &&
+      widget.integratedMacChrome &&
+      widget.autoLaunchLocalHost &&
+      !widget.allowLocalWorkbenchCandidate &&
+      widget.initialAddress == automaticEndpoint;
+
+  Json automaticCredentialOptions() => {
+    'pairing': false,
+    'managed': true,
+    'english': widget.english,
+    'endpoint': automaticEndpoint,
+  };
+
+  bool validScopeHex(Object? v) =>
+      v is String && v.length == 64 && RegExp(r'^[0-9a-f]{64}$').hasMatch(v);
+
+  // A single bounded startup attempt. Only pre-credential health probes may
+  // retry while the just-requested helper starts. No prompt, pairing, token
+  // transmission before exact proof, or replay of business operations.
+  Future<void> attemptAutomaticEntry() async {
+    if (!automaticEntryChecking || !automaticEntryEligible) return;
+    final generation = automaticEntryGeneration;
+    AxisApi? target;
+    bool current() =>
+        mounted &&
+        automaticEntryChecking &&
+        generation == automaticEntryGeneration &&
+        automaticEntryEligible &&
+        address.text == automaticEndpoint &&
+        !pairing &&
+        api == null;
+    try {
+      await launchLocalHost().timeout(const Duration(seconds: 3));
+      if (!current() || localHostState != 'requested') return;
+      final options = automaticCredentialOptions();
+      if (await credentialChannel
+                  .invokeMethod<bool>('automaticEntryStatus', options)
+                  .timeout(const Duration(seconds: 2)) !=
+              true ||
+          !current()) {
+        return;
+      }
+      target = widget.apiFactory(automaticEndpoint);
+      if (target.base.toString() != automaticEndpoint) {
+        throw const FormatException('Automatic endpoint mismatch');
+      }
+      automaticEntryTarget = target;
+      Json? health;
+      for (var attempt = 0; attempt < 4 && current(); attempt++) {
+        try {
+          health = await target.health().timeout(const Duration(seconds: 2));
+          break;
+        } on TimeoutException {
+          rethrow; // do not overlap a still-outstanding health probe
+        } catch (_) {
+          if (attempt < 3 && current()) {
+            await Future<void>.delayed(const Duration(milliseconds: 350));
+          }
+        }
+      }
+      if (!current()) return;
+      final capabilities = health?['capabilities'];
+      if (health?['protocol'] != 1 ||
+          health?['mode'] != 'local-demo-marker' ||
+          capabilities is! List ||
+          !capabilities.contains('host-proof-v1') ||
+          !capabilities.contains('journal-proof-v1')) {
+        throw const FormatException('Automatic host proof unavailable');
+      }
+      final restored = await credentialChannel
+          .invokeMapMethod<String, dynamic>('restoreAutomatic', options)
+          .timeout(const Duration(seconds: 3));
+      if (!current()) return;
+      final input = restored?['token'];
+      final runtime = restored?['runtimeId'];
+      final journal = restored?['journalId'];
+      if (restored?.length != 3 ||
+          input is! String ||
+          input.length != 43 ||
+          !RegExp(r'^[A-Za-z0-9_-]{43}$').hasMatch(input) ||
+          !validScopeHex(runtime) ||
+          !validScopeHex(journal)) {
+        throw const FormatException('Automatic authorization unavailable');
+      }
+      await target
+          .verifyAdminHost(input, health!)
+          .timeout(const Duration(seconds: 4));
+      if (!current()) return;
+      if (target.verifiedRuntimeId != runtime ||
+          target.verifiedJournalId != journal) {
+        throw const AxisApiError(
+          409,
+          'journal_mismatch',
+          'Automatic scope changed.',
+        );
+      }
+      target.setToken(input);
+      // Exact proof happened before bearer; AxisApi re-proves each request.
+      // Do not publish a partially restored workbench or a wrong actor.
+      final next = await target
+          .stateFor(null)
+          .timeout(const Duration(seconds: 5));
+      if (!current()) return;
+      if (next['device']?['id'] != 'host-admin' ||
+          next['device']?['role'] != 'admin' ||
+          next['workbench'] is! Json) {
+        throw const FormatException('Unexpected automatic workbench scope');
+      }
+      final nextDevices = (await target.devices().timeout(
+        const Duration(seconds: 5),
+      ))['devices'];
+      if (!current()) return;
+      if (nextDevices is! List ||
+          target.verifiedRuntimeId != runtime ||
+          target.verifiedJournalId != journal) {
+        throw const FormatException('Automatic scope changed');
+      }
+      final checkedDevices = nextDevices.cast<Json>().toList(growable: false);
+      busy = true;
+      api = target;
+      automaticEntryTarget = null;
+      recoverySupported = capabilities.contains('request-recovery-v1');
+      historySupported = capabilities.contains('history-v1');
+      selectedSessionId = null;
+      pending.clear();
+      credentialStatusGeneration++; // reject late initial status reply
+      rememberedCredential = true;
+      automaticEntryChecking = false;
+      applySnapshot(next, nextDevices: checkedDevices);
+      try {
+        await loadAndReconcileOutbox(target);
+      } finally {
+        if (mounted && api == target) setState(() => busy = false);
+      }
+    } catch (e) {
+      final failedPublished = mounted && target != null && api == target;
+      if (failedPublished) {
+        disconnect();
+        setState(() => busy = false);
+      }
+      if (failedPublished || current()) {
+        setState(
+          () => credentialNotice =
+              e is AxisApiError && e.code == 'journal_mismatch'
+              ? tr(
+                  '原本机日志身份已变化。已停止自动连接；请核实原主机或重新授权。',
+                  'The original journal changed. Automatic entry stopped; verify the original host or authorize again.',
+                )
+              : tr(
+                  '未能自动核验本地主机，请手动连接或重新授权。',
+                  'Could not verify the local host automatically. Connect manually or authorize again.',
+                ),
+        );
+      }
+    } finally {
+      if (target != null && api != target) target.close();
+      if (identical(automaticEntryTarget, target)) automaticEntryTarget = null;
+      if (mounted &&
+          generation == automaticEntryGeneration &&
+          automaticEntryChecking) {
+        setState(() => automaticEntryChecking = false);
+      }
+    }
+  }
+
+  void cancelAutomaticEntry() {
+    if (!automaticEntryChecking) return;
+    automaticEntryGeneration++;
+    automaticEntryTarget?.close();
+    automaticEntryTarget = null;
+    setState(() => automaticEntryChecking = false);
+  }
+
+  Widget automaticEntryPanel() => Center(
+    child: Padding(
+      padding: const EdgeInsets.all(24),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Image.asset(
+            'assets/axis_mark.png',
+            width: 56,
+            height: 56,
+            excludeFromSemantics: true,
+          ),
+          const SizedBox(height: 20),
+          const SizedBox(
+            width: 24,
+            height: 24,
+            child: CircularProgressIndicator(strokeWidth: 2),
+          ),
+          const SizedBox(height: 16),
+          Text(tr('正在安全打开工作台…', 'Opening workspace securely…')),
+          const SizedBox(height: 8),
+          TextButton(
+            onPressed: cancelAutomaticEntry,
+            child: Text(tr('取消自动连接', 'Cancel automatic connection')),
+          ),
+        ],
+      ),
+    ),
+  );
+
   Future<void> updateRememberedStatus() async {
     if (!nativeRemember) return;
     final generation = ++credentialStatusGeneration;
@@ -807,7 +1015,11 @@ class _AxisHomeState extends State<AxisHome> {
     _ => tr('本机文件授权未完成。', 'Local file authorization did not complete.'),
   };
 
-  void presentCredentialOutcome(Json? status, bool committed) {
+  void presentCredentialOutcome(
+    Json? status,
+    bool committed, {
+    bool autoEntryReady = false,
+  }) {
     if (!mounted) return;
     final state = status?['state'];
     setState(() {
@@ -820,10 +1032,15 @@ class _AxisHomeState extends State<AxisHome> {
           'Connected; previous authorization could not be restored. Choose and remember again next time.',
         );
       } else if (rememberedCredential && (state == 'saved' || state == null)) {
-        credentialNotice = tr(
-          '✓ 已记住本机令牌文件授权；下次只需点击连接。',
-          '✓ Local token file authorization remembered. Next time, just click Connect.',
-        );
+        credentialNotice = autoEntryReady
+            ? tr(
+                '✓ 已记住本机令牌文件授权；下次启动将安全核验后直接进入。',
+                '✓ Local file authorization remembered. Next startup verifies the host automatically.',
+              )
+            : tr(
+                '✓ 已记住本机令牌文件授权；下次仍可手动连接。',
+                '✓ Local token file authorization remembered. Manual connection remains available.',
+              );
       } else if (state == 'not_requested' || !rememberedCredential) {
         credentialNotice = tr(
           '本次为单次连接，未记住文件。下次可明确选择「选择并记住文件」。',
@@ -903,7 +1120,7 @@ class _AxisHomeState extends State<AxisHome> {
   String get hostLaunchHint => switch (localHostState) {
     'requesting' => tr('正在请求启动本地主机…', 'Requesting local host startup…'),
     'requested' => tr(
-      '已请求启动本地主机。连接时将先核验其身份；不会自动发送令牌。',
+      '已请求启动本地主机。连接时将先核验其身份。',
       'Local host startup requested. The identity will be checked before sending credentials.',
     ),
     'launch_failed' || 'invalid_helper' => tr(
@@ -922,6 +1139,7 @@ class _AxisHomeState extends State<AxisHome> {
         ModalRoute.of(context)?.isCurrent != true) {
       return;
     }
+    cancelAutomaticEntry();
     preferencesOpen = true;
     _publishCandidateModelSettings();
     try {
@@ -1043,7 +1261,13 @@ class _AxisHomeState extends State<AxisHome> {
         widget.useNativeCredential &&
         Platform.isMacOS) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) unawaited(launchLocalHost());
+        if (mounted) {
+          unawaited(
+            automaticEntryChecking
+                ? attemptAutomaticEntry()
+                : launchLocalHost(),
+          );
+        }
       });
     }
     timer = Timer.periodic(const Duration(seconds: 2), (_) {
@@ -1063,6 +1287,12 @@ class _AxisHomeState extends State<AxisHome> {
   @override
   void didUpdateWidget(covariant AxisHome oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (automaticEntryChecking &&
+        (!automaticEntryEligible ||
+            oldWidget.initialAddress != widget.initialAddress ||
+            !identical(oldWidget.apiFactory, widget.apiFactory))) {
+      cancelAutomaticEntry();
+    }
     if (oldWidget.integratedMacChrome != widget.integratedMacChrome ||
         oldWidget.requireManagedHostProof != widget.requireManagedHostProof ||
         !identical(
@@ -1077,6 +1307,8 @@ class _AxisHomeState extends State<AxisHome> {
   @override
   void dispose() {
     timer?.cancel();
+    automaticEntryGeneration++;
+    automaticEntryTarget?.close();
     localModels.dispose();
     candidateModelSettings.dispose();
     workspaceSettings.dispose();
@@ -1357,7 +1589,7 @@ class _AxisHomeState extends State<AxisHome> {
     }
   });
   Future<void> connect() async {
-    if (busy || api != null) return;
+    if (busy || api != null || automaticEntryChecking) return;
     final endpoint = address.text, deviceName = name.text;
     final usePairing = pairing;
     // Keep the connection input semantics stable on macOS; move focus
@@ -1477,18 +1709,52 @@ class _AxisHomeState extends State<AxisHome> {
         pending.clear();
         await sync(target);
         await loadAndReconcileOutbox(target);
+        if (!mounted || api != target || !fresh) return;
         if (nativeRemember && !usePairing) {
           // Persistence is optional and cannot turn a successful login into a
           // failure. Commit only after authenticated state has been obtained.
           try {
+            final autoScope =
+                automaticEntryEligible &&
+                    endpoint == automaticEndpoint &&
+                    !localCandidate &&
+                    snapshot?['device']?['id'] == 'host-admin' &&
+                    admin &&
+                    fresh &&
+                    validScopeHex(target.verifiedRuntimeId) &&
+                    validScopeHex(target.verifiedJournalId)
+                ? {
+                    ...automaticCredentialOptions(),
+                    'runtimeId': target.verifiedRuntimeId,
+                    'journalId': target.verifiedJournalId,
+                  }
+                : null;
             nativeCommit =
                 await credentialChannel.invokeMethod<bool>(
                   'commitRemembered',
+                  autoScope,
                 ) ==
                 true;
             await updateRememberedStatus();
             final status = await credentialAuthorizationStatus();
-            presentCredentialOutcome(status, nativeCommit);
+            bool autoEntryReady = false;
+            if (nativeCommit && autoScope != null) {
+              try {
+                autoEntryReady =
+                    await credentialChannel.invokeMethod<bool>(
+                      'automaticEntryMatches',
+                      autoScope,
+                    ) ==
+                    true;
+              } catch (_) {
+                /* Older native bridge: remain manual. */
+              }
+            }
+            presentCredentialOutcome(
+              status,
+              nativeCommit,
+              autoEntryReady: autoEntryReady,
+            );
           } on MissingPluginException {
             /* legacy native build */
           } catch (_) {
@@ -2431,14 +2697,24 @@ class _AxisHomeState extends State<AxisHome> {
                   Expanded(
                     child: Text(
                       rememberedCredential
-                          ? tr(
-                              '已找到本机文件授权，点击连接后会再次核验。',
-                              'Remembered file authorization found; Connect verifies it before use.',
-                            )
-                          : tr(
-                              '第一次连接时，可选择并记住本机令牌文件。令牌原文不保存。',
-                              'On first connection, you can choose and remember the local token file. Token text is not stored.',
-                            ),
+                          ? (automaticEntryEligible
+                                ? tr(
+                                    '已找到本机文件授权。本次连接核验并成功绑定原主机后，下次启动可自动进入；可随时取消记住。',
+                                    'Remembered authorization found. Connect verifies and binds the original host; later startups can enter automatically. You may forget it at any time.',
+                                  )
+                                : tr(
+                                    '已找到本机文件授权，点击连接后会再次核验。',
+                                    'Remembered file authorization found; Connect verifies it before use.',
+                                  ))
+                          : (automaticEntryEligible
+                                ? tr(
+                                    '首次连接可选择并记住本机授权，供以后核验后自动进入。令牌原文不保存。',
+                                    'On first connection, you may remember local access for future verified automatic entry. Token text is not stored.',
+                                  )
+                                : tr(
+                                    '第一次连接时，可选择并记住本机令牌文件。令牌原文不保存。',
+                                    'On first connection, you can choose and remember the local token file. Token text is not stored.',
+                                  )),
                       style: theme.textTheme.bodySmall,
                     ),
                   ),
@@ -2939,7 +3215,9 @@ class _AxisHomeState extends State<AxisHome> {
                 ],
               ),
         body: SafeArea(
-          child: snapshot == null
+          child: automaticEntryChecking && snapshot == null
+              ? automaticEntryPanel()
+              : snapshot == null
               ? LayoutBuilder(
                   builder: (ctx, c) => SingleChildScrollView(
                     padding: const EdgeInsets.all(24),

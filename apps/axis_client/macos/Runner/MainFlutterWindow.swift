@@ -1,5 +1,6 @@
 import Cocoa
 import CoreImage
+import CryptoKit
 import Darwin
 #if !AXIS_CREDENTIAL_TEST
 import FlutterMacOS
@@ -75,6 +76,49 @@ enum AxisCredentialFileChoice: Equatable {
 struct AxisCredentialBookmarkStore {
   private let directory: URL
   private var bookmarkURL: URL { directory.appendingPathComponent("local-admin.bookmark") }
+  private var automaticScopeURL: URL { directory.appendingPathComponent("local-admin-auto-entry-v1") }
+  static func digest(_ data: Data) -> String {
+    SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+  }
+  static func runtimeIdentity(_ token: String) -> String {
+    HMAC<SHA256>.authenticationCode(for: Data("axis/runtime-identity/v1".utf8),
+      using: SymmetricKey(data: Data(token.utf8))).map { String(format: "%02x", $0) }.joined()
+  }
+  static func automaticScopeKey(_ token: String, bookmark: String) -> SymmetricKey {
+    // Ephemeral derivation from the exact authorized token, never persisted.
+    SymmetricKey(data: Data(HMAC<SHA256>.authenticationCode(
+      for: Data("axis/automatic-entry-key/v1\n\(bookmark)".utf8),
+      using: SymmetricKey(data: Data(token.utf8)))))
+  }
+  struct AutomaticScope: Equatable {
+    let bookmark: String, runtime: String, journal: String, seal: String
+    static func hex(_ s: String) -> Bool {
+      s.utf8.count == 64 && s.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+    }
+    var valid: Bool { Self.hex(bookmark) && Self.hex(runtime) && Self.hex(journal) && Self.hex(seal) }
+    private static func transcript(_ bookmark: String, _ runtime: String, _ journal: String) -> Data {
+      Data("axis/automatic-entry-scope/v1\nhttp://127.0.0.1:8788\n\(bookmark)\n\(runtime)\n\(journal)".utf8)
+    }
+    static func bound(bookmark: String, runtime: String, journal: String, key: SymmetricKey) -> Self {
+      let seal = HMAC<SHA256>.authenticationCode(for: transcript(bookmark, runtime, journal), using: key)
+        .map { String(format: "%02x", $0) }.joined()
+      return Self(bookmark: bookmark, runtime: runtime, journal: journal, seal: seal)
+    }
+    func authentic(_ key: SymmetricKey) -> Bool {
+      guard valid else { return false }
+      let expected = Self.bound(bookmark: bookmark, runtime: runtime, journal: journal, key: key).seal
+      // Equal-length fixed hex, constant-time content comparison.
+      return zip(seal.utf8, expected.utf8).reduce(UInt8(0)) { $0 | ($1.0 ^ $1.1) } == 0
+    }
+    var encoded: Data { Data("1\n\(bookmark)\n\(runtime)\n\(journal)\n\(seal)\n".utf8) }
+    static func parse(_ data: Data) -> Self? {
+      guard let text = String(data: data, encoding: .utf8) else { return nil }
+      let fields = text.components(separatedBy: "\n")
+      guard fields.count == 6, fields[0] == "1", fields[5].isEmpty else { return nil }
+      let value = Self(bookmark: fields[1], runtime: fields[2], journal: fields[3], seal: fields[4])
+      return value.valid ? value : nil
+    }
+  }
   private static let maxBookmarkSize = 64 * 1024
 
   init(directory: URL? = nil) {
@@ -198,12 +242,19 @@ struct AxisCredentialBookmarkStore {
   func save(_ bookmark: Data) throws {
     guard !bookmark.isEmpty, bookmark.count <= Self.maxBookmarkSize else { throw AxisCredentialFileError.unsafe }
     try checkDirectory(create: true)
+    // Replacing even byte-identical bookmark access must never inherit an
+    // earlier automatic connection scope. Explicit proof will bind it anew.
+    guard clearAutomaticScope() else { throw AxisCredentialFileError.unsafe }
+    try writePrivate(bookmark, to: bookmarkURL, maxSize: Self.maxBookmarkSize)
+  }
+
+  private func writePrivate(_ bookmark: Data, to destination: URL, maxSize: Int) throws {
     // Never write through a link or overwrite an unrelated/special file.
     // Stage the capability with mode 0600 from creation, then atomically
     // replace a capability previously written by this app.
     var info = stat()
-    if Darwin.lstat(bookmarkURL.path, &info) == 0 {
-      _ = try Self.readPrivateFile(bookmarkURL, maxSize: Self.maxBookmarkSize)
+    if Darwin.lstat(destination.path, &info) == 0 {
+      _ = try Self.readPrivateFile(destination, maxSize: maxSize)
     } else if errno != ENOENT { throw AxisCredentialFileError.unsafe }
     let staged = directory.appendingPathComponent(".stage-" + UUID().uuidString)
     let fd = Darwin.open(staged.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
@@ -222,8 +273,8 @@ struct AxisCredentialBookmarkStore {
       offset += wrote
     }
     guard Darwin.fsync(fd) == 0,
-          try Self.readPrivateFile(staged, maxSize: Self.maxBookmarkSize) == bookmark,
-          Darwin.rename(staged.path, bookmarkURL.path) == 0 else { throw AxisCredentialFileError.unsafe }
+          try Self.readPrivateFile(staged, maxSize: maxSize) == bookmark,
+          Darwin.rename(staged.path, destination.path) == 0 else { throw AxisCredentialFileError.unsafe }
     let directoryFD = Darwin.open(directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
     guard directoryFD >= 0 else { throw AxisCredentialFileError.unsafe }
     defer { _ = Darwin.close(directoryFD) }
@@ -237,8 +288,9 @@ struct AxisCredentialBookmarkStore {
           (info.st_mode & 0o777) == 0o700, info.st_uid == geteuid() else { return false }
     // unlink only the single capability file, never the user token,
     // and never recursively remove a directory.
-    if Darwin.unlink(bookmarkURL.path) == 0 { return true }
-    return errno == ENOENT
+    let removed = Darwin.unlink(bookmarkURL.path) == 0 || errno == ENOENT
+    // Even if scope cleanup fails, absent bookmark cannot authorize entry.
+    return removed && clearAutomaticScope()
   }
 
   static func makeReadOnlyBookmark(_ chosen: URL) throws -> Data {
@@ -274,14 +326,61 @@ struct AxisCredentialBookmarkStore {
     _ = try scopedToken(data, expected: expected)
   }
 
-  func restore(expected: URL) throws -> String? {
+  private func bookmarkData() throws -> Data? {
     guard try bookmarkExists() else { return nil }
-    let data: Data
-    do { data = try Self.readPrivateFile(bookmarkURL, maxSize: Self.maxBookmarkSize) }
+    do { return try Self.readPrivateFile(bookmarkURL, maxSize: Self.maxBookmarkSize) }
     catch { throw AxisBookmarkFailure.storage }
+  }
+
+  func restoreWithDigest(expected: URL) throws -> (token: String, digest: String)? {
+    guard let data = try bookmarkData() else { return nil }
     // Never silently delete a failed bookmark: the explicit forget or
     // replacement action belongs to the person using Axis.
-    return try Self.scopedToken(data, expected: expected)
+    return (try Self.scopedToken(data, expected: expected), Self.digest(data))
+  }
+
+  func restore(expected: URL) throws -> String? { try restoreWithDigest(expected: expected)?.token }
+
+  private func clearAutomaticScope() -> Bool {
+    Darwin.unlink(automaticScopeURL.path) == 0 || errno == ENOENT
+  }
+
+  // Non-secret metadata ties a separately authenticated runtime and journal
+  // to the exact previously authorized bookmark bytes. Missing, damaged or
+  // legacy metadata cannot grant automatic entry. The domain-separated
+  // HMAC seal prevents a metadata-only writer from choosing another journal.
+  // Never store tokens or the derived signing key.
+  private func automaticScope(for data: Data) -> AutomaticScope? {
+    guard let raw = try? Self.readPrivateFile(automaticScopeURL, maxSize: 320),
+          let scope = AutomaticScope.parse(raw), scope.bookmark == Self.digest(data) else { return nil }
+    return scope
+  }
+  func automaticScope() -> AutomaticScope? {
+    guard let data = try? bookmarkData() else { return nil }
+    return automaticScope(for: data)
+  }
+  func bindAutomaticScope(_ scope: AutomaticScope) throws {
+    try checkDirectory(create: false)
+    guard scope.valid, let data = try bookmarkData(), Self.digest(data) == scope.bookmark else {
+      throw AxisCredentialFileError.unsafe
+    }
+    // A different previously bound journal/runtime needs explicit new file
+    // authorization (save() clears the binding); another click on a legacy
+    // manual Connect may not silently replace a durable authority.
+    var info = stat()
+    if Darwin.lstat(automaticScopeURL.path, &info) == 0 {
+      guard automaticScope(for: data) == scope else { throw AxisCredentialFileError.unsafe }
+    } else if errno != ENOENT { throw AxisCredentialFileError.unsafe }
+    try writePrivate(scope.encoded, to: automaticScopeURL, maxSize: 320)
+  }
+  func restoreAutomatic(expected: URL) throws -> (token: String, scope: AutomaticScope)? {
+    guard let data = try bookmarkData(), let scope = automaticScope(for: data) else { return nil }
+    let token = try Self.scopedToken(data, expected: expected)
+    guard Self.runtimeIdentity(token) == scope.runtime,
+          scope.authentic(Self.automaticScopeKey(token, bookmark: scope.bookmark)) else {
+      throw AxisBookmarkFailure.path
+    }
+    return (token, scope)
   }
 
 }
@@ -777,6 +876,8 @@ class MainFlutterWindow: NSWindow {
   private let rememberedCredential = AxisCredentialBookmarkStore()
   private var pendingBookmark: (data: Data, expected: URL)?
   private var pendingRememberRequested = false
+  private var pendingAutomaticScope: (digest: String, runtime: String, key: SymmetricKey)?
+  private var lastAutomaticBinding: AxisCredentialBookmarkStore.AutomaticScope?
   private var authorizationOutcome: (state: String, reason: String?)?
 
   private func authorizationStatus() -> [String: String] {
@@ -794,6 +895,29 @@ class MainFlutterWindow: NSWindow {
   private func discardPendingBookmark() {
     pendingBookmark = nil
     pendingRememberRequested = false
+    pendingAutomaticScope = nil
+  }
+
+  private func automaticEntryAllowed(_ args: [String: Any]) -> Bool {
+    Bundle.main.bundleIdentifier == "com.axis.local.axisClient" &&
+      (args["endpoint"] as? String == "http://127.0.0.1:8788" ||
+       args["endpoint"] as? String == "http://127.0.0.1:8788/") &&
+      managedTokenURL(arguments: args) != nil
+  }
+
+  private func bindAutomaticScope(_ args: [String: Any]) {
+    lastAutomaticBinding = nil
+    guard automaticEntryAllowed(args), let pending = pendingAutomaticScope,
+          let runtime = args["runtimeId"] as? String, runtime == pending.runtime,
+          let journal = args["journalId"] as? String else { return }
+    // A failure affects only the next automatic startup, not this successful
+    // explicit connection. Never rewrite or delete the authorized bookmark.
+    let scope = AxisCredentialBookmarkStore.AutomaticScope.bound(bookmark: pending.digest, runtime: runtime,
+      journal: journal, key: pending.key)
+    do {
+      try rememberedCredential.bindAutomaticScope(scope)
+      lastAutomaticBinding = scope
+    } catch { /* Stay manual next startup. */ }
   }
 
   /// The credential file and port are sourced only from the signed,
@@ -960,13 +1084,28 @@ class MainFlutterWindow: NSWindow {
           result(self.rememberedCredential.hasBookmark)
         case "authorizationStatus":
           result(self.authorizationStatus())
+        case "automaticEntryStatus":
+          result(self.automaticEntryAllowed(args) && self.rememberedCredential.automaticScope() != nil)
+        case "automaticEntryMatches":
+          guard self.automaticEntryAllowed(args), let scope = self.rememberedCredential.automaticScope() else { result(false); return }
+          result(scope == self.lastAutomaticBinding && scope.runtime == args["runtimeId"] as? String && scope.journal == args["journalId"] as? String)
+        case "restoreAutomatic":
+          guard self.automaticEntryAllowed(args), let expected = self.managedTokenURL(arguments: args) else { result(nil); return }
+          do {
+            guard let restored = try self.rememberedCredential.restoreAutomatic(expected: expected) else { result(nil); return }
+            result(["token": restored.token, "runtimeId": restored.scope.runtime, "journalId": restored.scope.journal])
+          } catch { result(nil) }
         case "restoreRemembered":
           self.discardPendingBookmark()
           guard let expected = self.managedTokenURL(arguments: args) else { result(nil); return }
           do {
-            let token = try self.rememberedCredential.restore(expected: expected)
-            self.authorizationOutcome = (token == nil ? "none" : "saved", nil)
-            result(token)
+            let restored = try self.rememberedCredential.restoreWithDigest(expected: expected)
+            if let restored = restored {
+              self.pendingAutomaticScope = (restored.digest, AxisCredentialBookmarkStore.runtimeIdentity(restored.token),
+                AxisCredentialBookmarkStore.automaticScopeKey(restored.token, bookmark: restored.digest))
+            }
+            self.authorizationOutcome = (restored == nil ? "none" : "saved", nil)
+            result(restored?.token)
           } catch {
             let failure = (error as? AxisBookmarkFailure) ?? .storage
             self.authorizationOutcome = ("restore_failed", failure.rawValue)
@@ -977,6 +1116,7 @@ class MainFlutterWindow: NSWindow {
           result(nil)
         case "forgetRemembered":
           self.discardPendingBookmark()
+          self.lastAutomaticBinding = nil
           let forgotten = self.rememberedCredential.forget()
           self.authorizationOutcome = forgotten ? ("none", nil) : ("restore_failed", AxisBookmarkFailure.storage.rawValue)
           result(forgotten)
@@ -984,6 +1124,8 @@ class MainFlutterWindow: NSWindow {
           // Called only after authenticated host proof and snapshot. If the
           // user chose once-only, preserve any prior restore diagnostic.
           guard self.pendingRememberRequested else {
+            defer { self.discardPendingBookmark() }
+            self.bindAutomaticScope(args)
             if self.authorizationOutcome?.state != "restore_failed",
                self.authorizationOutcome?.state != "save_failed",
                !self.rememberedCredential.hasBookmark {
@@ -1008,6 +1150,7 @@ class MainFlutterWindow: NSWindow {
           }
           do {
             try self.rememberedCredential.save(staged.data)
+            self.bindAutomaticScope(args)
             self.authorizationOutcome = ("saved", nil)
             result(true)
           } catch {
@@ -1127,8 +1270,8 @@ class MainFlutterWindow: NSWindow {
         : "仅用于本机天枢主机，不是 OpenAI API Key 或电脑密码。"
     } else {
       alert.informativeText = english
-        ? "Enter a local token, choose a file for this connection only, or explicitly remember a read-only authorization for future connections. Axis does not store token text."
-        : "可以输入本机令牌，选择文件仅用于本次连接，或者主动选择并记住只读访问授权，供以后连接使用。天枢不保存令牌文本。"
+        ? "Enter a local token, choose a file for this connection only, or explicitly remember a read-only authorization for future automatic connections to the same verified host and journal. Axis does not store token text."
+        : "可以输入本机令牌，选择文件仅用于本次连接，或者主动选择并记住只读访问授权，以后启动时核验并自动连接同一主机和日志。天枢不保存令牌文本。"
     }
     let entry = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 330, height: 28))
     entry.placeholderString = english ? "Credential" : "令牌 / 配对码"
@@ -1182,8 +1325,8 @@ class MainFlutterWindow: NSWindow {
     panel.showsHiddenFiles = true
     panel.message = requestedRemember
       ? (english
-          ? "Choose this installation’s admin-token file to remember read-only access for future connections. Axis does not store token text."
-          : "选择本安装的 admin-token 文件，授权天枢以后连接时只读访问此文件。天枢不保存令牌文本。")
+          ? "Choose this installation’s admin-token file to remember read-only access for future automatic connections to the same verified host and journal. Axis does not store token text."
+          : "选择本安装的 admin-token 文件，授权天枢以后启动时只读访问此文件、核验并自动连接同一主机和日志。天枢不保存令牌文本。")
       : (english
           ? "Choose this installation’s admin-token file for this connection only."
           : "选择本安装的 admin-token 文件，仅用于本次连接。")
@@ -1207,6 +1350,9 @@ class MainFlutterWindow: NSWindow {
           do {
             let bookmark = try AxisCredentialBookmarkStore.makeReadOnlyBookmark(chosen)
             self.pendingBookmark = (data: bookmark, expected: expected)
+            let digest = AxisCredentialBookmarkStore.digest(bookmark)
+            self.pendingAutomaticScope = (digest, AxisCredentialBookmarkStore.runtimeIdentity(token),
+              AxisCredentialBookmarkStore.automaticScopeKey(token, bookmark: digest))
           } catch {
             // Login still proceeds once; commit reports the bounded
             // creation failure after the host is authenticated.
