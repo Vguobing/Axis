@@ -432,16 +432,16 @@
     "THIRD_PARTY_NOTICES.md": "4890362367adf64b7fe1f8209aa99dc5fdf97c4d5b0f5f07eb6300ba2571fa3f",
     "apps/axis_client/assets/licenses/ORCA-MIT.txt": "ff1b611f80580d49f4b97e93a97b24eb050b0671b26b8afe16341fab699112f3",
     "apps/axis_client/pubspec.lock": "50681737de9d4c846a09746c5466390da56ccc6276aa7bb45b3e9341989b9285",
-    "apps/axis_client/pubspec.yaml": "6476b25714ffa1c2cf5ce249d38ea4371d5bc7cd30d73d626d8623358f6c370d",
+    "apps/axis_client/pubspec.yaml": "d18394425d12a0e2a09a815e6958c7d9342fd06e20b04da9909acca92932f0d8",
     "docs/RELEASE-COMPLIANCE-TODO.md": "591ca04876b9f6bc99392753db511d92273906ee4f479fe9089fd567f9c627bc",
     "docs/RELEASE-PROCESS.md": "d643e92934c43200b3c112f552ba17fc6e6d2a9703705c24dc14dab266a45d1c",
-    "services/host/package.json": "bf07a0a284157d017714b9bc45c404246105e3e7eb02b7b4d0a84b7105de3192"
+    "services/host/package.json": "eab2fe5a9db0d763086063507fc3d047617b9b0fbc29145b01dd5da50d99b833"
   },
   "node_host": {
     "declared_npm_dependencies": [],
     "node_engine_constraint": ">=24.0.0",
     "runtime_inclusion": "unverified",
-    "version": "0.0.133"
+    "version": "0.0.134"
   },
   "node_runtime_candidate_evidence": "docs/RELEASE-PROCESS.md",
   "notice_evidence": {
