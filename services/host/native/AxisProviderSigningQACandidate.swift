@@ -7,6 +7,7 @@ import CoreFoundation
 import Darwin
 import Security
 import LocalAuthentication
+import OSLog
 
 private enum AxisSigningQACandidatePreflight{
     private static let feature="AxisProviderSigningQAEnabled",teamKey="AxisProviderSigningQATeamID"
@@ -88,14 +89,27 @@ private struct AxisSigningQASystemItems:AxisProviderSigningQAItems{
         // marker or SecItem call unless self metadata exact QA gate passes.
         guard CommandLine.arguments.count==1,let scope=AxisSigningQACandidatePreflight.selfScope() else{return}
         let app=NSApplication.shared;app.setActivationPolicy(.regular);app.activate(ignoringOtherApps:true)
+        // Diagnostic only: fixed vocabulary is useful even if a modal
+        // cannot be observed. It conveys no authority, identity or secrets.
+        // No log before exact self preflight and no operation based on logs.
+        let logger=Logger(subsystem:"com.axis.local.providerSigningQA",category:"observation")
+        func observe(_ receipt:AxisProviderSigningQAReceipt){
+            logger.notice("\(receipt.text,privacy:.public)")
+        }
+        func show(_ receipt:AxisProviderSigningQAReceipt){
+            observe(receipt)
+            let alert=NSAlert();alert.messageText="Axis 签名 QA · 结果"
+            alert.informativeText=receipt.text;alert.addButton(withTitle:"关闭");_ = alert.runModal()
+        }
         // Only distinct QA sandbox's fixed native Application Support leaf.
-        guard let support=FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask).first else{return}
+        guard let support=FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask).first else{show(.unavailable);return}
         let directory=support.appendingPathComponent("Axis-Provider-Signing-QA-v1",isDirectory:true)
         func canonicalDirectory()->String?{
             guard let p=Darwin.realpath(support.path,nil) else{return nil};defer{free(p)}
             return String(cString:p)+"/"+directory.lastPathComponent
         }
         func ask(_ action:AxisProviderSigningQAAction)->Bool{
+            observe(.awaitingConsent(action))
             let text:String
             switch action{
             case .add:text="创建一条随机测试数据（非密码），仅用于本隔离程序；之后退出并重新打开。"
@@ -108,36 +122,38 @@ private struct AxisSigningQASystemItems:AxisProviderSigningQAItems{
             alert.buttons[1].keyEquivalent=""
             return alert.runModal() == .alertSecondButtonReturn && app.isActive
         }
-        func show(_ verdict:AxisProviderSigningQAVerdict){
-            let alert=NSAlert();alert.messageText="Axis 签名 QA · 结果"
-            // Fixed verdict only; no group, credential, profile, marker or path.
-            alert.informativeText=verdict.rawValue;alert.addButton(withTitle:"关闭");_ = alert.runModal()
-        }
         let run=UUID().uuidString.lowercased()
         do{
             // No create fallback on an existing or damaged private marker.
             var existing=stat()
             let found=Darwin.lstat(directory.path,&existing)==0
-            if !found && errno != ENOENT{return}
+            if !found && errno != ENOENT{show(.unavailable);return}
             if found{
-                guard let path=canonicalDirectory() else{return}
+                guard let path=canonicalDirectory() else{show(.unavailable);return}
                 let store=try AxisProviderSigningQAMarkerStore(path:path,mode:.open,scope:scope)
                 let qa=try AxisProviderSigningQA(scope:scope,store:store,items:AxisSigningQASystemItems(),run:run)
-                guard let action=qa.action,action != .add,ask(action) else{return}
-                show(qa.perform(action,confirmed:true));return
+                switch qa.nextStep{
+                case .consent(let action) where action != .add:
+                    guard ask(action) else{show(.notConfirmed(action));return}
+                    show(.result(action,qa.perform(action,confirmed:true)))
+                case .storedTerminal(let terminal):
+                    show(.storedTerminal(terminal))
+                default:show(.unavailable)
+                }
+                return
             }
-            guard ask(.add) else{return}
+            guard ask(.add) else{show(.notConfirmed(.add));return}
             // Create the standard dedicated QA container support directory
             // only after explicit first-stage consent. No production path.
             _=try FileManager.default.url(for:.applicationSupportDirectory,in:.userDomainMask,appropriateFor:nil,create:true)
-            guard let path=canonicalDirectory(),app.isActive else{return}
+            guard let path=canonicalDirectory(),app.isActive else{show(.unavailable);return}
             let store=try AxisProviderSigningQAMarkerStore(path:path,mode:.create,scope:scope)
             let qa=try AxisProviderSigningQA(scope:scope,store:store,items:AxisSigningQASystemItems(),run:run)
             var rng=SystemRandomNumberGenerator()
             let data=Data((0..<32).map{_ in UInt8.random(in:0...255,using:&rng)})
-            guard app.isActive else{return}
-            show(qa.perform(.add,confirmed:true,syntheticData:data))
-        }catch{show(.unknown)}
+            guard app.isActive else{show(.unavailable);return}
+            show(.result(.add,qa.perform(.add,confirmed:true,syntheticData:data)))
+        }catch{show(.unavailable)}
     }
 }
 #endif

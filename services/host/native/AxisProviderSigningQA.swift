@@ -28,6 +28,33 @@ struct AxisProviderSigningQAScope:Equatable{
 enum AxisProviderSigningQAStage:String{case addClaimed,added,duplicate,readProved,deleteClaimed,deleteReported,cleaned}
 enum AxisProviderSigningQAAction:String{case add,readAfterRelaunch,delete,verifyAbsent}
 enum AxisProviderSigningQAVerdict:String{case denied,unknown,addReported,duplicate,readProved,deleteReported,cleaned}
+// Observation only: no marker identity, data, account, digest, OSStatus or
+// variable string is eligible for either the UI or unified log.
+enum AxisProviderSigningQATerminal:String{case duplicate,cleaned}
+enum AxisProviderSigningQANext:Equatable{
+    case consent(AxisProviderSigningQAAction),storedTerminal(AxisProviderSigningQATerminal),unavailable
+}
+enum AxisProviderSigningQAReceipt:Equatable{
+    case awaitingConsent(AxisProviderSigningQAAction),notConfirmed(AxisProviderSigningQAAction)
+    case result(AxisProviderSigningQAAction,AxisProviderSigningQAVerdict)
+    case storedTerminal(AxisProviderSigningQATerminal),unavailable
+    var text:String{
+        switch self{
+        case .awaitingConsent(let action):return "stage="+action.rawValue+" observation=awaitingConsent"
+        case .notConfirmed(let action):return "stage="+action.rawValue+" observation=notConfirmed"
+        case .result(let action,let verdict):
+            let compatible:Bool
+            switch (action,verdict){
+            case (_,.denied),(_,.unknown),(.add,.addReported),(.add,.duplicate),
+                 (.readAfterRelaunch,.readProved),(.delete,.deleteReported),(.verifyAbsent,.cleaned):compatible=true
+            default:compatible=false
+            }
+            return "stage="+action.rawValue+" verdict="+(compatible ? verdict.rawValue:AxisProviderSigningQAVerdict.unknown.rawValue)
+        case .storedTerminal(let terminal):return "observation=storedTerminal stage="+terminal.rawValue
+        case .unavailable:return "observation=unavailable verdict=unknown"
+        }
+    }
+}
 struct AxisProviderSigningQAMarker:Equatable{
     let scopeIdentity:String,directoryIdentity:String,account:String,digest:String,addRun:String
     let stage:AxisProviderSigningQAStage
@@ -206,14 +233,23 @@ final class AxisProviderSigningQA{
         guard qaMatch(qaUUID,run),store.authoritativeScope==scope,store.current==nil || store.current?.scopeIdentity==scope.identity else{throw AxisProviderSigningQAError.denied}
         self.scope=scope;self.store=store;self.items=items;self.run=run
     }
-    var action:AxisProviderSigningQAAction?{
+    var nextStep:AxisProviderSigningQANext{
+        // A consumed process cannot advertise an action it must deny. A
+        // fresh process can observe a stored terminal stage, but must not
+        // present that observation as a new system Keychain result.
+        guard !used else{return .unavailable}
         switch store.current?.stage{
-        case nil:return .add
-        case .addClaimed,.added:return store.current?.addRun==run ? nil:.readAfterRelaunch
-        case .readProved:return .delete
-        case .deleteClaimed,.deleteReported:return .verifyAbsent
-        case .duplicate,.cleaned:return nil
+        case nil:return .consent(.add)
+        case .addClaimed,.added:return store.current?.addRun==run ? .unavailable:.consent(.readAfterRelaunch)
+        case .readProved:return .consent(.delete)
+        case .deleteClaimed,.deleteReported:return .consent(.verifyAbsent)
+        case .duplicate:return .storedTerminal(.duplicate)
+        case .cleaned:return .storedTerminal(.cleaned)
         }
+    }
+    var action:AxisProviderSigningQAAction?{
+        guard case .consent(let action)=nextStep else{return nil}
+        return action
     }
     // One invocation per fresh process object. Actual AppKit approval is
     // obtained only in the separately macro-gated candidate. No durable

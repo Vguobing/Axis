@@ -58,6 +58,31 @@ private func stage(_ path:String,_ mode:AxisProviderSigningQAMarkerStore.Mode,_ 
 @main struct Test{
     static func main()throws{
         expect(bytes.count==32,"exact test bytes")
+        // A formatter must not accidentally label a nonmatching result as
+        // proof (e.g. a stored terminal/cleaned on the add operation).
+        expect(AxisProviderSigningQAReceipt.result(.add,.cleaned).text ==
+               "stage=add verdict=unknown","misattributed receipt must not claim proof")
+        expect(AxisProviderSigningQAReceipt.awaitingConsent(.delete).text ==
+               "stage=delete observation=awaitingConsent","fixed pending status")
+        expect(AxisProviderSigningQAReceipt.notConfirmed(.delete).text ==
+               "stage=delete observation=notConfirmed","fixed no-consent status")
+        expect(AxisProviderSigningQAReceipt.result(.readAfterRelaunch,.unknown).text ==
+               "stage=readAfterRelaunch verdict=unknown","unknown is explicit")
+        expect(AxisProviderSigningQAReceipt.storedTerminal(.cleaned).text ==
+               "observation=storedTerminal stage=cleaned","stored observation not fresh proof")
+        expect(AxisProviderSigningQAReceipt.unavailable.text ==
+               "observation=unavailable verdict=unknown","unavailable not success")
+        let actions:[AxisProviderSigningQAAction]=[.add,.readAfterRelaunch,.delete,.verifyAbsent]
+        let verdicts:[AxisProviderSigningQAVerdict]=[.denied,.unknown,.addReported,.duplicate,.readProved,.deleteReported,.cleaned]
+        let validProofs=["add/addReported","add/duplicate","readAfterRelaunch/readProved","delete/deleteReported","verifyAbsent/cleaned"]
+        for action in actions{
+            for verdict in verdicts{
+                let valid=verdict == .denied || verdict == .unknown || validProofs.contains(action.rawValue+"/"+verdict.rawValue)
+                expect(AxisProviderSigningQAReceipt.result(action,verdict).text ==
+                       "stage="+action.rawValue+" verdict="+(valid ? verdict.rawValue:"unknown"),"fixed action/verdict matrix")
+            }
+        }
+        print("PASS: fixed diagnostic receipt vocabulary, 28 action/verdict combinations and conservative attribution")
         let args=CommandLine.arguments
         if args.count==3,args[1]=="--crash-after-add-dispatch"{
             let fake=Fake()
@@ -86,25 +111,26 @@ private func stage(_ path:String,_ mode:AxisProviderSigningQAMarkerStore.Mode,_ 
         func path(_ leaf:String)->String{root+"/"+leaf}
         let live=path("live"),fake=Fake()
         try stage(live,.create,fake,r1){q,s in
-            expect(q.action == .add,"initial")
+            expect(q.action == .add&&q.nextStep == .consent(.add),"initial")
             expect(q.perform(.add,confirmed:false,syntheticData:bytes) == .denied,"no approval")
-            expect(fake.adds==0&&s.current==nil,"no add or marker")
+            expect(fake.adds==0&&s.current==nil&&q.nextStep == .consent(.add),"no add or marker")
             fake.afterAdd={expect(s.current?.stage == .addClaimed,"durable pre-add claim")}
             expect(q.perform(.add,confirmed:true,syntheticData:bytes) == .addReported,"add")
             fake.afterAdd=nil
             expect(q.perform(.add,confirmed:true,syntheticData:bytes) == .denied,"one shot")
-            expect(q.action==nil&&fake.adds==1,"same run no read")
+            expect(q.action==nil&&q.nextStep == .unavailable&&fake.adds==1,"same run no read")
             let marker=try Data(contentsOf:URL(fileURLWithPath:live+"/marker-v1"))
             expect(marker.range(of:bytes)==nil,"marker no dummy data")
             expectThrow("concurrent open must fail"){_=try AxisProviderSigningQAMarkerStore(path:live,mode:.open,scope:scope())}
         }
         try stage(live,.open,fake,r1){q,_ in
-            expect(q.action==nil&&q.perform(.readAfterRelaunch,confirmed:true) == .denied,"same run not relaunch")
+            expect(q.action==nil&&q.nextStep == .unavailable&&q.perform(.readAfterRelaunch,confirmed:true) == .denied,"same run not relaunch")
         }
         try stage(live,.open,fake,r2){q,s in
-            expect(q.action == .readAfterRelaunch,"after reopen")
+            expect(q.action == .readAfterRelaunch&&q.nextStep == .consent(.readAfterRelaunch),"after reopen")
             expect(q.perform(.readAfterRelaunch,confirmed:true) == .readProved,"read receipt")
             expect(s.current?.stage == .readProved,"read persisted")
+            expect(q.action==nil&&q.nextStep == .unavailable,"consumed QA stage must not advertise another action")
             expect(q.perform(.delete,confirmed:true) == .denied&&fake.deletes==0,"no second stage")
         }
         try stage(live,.open,fake,r3){q,s in
@@ -116,6 +142,12 @@ private func stage(_ path:String,_ mode:AxisProviderSigningQAMarkerStore.Mode,_ 
         try stage(live,.open,fake,r4){q,s in
             expect(q.perform(.verifyAbsent,confirmed:true) == .cleaned,"read not found")
             expect(s.current?.stage == .cleaned&&q.action==nil&&fake.deletes==1,"no second delete")
+        }
+        let terminalCounters=(fake.adds,fake.reads,fake.deletes)
+        try stage(live,.open,fake,r1){q,_ in
+            expect(q.nextStep == .storedTerminal(.cleaned)&&q.action==nil,"terminal cleaned observation")
+            expect(q.perform(.verifyAbsent,confirmed:true) == .denied,"terminal never re-read")
+            expect((fake.adds,fake.reads,fake.deletes)==terminalCounters,"terminal observation no item access")
         }
         print("PASS: exact fake add, different-run durable read, delete burn, terminal not-found and no other selector")
 
@@ -147,7 +179,10 @@ private func stage(_ path:String,_ mode:AxisProviderSigningQAMarkerStore.Mode,_ 
 
         let duplicate=path("duplicate"),d=Fake();d.addResult=errSecDuplicateItem
         try stage(duplicate,.create,d,r1){q,_ in expect(q.perform(.add,confirmed:true,syntheticData:bytes) == .duplicate,"duplicate")}
-        try stage(duplicate,.open,d,r2){q,_ in expect(q.action==nil&&q.perform(.delete,confirmed:true) == .denied,"never delete duplicate")}
+        try stage(duplicate,.open,d,r2){q,_ in
+            expect(q.nextStep == .storedTerminal(.duplicate)&&q.action==nil,"terminal duplicate observation")
+            expect(q.perform(.delete,confirmed:true) == .denied,"never delete duplicate")
+        }
         expect(d.adds==1&&d.reads==0&&d.deletes==0,"duplicate no effects")
         print("PASS: duplicate item has no automatic lookup or cleanup")
 
