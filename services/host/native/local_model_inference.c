@@ -1,4 +1,5 @@
 #include "local_model_inference.h"
+#include "local_model_memory.h"
 #include <CommonCrypto/CommonDigest.h>
 #include <mach/mach.h>
 #include <mach/mach_host.h>
@@ -15,20 +16,7 @@
 #include "ggml-backend.h"
 
 bool axis_available_memory(uint64_t *total,uint64_t *available){
-    uint64_t ram=0;size_t len=sizeof(ram);vm_size_t page=0;
-    vm_statistics64_data_t vm={0};mach_msg_type_number_t count=HOST_VM_INFO64_COUNT;
-    host_t host=mach_host_self();
-    const bool ok=sysctlbyname("hw.memsize",&ram,&len,NULL,0)==0&&len==sizeof(ram)&&ram>0&&
-      host_page_size(host,&page)==KERN_SUCCESS&&page>0&&
-      host_statistics64(host,HOST_VM_INFO64,(host_info64_t)&vm,&count)==KERN_SUCCESS;
-    mach_port_deallocate(mach_task_self(),host);
-    if(!ok)return false;
-    // Approximation only. Do not count speculative separately (may overlap
-    // free), compressed, wired, or purgeable separately. Reserve 2 GiB OS.
-    const uint64_t pages=(uint64_t)vm.free_count+vm.inactive_count;
-    if(pages>UINT64_MAX/page)return false;
-    const uint64_t bytes=pages*page;if(bytes>ram)return false;
-    *total=ram;*available=bytes;return true;
+    return axis_observe_available_memory(total,available);
 }
 static bool current_fd(int fd,const struct stat *expected){
     struct stat actual;

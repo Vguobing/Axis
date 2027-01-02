@@ -35,6 +35,7 @@ if [[ "$(uname -s)" == Darwin ]]; then
   bash scripts/native-local-project-preview-qa-manifest-test.sh
   bash scripts/native-no-network-proxy-env-test.sh
   bash scripts/native-local-model-policy-test.sh
+  bash scripts/native-local-model-memory-preflight-test.sh
   bash scripts/native-local-model-file-grant-test.sh
   bash scripts/native-local-model-import-wire-test.sh
   bash scripts/native-peer-seal-contract-test.sh
