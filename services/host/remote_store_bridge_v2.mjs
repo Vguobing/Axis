@@ -30,7 +30,48 @@ function knownFault(error){
   }
   throw error;
 }
-export function createRemoteStoreBridgeV2({store,key,certificate,getScope,allowTestLoopback=false,enableRenewalFixture=false}){
+const CREDENTIAL_ONLY_MARKER='remote_credential_only_fixture_v1';
+const CREDENTIAL_ONLY_TABLE='axis_remote_credential_only_fixture_v1';
+const CREDENTIAL_ONLY_SQL=`CREATE TABLE ${CREDENTIAL_ONLY_TABLE}(
+  singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+  journal_id TEXT NOT NULL CHECK(length(journal_id)=64)
+) STRICT`;
+// This durable marker only narrows an explicitly disposable v10 fixture.
+// It confers no production, LAN, migration or workbench authority. A fresh
+// fixture has the one built-in assistant seed and zero prior business work.
+function credentialOnlyProfile(store,requested,{initializing=false}={}){
+  const db=store.db;
+  const marker=()=>db.prepare('SELECT value FROM axis_metadata WHERE key=?').get(CREDENTIAL_ONLY_MARKER);
+  const schema=()=>db.prepare('SELECT type,sql FROM sqlite_schema WHERE name=?').get(CREDENTIAL_ONLY_TABLE);
+  const noBusiness=()=>['pair_codes','decisions','effects','actions','workspace_requests'].every(name=>
+    db.prepare('SELECT count(*) AS n FROM '+name).get().n===0) &&
+    db.prepare('SELECT count(*) AS n FROM workspace_projects').get().n===1 &&
+    db.prepare("SELECT count(*) AS n FROM workspace_projects WHERE id='axis-demo'").get().n===1 &&
+    db.prepare('SELECT count(*) AS n FROM workspace_sessions').get().n===1 &&
+    db.prepare('SELECT count(*) AS n FROM sessions').get().n===1 &&
+    db.prepare('SELECT count(*) AS n FROM workspace_messages').get().n===1 &&
+    db.prepare("SELECT count(*) AS n FROM workspace_messages WHERE role='assistant' AND action_id IS NULL").get().n===1;
+  const noLegacy=()=>!db.prepare('SELECT 1 FROM devices d LEFT JOIN axis_remote_device_identity_v2 i ON i.actor_id=d.id WHERE i.actor_id IS NULL LIMIT 1').get();
+  if(!requested){if(marker()||schema())throw Error('credential_only_fixture_required');return;}
+  if(store.remoteCredentialRenewalFixture!==true||db.prepare('PRAGMA user_version').get().user_version!==REMOTE_RENEWAL_FIXTURE_VERSION)
+    throw Error('credential_only_fixture_required');
+  if(initializing&&marker()===undefined&&schema()===undefined){
+    store.transaction(()=>{
+      if(marker()||schema()||!noBusiness()||db.prepare('SELECT count(*) AS n FROM devices').get().n!==0)
+        throw Error('credential_only_fixture_not_fresh');
+      db.exec(CREDENTIAL_ONLY_SQL);
+      db.prepare(`INSERT INTO ${CREDENTIAL_ONLY_TABLE}(singleton,journal_id) VALUES(1,?)`).run(store.journalId);
+      db.prepare('INSERT INTO axis_metadata(key,value) VALUES(?,?)').run(CREDENTIAL_ONLY_MARKER,store.journalId);
+    });
+  }
+  const definition=schema();
+  if(marker()?.value!==store.journalId||definition?.type!=='table'||definition.sql!==CREDENTIAL_ONLY_SQL||
+    db.prepare(`SELECT journal_id FROM ${CREDENTIAL_ONLY_TABLE} WHERE singleton=1`).get()?.journal_id!==store.journalId||
+    !noBusiness()||!noLegacy())throw Error('credential_only_fixture_required');
+}
+
+export function createRemoteStoreBridgeV2({store,key,certificate,getScope,allowTestLoopback=false,enableRenewalFixture=false,credentialOnlyFixture=false}){
+  if(typeof credentialOnlyFixture!=='boolean'||(credentialOnlyFixture&&enableRenewalFixture!==true))throw Error('credential_only_fixture_required');
   if(typeof enableRenewalFixture!=='boolean'||(enableRenewalFixture&&allowTestLoopback!==true)||
      (store.db.prepare('PRAGMA user_version').get().user_version===REMOTE_RENEWAL_FIXTURE_VERSION)!==enableRenewalFixture)throw Error('renewal_fixture_only');
   // A guarded internal journal must not be reachable through the legacy
@@ -38,6 +79,7 @@ export function createRemoteStoreBridgeV2({store,key,certificate,getScope,allowT
   if(enableRenewalFixture&&remoteWorkspaceGuardSchemaPresent(store.db))throw Error('workspace_guard_internal_only');
   const registry=createDurableRemoteDeviceIdentityRegistry(store,{allowTestLoopback});
   const renewal=enableRenewalFixture?createRemoteCredentialRenewalFixture(store,{allowTestLoopback}):null;
+  credentialOnlyProfile(store,credentialOnlyFixture,{initializing:true});
   const fingerprint=certificateFingerprint(certificate);
   const bound=actorId=>!!store.db.prepare('SELECT 1 AS yes FROM axis_remote_device_identity_v2 WHERE actor_id=?').get(actorId);
   let scope=null,closed=false;
@@ -45,6 +87,7 @@ export function createRemoteStoreBridgeV2({store,key,certificate,getScope,allowT
     if(closed)return null;
     try{
       assertRemoteIdentitySchemaVersion(store.db);
+      credentialOnlyProfile(store,credentialOnlyFixture);
       if((store.db.prepare('PRAGMA user_version').get().user_version===REMOTE_RENEWAL_FIXTURE_VERSION)!==enableRenewalFixture||
         (enableRenewalFixture&&remoteWorkspaceGuardSchemaPresent(store.db)))throw Error();
     }catch{closeEnrollment();return null;}
@@ -66,6 +109,7 @@ export function createRemoteStoreBridgeV2({store,key,certificate,getScope,allowT
   }
   function issueInvitation(adminBearer,options){
     store.admin(store.auth(adminBearer));
+    if(credentialOnlyFixture&&options?.mode==='bind-legacy')throw new Fault(403,'route_denied','Remote route denied');
     try{return registry.issue(adminBearer,requireScope(),options);}
     catch(error){knownFault(error);}
   }
@@ -124,8 +168,9 @@ export function createRemoteStoreBridgeV2({store,key,certificate,getScope,allowT
       return ['grant','disable','readGrant'].includes(method)?renewal[method](args[0],scope,args[1]):renewal[method](args[0],scope);
     }catch(error){knownFault(error);}
   }
-  const server=createRemoteTransport({key,certificate,getScope:currentScope,authorize,onPairRequest,onLegacyBindRequest,
-    onApproverRequest,allowTestLoopback,historyEnabled:true,pairingVersion:2,renewalEnabled:enableRenewalFixture,
+  const server=createRemoteTransport({key,certificate,getScope:currentScope,authorize,onPairRequest,
+    ...(credentialOnlyFixture?{}:{onLegacyBindRequest,onApproverRequest}),allowTestLoopback,historyEnabled:!credentialOnlyFixture,
+    pairingVersion:2,renewalEnabled:enableRenewalFixture,credentialOnly:credentialOnlyFixture,
     ...(renewal?{onRenewalStart:data=>renew('start',data),onRenewalComplete:data=>renew('complete',data),onCredentialStatus:token=>renew('status',token)}:{})});
   function closeEnrollment(){closed=true;registry.close();renewal?.close();}
   server.on('close',closeEnrollment);

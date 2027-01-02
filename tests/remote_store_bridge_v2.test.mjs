@@ -24,7 +24,7 @@ function phone(){
     return {invitation,name,publicKey:pub,signature:sign('sha256',enrollmentTranscript(invitation,pub,name),{key:privateKey,dsaEncoding:'ieee-p1363'}).toString('base64url')};
   }};
 }
-async function fixture(t,{version=2,migrate=true,legacyCount=0,renewal=false}={}){
+async function fixture(t,{version=2,migrate=true,legacyCount=0,renewal=false,credentialOnly=false}={}){
   const dir=mkdtempSync(join(tmpdir(),'axis-v2-https-disposable-')),path=join(dir,'dispose.sqlite'),admin=randomBytes(32).toString('base64url');
   const keyPath=join(dir,'key.pem'),certPath=join(dir,'cert.pem');
   execFileSync('openssl',['req','-x509','-newkey','rsa:2048','-sha256','-nodes','-days','1','-subj','/CN=Axis isolated v2 test','-addext','subjectAltName=IP:127.0.0.1','-keyout',keyPath,'-out',certPath],{stdio:'ignore'});
@@ -39,7 +39,7 @@ async function fixture(t,{version=2,migrate=true,legacyCount=0,renewal=false}={}
     if(mode===2&&migrate)migrateRemoteDeviceIdentityV2(store,{backupBeforeMigration});
     if(mode===2&&renewal)migrateRemoteCredentialRenewalFixture(store,{backupBeforeMigration});
     scope=null;
-    bridge=(mode===2?createRemoteStoreBridgeV2:createRemoteStoreBridge)({store,key,certificate,getScope:()=>scope,allowTestLoopback:true,...(renewal&&mode===2?{enableRenewalFixture:true}:{})});
+    bridge=(mode===2?createRemoteStoreBridgeV2:createRemoteStoreBridge)({store,key,certificate,getScope:()=>scope,allowTestLoopback:true,...(renewal&&mode===2?{enableRenewalFixture:true}:{}),...(credentialOnly ? {credentialOnlyFixture:true} : {})});
     bridge.server.listen(port,'127.0.0.1');await once(bridge.server,'listening');
     scope=Object.freeze({endpoint:'https://127.0.0.1:'+bridge.server.address().port,tlsFingerprint:certificateFingerprint(certificate),
       runtimeId:store.runtimeId,journalId:store.journalId});
@@ -56,7 +56,7 @@ async function fixture(t,{version=2,migrate=true,legacyCount=0,renewal=false}={}
     const port=Number(new URL(scope.endpoint).port);await stop();await start(port);
   }else await start();
   function remote(method,path,options={},override=scope){
-    return pinnedRemoteRequest(override,{certificate,method,path,allowTestLoopback:true,historyEnabled:true,pairingVersion:version,renewalEnabled:renewal,...options});
+    return pinnedRemoteRequest(override,{certificate,method,path,allowTestLoopback:true,historyEnabled:!credentialOnly,pairingVersion:version,renewalEnabled:renewal,credentialOnly,...options});
   }
   // Test-only raw path client: still validates pinned TLS and never sends
   // bytes before secureConnect; bypasses just the client route grammar in
@@ -269,6 +269,94 @@ test('opt-in actual TLS renewal after 24h restores same actor and existing recei
   await f.restart();
   assert.equal((await f.remote('GET',statusPath,{token:renewed.body.token})).body.generation,2);
   assert.equal((await f.remote('POST',finishPath,{body:request})).status,401);
+});
+
+
+test('fresh credential-only V2 HTTPS journal renews the same actor across expiry/reopen without exposing business routes',async t=>{
+  const f=await fixture(t,{renewal:true,credentialOnly:true});
+  const p=phone();
+  const health=await f.remote('GET','/api/health');
+  assert.deepEqual(health.body.capabilities,['enrollment-v2','credential-renewal-v1','credential-only-v1']);
+  assert.deepEqual((await f.remote('GET','/api/remote/identity')).body,
+    {runtimeId:f.scope.runtimeId,journalId:f.scope.journalId,tlsFingerprint:f.scope.tlsFingerprint});
+  const before=f.store.db.prepare('SELECT count(*) AS n FROM workspace_messages').get().n;
+  const first=await enroll(f,p),actor=first.device.id;
+  assert.throws(()=>f.issue({mode:'bind-legacy',target:actor}),e=>e.status===403&&e.code==='route_denied');
+  const session=f.store.db.prepare('SELECT session_id FROM workspace_sessions LIMIT 1').get().session_id;
+  const routes=[
+    ['GET','/api/state'],['GET','/api/state?sessionId='+session],
+    ['GET','/api/sessions/'+session+'/history?beforeSeq=10&limit=5'],
+    ['POST','/api/sessions/'+session+'/messages'],
+    ['POST','/api/actions/fabricated/decisions'],['POST','/api/recovery/lookup'],
+    ['POST',bindPath],['POST',legacyPath],
+  ];
+  for(const [method,path] of routes){
+    const response=await f.raw(method,path,{token:first.token,...(method==='POST'?{body:{requestId:randomUUID(),body:'synthetic denied'}}:{})});
+    assert.deepEqual([response.status,response.body.error],[403,'route_denied'],path);
+  }
+  await assert.rejects(f.remote('GET','/api/state',{token:first.token}),/Remote request rejected/);
+  assert.equal(grantFor(f,p,actor).grantEpoch,1);
+  f.advance(86_400_001);
+  const scope=f.scope;
+  await f.restart();
+  assert.deepEqual(f.scope,scope);
+  assert.equal((await f.remote('GET',statusPath,{token:first.token})).status,401);
+  const challenge=await f.remote('POST',startPath,{body:freshStart(f,p,actor)});
+  assert.equal(challenge.status,200);
+  assert.equal(challenge.body.currentGeneration,1);
+  const finish=p.renewFinish(challenge.body);
+  const renewed=await f.remote('POST',finishPath,{body:finish});
+  assert.equal(renewed.status,201);
+  assert.deepEqual(renewed.body.device,{...first.device,expiresAt:f.clock+86_400_000});
+  assert.equal(renewed.body.generation,2);
+  assert.equal(count(f),1);
+  await f.restart();
+  assert.throws(()=>createRemoteStoreBridgeV2({store:f.store,enableRenewalFixture:true,allowTestLoopback:true}),/credential_only_fixture_required/);
+  assert.equal((await f.remote('GET',statusPath,{token:first.token})).status,401);
+  assert.deepEqual((await f.remote('GET',statusPath,{token:renewed.body.token})).body,
+    {v:1,actor,credentialIssuedAt:f.clock,expiresAt:f.clock+86_400_000,generation:2});
+  assert.equal((await f.remote('POST',finishPath,{body:finish})).status,401);
+  assert.equal((await f.raw('GET','/api/state',{token:renewed.body.token})).status,403);
+  assert.equal(f.store.db.prepare('SELECT count(*) AS n FROM workspace_messages').get().n,before);
+  f.store.revoke({role:'admin',id:'host-admin'},actor);
+  assert.equal((await f.remote('GET',statusPath,{token:renewed.body.token})).status,401);
+  assert.equal((await f.remote('POST',startPath,{body:freshStart(f,p,actor)})).status,401);
+});
+
+test('credential-only profile refuses converting an existing fixture and denies altered marker without reopening',async t=>{
+  const ordinary=await fixture(t,{renewal:true}),p=phone();
+  await enroll(ordinary,p);
+  assert.throws(()=>createRemoteStoreBridgeV2({store:ordinary.store,enableRenewalFixture:true,allowTestLoopback:true,
+    credentialOnlyFixture:true}),/credential_only_fixture_not_fresh/);
+  assert.equal(ordinary.store.db.prepare("SELECT value FROM axis_metadata WHERE key='remote_credential_only_fixture_v1'").get(),undefined);
+  assert.ok((await ordinary.remote('GET','/api/health')).body.capabilities.includes('history-v1'));
+  const f=await fixture(t,{renewal:true,credentialOnly:true});
+  f.store.db.prepare("UPDATE axis_metadata SET value=? WHERE key='remote_credential_only_fixture_v1'").run('invalid');
+  assert.equal((await f.remote('GET','/api/health')).status,503);
+  f.store.db.prepare("UPDATE axis_metadata SET value=? WHERE key='remote_credential_only_fixture_v1'").run(f.scope.journalId);
+  assert.equal((await f.remote('GET','/api/health')).status,503);
+  f.store.db.prepare("DELETE FROM axis_metadata WHERE key='remote_credential_only_fixture_v1'").run();
+  for(const credentialOnlyFixture of [false,true])
+    assert.throws(()=>createRemoteStoreBridgeV2({store:f.store,enableRenewalFixture:true,allowTestLoopback:true,credentialOnlyFixture}),/credential_only_fixture_required/);
+  f.store.db.prepare("INSERT INTO axis_metadata(key,value) VALUES('remote_credential_only_fixture_v1',?)").run(f.scope.journalId);
+  f.store.db.exec('DROP TABLE axis_remote_credential_only_fixture_v1');
+  for(const credentialOnlyFixture of [false,true])
+    assert.throws(()=>createRemoteStoreBridgeV2({store:f.store,enableRenewalFixture:true,allowTestLoopback:true,credentialOnlyFixture}),/credential_only_fixture_required/);
+});
+
+test('credential-only route profile refuses broad capability combinations before binding',()=>{
+  const options={pairingVersion:2,renewalEnabled:true,credentialOnly:true};
+  for(const path of ['/api/state','/api/sessions/x/history?beforeSeq=5&limit=1'])
+    assert.equal(remoteRoute('GET',path,options),null);
+  for(const path of [bindPath,legacyPath,'/api/sessions/x/messages','/api/actions/x/decisions','/api/recovery/lookup'])
+    assert.equal(remoteRoute('POST',path,options),null);
+  assert.equal(remoteRoute('GET','/api/health',{...options,historyEnabled:true}),null);
+  assert.equal(remoteRoute('GET','/api/health',{...options,renewalEnabled:false}),null);
+  assert.equal(remoteRoute('POST',pairPath,options),'pair');
+  assert.equal(remoteRoute('GET',statusPath,options),'credential-status');
+  assert.throws(()=>createRemoteTransport({...options,allowTestLoopback:true,historyEnabled:true}),/Invalid remote credential-only protocol/);
+  assert.throws(()=>createRemoteTransport({...options,allowTestLoopback:true,onApproverRequest:()=>{}}),/Invalid remote credential-only protocol/);
+  assert.throws(()=>createRemoteTransport({...options,allowTestLoopback:true,onLegacyBindRequest:()=>{}}),/Invalid remote credential-only protocol/);
 });
 
 test('renewal burn survives rotation failure; same-generation token retained; fresh action recovers and disabled grant cannot rotate',async t=>{

@@ -26,8 +26,8 @@ export function parseRemoteHistoryPath(path) {
   return {sessionId:match[1],beforeSeq,limit};
 }
 
-export function remoteRoute(method, path, {historyEnabled = false, pairingVersion = 1, renewalEnabled = false} = {}) {
-  if (![1,2].includes(pairingVersion)) return null;
+export function remoteRoute(method, path, {historyEnabled = false, pairingVersion = 1, renewalEnabled = false, credentialOnly = false} = {}) {
+  if (![1,2].includes(pairingVersion) || typeof credentialOnly !== 'boolean' || (credentialOnly&&!(pairingVersion===2&&renewalEnabled===true&&historyEnabled===false))) return null;
   if (typeof path !== 'string' || path.length > 256 || /[\x00-\x20\x7f]/.test(path)) return null;
   if (method === 'GET' && (path === '/api/health' || path === '/api/remote/identity')) return 'public';
   // Enrollment protocol lanes are explicitly selected. A v2-only listener
@@ -35,12 +35,14 @@ export function remoteRoute(method, path, {historyEnabled = false, pairingVersio
   // v2 legacy-bearer bind.
   if (method === 'POST' && pairingVersion === 1 && path === '/api/remote/pair') return 'pair';
   if (method === 'POST' && pairingVersion === 2 && path === '/api/remote/pair-v2') return 'pair';
-  if (method === 'POST' && pairingVersion === 2 && path === '/api/remote/bind-legacy-v2') return 'pair-legacy';
+  if (!credentialOnly && method === 'POST' && pairingVersion === 2 && path === '/api/remote/bind-legacy-v2') return 'pair-legacy';
   if (pairingVersion === 2 && renewalEnabled === true) {
     if (method === 'POST' && path === '/api/remote/renewal/challenge-v1') return 'renewal-start';
     if (method === 'POST' && path === '/api/remote/renewal/complete-v1') return 'renewal-complete';
     if (method === 'GET' && path === '/api/remote/credential-v1') return 'credential-status';
   }
+  // Identity-only mode does not inherit any ordinary workspace route.
+  if (credentialOnly) return null;
   if (historyEnabled === true && method === 'GET' && parseRemoteHistoryPath(path)) return 'approver';
   if ((method === 'GET' && statePath.test(path)) ||
       (method === 'POST' && (messagePath.test(path) || decisionPath.test(path) || path === '/api/recovery/lookup'))) return 'approver';
@@ -233,10 +235,11 @@ export function closeRemoteTransport(server) {
 
 // Scope and invitation providers must be supplied by the authoritative owner,
 // never constructed from requests. This returns an UNBOUND server.
-export function createRemoteTransport({ key, certificate, getScope, getInvitations, authorize, onApproverRequest, onPairRequest, onLegacyBindRequest, allowTestLoopback = false, limits, historyEnabled = false, pairingVersion = 1, renewalEnabled = false, onRenewalStart, onRenewalComplete, onCredentialStatus }) {
+export function createRemoteTransport({ key, certificate, getScope, getInvitations, authorize, onApproverRequest, onPairRequest, onLegacyBindRequest, allowTestLoopback = false, limits, historyEnabled = false, pairingVersion = 1, renewalEnabled = false, credentialOnly = false, onRenewalStart, onRenewalComplete, onCredentialStatus }) {
+  if (typeof credentialOnly !== 'boolean' || (credentialOnly&&!(pairingVersion===2&&renewalEnabled===true&&historyEnabled===false&&allowTestLoopback===true&&onLegacyBindRequest===undefined&&onApproverRequest===undefined))) throw TypeError('Invalid remote credential-only protocol');
   if (typeof renewalEnabled !== 'boolean' || (renewalEnabled ? !(pairingVersion===2 && allowTestLoopback===true && [onRenewalStart,onRenewalComplete,onCredentialStatus].every(f=>typeof f==='function')) : [onRenewalStart,onRenewalComplete,onCredentialStatus].some(f=>f!==undefined))) throw TypeError('Invalid remote renewal protocol');
   if (![1,2].includes(pairingVersion) ||
-      (pairingVersion === 2 && (typeof onPairRequest !== 'function' || typeof onLegacyBindRequest !== 'function' || getInvitations !== undefined)) ||
+      (pairingVersion === 2 && (typeof onPairRequest !== 'function' || (!credentialOnly&&typeof onLegacyBindRequest !== 'function') || getInvitations !== undefined)) ||
       (pairingVersion === 1 && onLegacyBindRequest !== undefined)) throw TypeError('Invalid remote enrollment protocol');
   const capacity = limitsFor(limits, allowTestLoopback);
   const fingerprint = certificateFingerprint(certificate);
@@ -300,14 +303,14 @@ export function createRemoteTransport({ key, certificate, getScope, getInvitatio
       const scope = getScope();
       if (!validScope(scope, allowTestLoopback) || !equivalentPin(fingerprint, scope.tlsFingerprint) || (renewalEnabled&&new URL(scope.endpoint).hostname!=='127.0.0.1')) return respond(503, { error: 'scope_unavailable' });
       if (req.headers.host !== new URL(scope.endpoint).host || counts.has('origin') || counts.has('sec-fetch-site') || counts.has('proxy-authorization')) return respond(403, { error: 'origin_denied' });
-      const route = remoteRoute(req.method, req.url, {historyEnabled,pairingVersion,renewalEnabled});
+      const route = remoteRoute(req.method, req.url, {historyEnabled,pairingVersion,renewalEnabled,credentialOnly});
       if (!route) return respond(403, { error: 'route_denied' });
       if (!['approver','pair-legacy','credential-status'].includes(route) && counts.has('authorization')) return respond(403, { error: 'credential_denied' });
       if (pairingVersion === 2 && ['pair','pair-legacy','renewal-start','renewal-complete'].includes(route) &&
           req.headers['x-axis-journal-id'] !== scope.journalId) return respond(409,{error:'journal_mismatch'});
       const length = bodyLength(req,counts);
       if (route === 'public') {
-        const capabilities = [...(historyEnabled === true ? ['history-v1'] : []), ...(pairingVersion === 2 ? ['enrollment-v2'] : []), ...(renewalEnabled ? ['credential-renewal-v1'] : [])];
+        const capabilities = [...(historyEnabled === true ? ['history-v1'] : []), ...(pairingVersion === 2 ? ['enrollment-v2'] : []), ...(renewalEnabled ? ['credential-renewal-v1'] : []), ...(credentialOnly ? ['credential-only-v1'] : [])];
         return respond(200, req.url === '/api/health' ? { ok:true, transport:`synthetic-remote-tls-v${pairingVersion}`, ...(capabilities.length ? {capabilities} : {}) } : {
           runtimeId:scope.runtimeId, journalId:scope.journalId, tlsFingerprint:fingerprint,
         });
@@ -364,7 +367,7 @@ export function createRemoteTransport({ key, certificate, getScope, getInvitatio
   server.maxRequestsPerSocket = 1;
   server.prependListener('connection', raw => {
     const now = performance.now(), source = normalizeSource(raw.remoteAddress), peer = peerKey(raw);
-    if (state.stopping || !remoteSourceAllowed(raw.remoteAddress,{allowTestLoopback}) || state.sockets.size >= capacity.maxSockets || state.sockets.has(peer)) { raw.destroy(); return; }
+    if (state.stopping || (credentialOnly&&(source!=='127.0.0.1'||normalizeSource(raw.localAddress)!=='127.0.0.1'||server.address()?.address!=='127.0.0.1')) || !remoteSourceAllowed(raw.remoteAddress,{allowTestLoopback}) || state.sockets.size >= capacity.maxSockets || state.sockets.has(peer)) { raw.destroy(); return; }
     let entry = state.sources.get(source);
     if (!entry) {
       // Never evict an active source or a still-relevant rate bucket just to
@@ -412,8 +415,8 @@ export function createRemoteTransport({ key, certificate, getScope, getInvitatio
 // IP SAN/CA and validity verification, AND exact SHA256 DER pin. The request
 // body is not written/end() until the new authenticated TLS socket emits
 // secureConnect. No pooling, redirect following, proxy or plaintext fallback.
-export function pinnedRemoteRequest(scope, { certificate, method, path, body, token, allowTestLoopback = false, historyEnabled = false, pairingVersion = 1, renewalEnabled = false }) {
-  const route = remoteRoute(method, path, {historyEnabled,pairingVersion,renewalEnabled});
+export function pinnedRemoteRequest(scope, { certificate, method, path, body, token, allowTestLoopback = false, historyEnabled = false, pairingVersion = 1, renewalEnabled = false, credentialOnly = false }) {
+  const route = remoteRoute(method, path, {historyEnabled,pairingVersion,renewalEnabled,credentialOnly});
   if (!validScope(scope, allowTestLoopback) || !route || (renewalEnabled&&(!allowTestLoopback||new URL(scope.endpoint).hostname!=='127.0.0.1'))) return Promise.reject(new Error('Remote request rejected'));
   const url = new URL(scope.endpoint);
   const payload = body === undefined ? undefined : JSON.stringify(body);
