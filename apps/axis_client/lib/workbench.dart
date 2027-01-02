@@ -3697,6 +3697,91 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
     );
   }
 
+  // Smaller Mac windows still use desktop affordances. Do not conflate a
+  // retained approval count with a live pending count after sync is lost.
+  Widget _compactMacNavigation() {
+    final approvalLabel = widget.fresh
+        ? tr('审批 · 待处理 $pendingCount 条', 'Approvals · $pendingCount pending')
+        : tr(
+            '审批状态待核实 · 上次已知 $pendingCount 条',
+            'Approval status unconfirmed · $pendingCount last known',
+          );
+    Widget item(int index, String key, String label, IconData icon) {
+      final active = tab == index;
+      return Semantics(
+        selected: active,
+        child: IconButton(
+          key: ValueKey('axis-native-compact-$key'),
+          tooltip: label,
+          onPressed: () => selectTab(index),
+          style: IconButton.styleFrom(
+            fixedSize: const Size(40, 32),
+            minimumSize: const Size(40, 32),
+            padding: EdgeInsets.zero,
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            backgroundColor: active ? colors.surfaceContainerHigh : null,
+            foregroundColor: active
+                ? colors.onSurface
+                : colors.onSurfaceVariant,
+          ),
+          icon: index == 2 && widget.fresh && pendingCount > 0
+              ? ExcludeSemantics(
+                  child: Stack(
+                    clipBehavior: Clip.none,
+                    children: [
+                      Icon(icon, size: 18),
+                      Positioned(
+                        right: -3,
+                        top: -2,
+                        child: Container(
+                          key: const ValueKey(
+                            'axis-native-compact-pending-dot',
+                          ),
+                          width: 7,
+                          height: 7,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: colors.tertiary,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                )
+              : Icon(icon, size: 18),
+        ),
+      );
+    }
+
+    return Material(
+      key: const ValueKey('axis-native-compact-navigation'),
+      color: chromeSurface,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 3),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            item(
+              0,
+              'projects',
+              tr('项目与会话 · 搜索 (⌘F)', 'Projects & chats · Search (⌘F)'),
+              Icons.folder_outlined,
+            ),
+            const SizedBox(width: 4),
+            item(1, 'chat', tr('会话', 'Chat'), Icons.chat_bubble_outline),
+            const SizedBox(width: 4),
+            item(
+              2,
+              'approvals',
+              approvalLabel,
+              widget.fresh ? Icons.rule : Icons.help_outline,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget mobileBar() => NavigationBar(
     height: 62,
     selectedIndex: tab,
@@ -4074,7 +4159,9 @@ class _AxisWorkbenchState extends State<AxisWorkbench> {
                               },
                             ),
                             if (MediaQuery.viewInsetsOf(context).bottom == 0)
-                              mobileBar(),
+                              widget.integratedMacChrome
+                                  ? _compactMacNavigation()
+                                  : mobileBar(),
                           ],
                         ),
                 ),

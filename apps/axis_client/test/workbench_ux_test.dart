@@ -163,6 +163,182 @@ Future<void> shortcut(WidgetTester tester, LogicalKeyboardKey key) async {
 
 void main() {
   testWidgets(
+    'narrow native Mac navigation is compact and truthful when offline',
+    (tester) async {
+      final semantics = tester.ensureSemantics();
+      await fixture(
+        tester,
+        const Size(600, 600),
+        integratedMacChrome: true,
+        fresh: false,
+      );
+      final bar = find.byKey(const ValueKey('axis-native-compact-navigation'));
+      final approval = find.byKey(
+        const ValueKey('axis-native-compact-approvals'),
+      );
+      final chat = find.byKey(const ValueKey('axis-native-compact-chat'));
+      final projects = find.byKey(
+        const ValueKey('axis-native-compact-projects'),
+      );
+      expect(
+        find.text('审批'),
+        findsNothing,
+        reason: 'Mac navigation hides permanent action text',
+      );
+      expect(bar, findsOneWidget);
+      expect(tester.getSize(bar).height, lessThanOrEqualTo(40));
+      expect(
+        find.descendant(of: bar, matching: find.byType(Text)),
+        findsNothing,
+      );
+      expect(
+        find.descendant(
+          of: approval,
+          matching: find.byIcon(Icons.help_outline),
+        ),
+        findsOneWidget,
+      );
+      final data = tester.getSemantics(approval).getSemanticsData();
+      expect([data.label, data.tooltip].join(" "), contains('审批状态待核实'));
+      expect([data.label, data.tooltip].join(" "), contains('上次已知 1 条'));
+      expect(data.hasAction(SemanticsAction.tap), isTrue);
+      await tester.tap(approval);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('composer')), findsNothing);
+      await tester.tap(projects);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('workspace-search')), findsOneWidget);
+      await tester.tap(chat);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('composer')), findsOneWidget);
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(location: const Offset(2, 2));
+      await mouse.moveTo(tester.getCenter(approval));
+      await tester.pump(const Duration(seconds: 2));
+      await tester.pumpAndSettle();
+      expect(find.text('审批状态待核实 · 上次已知 1 条'), findsOneWidget);
+      await mouse.removePointer();
+      expect(tester.takeException(), isNull);
+      semantics.dispose();
+    },
+  );
+
+  testWidgets(
+    'narrow Mac pending indicator stays truthful, keyboard reachable and adapts to desktop width',
+    (tester) async {
+      final semantics = tester.ensureSemantics();
+      final approval = find.byKey(
+        const ValueKey('axis-native-compact-approvals'),
+      );
+      final dot = find.byKey(const ValueKey('axis-native-compact-pending-dot'));
+      final bar = find.byKey(const ValueKey('axis-native-compact-navigation'));
+      await fixture(
+        tester,
+        const Size(390, 500),
+        integratedMacChrome: true,
+        english: true,
+        actions: [
+          for (var i = 0; i < 105; i++) {'id': 'qa-$i', 'status': 'pending'},
+        ],
+      );
+      expect(dot, findsOneWidget);
+      expect(
+        find.descendant(of: bar, matching: find.byType(Text)),
+        findsNothing,
+      );
+      expect(
+        tester.widget<IconButton>(approval).tooltip,
+        'Approvals · 105 pending',
+      );
+      expect(tester.getSize(approval), const Size(40, 32));
+      expect(tester.takeException(), isNull);
+
+      bool approvalOwnsFocus() {
+        final context = FocusManager.instance.primaryFocus?.context;
+        if (context == null) return false;
+        if (context.widget.key ==
+            const ValueKey('axis-native-compact-approvals')) {
+          return true;
+        }
+        var found = false;
+        context.visitAncestorElements((element) {
+          if (element.widget.key ==
+              const ValueKey('axis-native-compact-approvals')) {
+            found = true;
+            return false;
+          }
+          return true;
+        });
+        return found;
+      }
+
+      for (var i = 0; i < 45 && !approvalOwnsFocus(); i++) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.pump();
+      }
+      expect(approvalOwnsFocus(), isTrue);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('composer')), findsNothing);
+
+      tester.view.physicalSize = const Size(760, 600);
+      await tester.pumpAndSettle();
+      expect(bar, findsNothing);
+      expect(
+        find.byKey(const ValueKey('axis-workspace-approval-toggle')),
+        findsOneWidget,
+      );
+      tester.view.physicalSize = const Size(390, 500);
+      await tester.pumpAndSettle();
+      expect(bar, findsOneWidget);
+      expect(
+        tester
+            .getSemantics(approval)
+            .getSemanticsData()
+            .hasAction(SemanticsAction.tap),
+        isTrue,
+      );
+      expect(tester.takeException(), isNull);
+      final projects = find.byKey(
+        const ValueKey('axis-native-compact-projects'),
+      );
+      expect(
+        tester.widget<IconButton>(projects).tooltip,
+        'Projects & chats · Search (⌘F)',
+      );
+      await shortcut(tester, LogicalKeyboardKey.keyF);
+      final search = find.byKey(const ValueKey('workspace-search'));
+      expect(search, findsOneWidget);
+      expect(tester.widget<TextField>(search).focusNode!.hasFocus, isTrue);
+      expect(
+        tester
+            .widget<Semantics>(
+              find
+                  .ancestor(of: projects, matching: find.byType(Semantics))
+                  .first,
+            )
+            .properties
+            .selected,
+        isTrue,
+      );
+
+      await fixture(
+        tester,
+        const Size(390, 500),
+        integratedMacChrome: true,
+        english: true,
+        actions: [],
+      );
+      expect(dot, findsNothing);
+      expect(
+        tester.widget<IconButton>(approval).tooltip,
+        'Approvals · 0 pending',
+      );
+      semantics.dispose();
+    },
+  );
+
+  testWidgets(
     'Mac integrated toolbar reserves traffic lights and remains one row',
     (tester) async {
       final menu = find.byKey(const ValueKey('axis-workspace-more-menu'));
@@ -221,7 +397,11 @@ void main() {
         expect(tester.getSize(toolbar).height, lessThanOrEqualTo(44));
         expect(tester.takeException(), isNull);
       }
-      expect(find.text('审批'), findsOneWidget);
+      expect(find.text('审批'), findsNothing);
+      expect(
+        find.byKey(const ValueKey('axis-native-compact-approvals')),
+        findsOneWidget,
+      );
       expect(find.text('本机记录'), findsOneWidget);
       expect(layout, findsNothing);
       expect(tester.takeException(), isNull);
