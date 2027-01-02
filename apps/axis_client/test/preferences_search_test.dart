@@ -123,6 +123,76 @@ void main() {
     },
   );
 
+  testWidgets('Settings search preserves Chinese IME query on Escape', (
+    tester,
+  ) async {
+    final changes = <ThemeMode>[];
+    await open(tester, const Size(1050, 760), theme: changes.add);
+    await search(tester, '主题');
+    const composing = TextEditingValue(
+      text: '主题',
+      selection: TextSelection.collapsed(offset: 2),
+      composing: TextRange(start: 0, end: 2),
+    );
+    tester.testTextInput.updateEditingValue(composing);
+    await tester.pumpAndSettle();
+    final field = tester.widget<TextField>(find.byKey(_input));
+    expect(field.controller!.value, composing);
+    expect(field.focusNode!.hasFocus, isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.byKey(_input), findsOneWidget);
+    expect(field.controller!.value, composing);
+    expect(field.focusNode!.hasFocus, isTrue);
+    expect(changes, isEmpty);
+
+    tester.testTextInput.updateEditingValue(
+      composing.copyWith(composing: TextRange.empty),
+    );
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.byKey(_input), findsNothing);
+    expect(find.byKey(_trigger), findsOneWidget);
+  });
+
+  testWidgets('Settings search does not submit active Chinese IME query', (
+    tester,
+  ) async {
+    final changes = <ThemeMode>[];
+    await open(tester, const Size(1050, 760), theme: changes.add);
+    await search(tester, '主题');
+    const composing = TextEditingValue(
+      text: '主题',
+      selection: TextSelection.collapsed(offset: 2),
+      composing: TextRange(start: 0, end: 2),
+    );
+    tester.testTextInput.updateEditingValue(composing);
+    await tester.pumpAndSettle();
+    final field = tester.widget<TextField>(find.byKey(_input));
+    expect(field.controller!.value, composing);
+    expect(result('theme'), findsOneWidget);
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    expect(find.byKey(_input), findsOneWidget);
+    expect(field.controller!.value, composing);
+    expect(field.focusNode!.hasFocus, isTrue);
+    expect(changes, isEmpty);
+
+    tester.testTextInput.updateEditingValue(
+      composing.copyWith(composing: TextRange.empty),
+    );
+    await tester.pumpAndSettle();
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    expect(find.byKey(_input), findsNothing);
+    expect(
+      find.byKey(const ValueKey('axis-settings-theme')).hitTestable(),
+      findsOneWidget,
+    );
+    expect(changes, isEmpty);
+  });
+
   testWidgets('Tab can focus a search result and Enter opens it', (
     tester,
   ) async {

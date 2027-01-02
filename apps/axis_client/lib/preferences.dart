@@ -9,6 +9,7 @@ import 'local_model_status.dart';
 import 'local_model_settings_presentation.dart';
 import 'native_local_provider_api.dart';
 import 'native_provider_availability_presentation.dart';
+import 'text_input_shortcut_policy.dart';
 
 /// Non-sensitive client appearance. Never contains host/session settings.
 class AxisAppearance {
@@ -425,7 +426,16 @@ class _AxisPreferencesState extends State<AxisPreferences> {
         border: const OutlineInputBorder(),
       ),
       onChanged: (_) => setState(() {}),
+      // EditableText's default completion clears composing before onSubmitted.
+      // Leave IME candidate acceptance to the text input system.
+      onEditingComplete: () {
+        final composing = _search.value.composing;
+        if (composing.isValid && !composing.isCollapsed) return;
+        _searchFocus.unfocus();
+      },
       onSubmitted: (_) {
+        final composing = _search.value.composing;
+        if (composing.isValid && !composing.isCollapsed) return;
         final matches = _searchMatches;
         if (matches.isNotEmpty) _closeSearch(target: matches.first);
       },
@@ -1802,6 +1812,16 @@ class _AxisPreferencesState extends State<AxisPreferences> {
                 if (_searchOpen &&
                     event is KeyDownEvent &&
                     event.logicalKey == LogicalKeyboardKey.escape) {
+                  if (_searchFocus.hasFocus &&
+                      textInputOwnsComposition(
+                        _search.value,
+                        event,
+                        HardwareKeyboard.instance.logicalKeysPressed,
+                      )) {
+                    // Do not close the search or let the dialog dismiss.
+                    // The platform input method can still receive Escape.
+                    return KeyEventResult.skipRemainingHandlers;
+                  }
                   _closeSearch();
                   return KeyEventResult.handled;
                 }
